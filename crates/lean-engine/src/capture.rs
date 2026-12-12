@@ -68,15 +68,8 @@ fn pump(mut r: impl Read + Send + 'static, tx: mpsc::SyncSender<Chunk>, out: boo
     });
 }
 
-unsafe extern "C" {
-    /// POSIX `kill(2)` from the C library std already links; no program is looked up.
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-const SIGKILL: i32 = 9;
-
 /// Kill the engine's process group, so a grandchild holding the pipes ends too.
-fn kill_group(pid: u32) {
+pub fn kill_group(pid: u32) {
     let Ok(pgid) = i32::try_from(pid) else { return };
     if pgid <= 1 {
         return;
@@ -85,7 +78,7 @@ fn kill_group(pid: u32) {
     // pid names the process group the child leads (`process_group(0)`); the child is not
     // reaped yet, so that group id cannot belong to anyone else.
     unsafe {
-        kill(-pgid, SIGKILL);
+        libc::kill(-pgid, libc::SIGKILL);
     }
 }
 

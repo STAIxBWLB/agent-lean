@@ -147,6 +147,33 @@ code and signals are the engine's own. The server modes (`--mcp`, `--lsp`,
 `--listen`) are refused with exit 2; they belong to the warm server. Without a
 verified engine it prints the install command and exits 3.
 
+### `alean serve`
+
+`alean serve` runs the warm engine server in the foreground, `alean serve status
+[--json]` lists its engines (root, state, resident memory, idle time; `--json`
+prints `lean.serve/v1`), and `alean serve stop` asks it to exit. There is one
+server per user and `alean` version. It lives in `<data dir>/run` (mode 0700,
+refused when it is a symbolic link, another user's or open to others); the
+socket (mode 0600) is named after the `alean` version and the first 12 hex digits
+of the engine pin, so two versions never talk to each other, and both sides
+check that the peer runs as the same user. A lock file next to the socket, never
+removed, decides which server runs: a second one exits 0, and only the holder
+replaces a socket a killed server left behind.
+
+A request is one JSON line, `{ "v", "root", "verb", "symbol" }`, with `verb` one
+of `uses`, `impact`, `slice`, `callers`, `callees` (at most 64 KiB); the reply is
+`answer` with the engine's text (at most 8 MiB), `cold` or `declined`. The verbs
+map to four fixed read-only engine tools (`uses`, `impact`, `slice`,
+`find_referencing_symbols`); no request can name a tool, so the engine's tools
+that edit files stay unreachable. The first request for a root is answered
+`cold`; the second starts its engine (`--mcp --mcp-legend=inline` on a pipe,
+resolved and verified as for `rw`) in the background. One engine runs at a time:
+a new root stops the least recently used idle one. An engine above 512 MB of
+resident memory after an answer is stopped and its root declined for the rest of
+the server's life. The server exits after 5 minutes without a request; a killed
+server closes the pipe, which ends its engine. A socket path too long for a Unix
+socket means no server, and callers run one-shot.
+
 ## License
 
 MIT
