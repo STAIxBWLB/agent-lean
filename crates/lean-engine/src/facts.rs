@@ -245,7 +245,12 @@ fn root_element<'a, 'i>(
     let r = doc.root_element();
     if r.tag_name().name() != tag
         || r.attribute("schema") != Some(&format!("ripwire.{tag}/v1"))
-        || r.attribute("root").is_some_and(|v| v != ".")
+        // Every answer names its root as "."; only a callers or callees not-found reply may
+        // leave it out.
+        || !r.attribute("root").map_or(
+            matches!(tag, "callers" | "callees") && r.attribute("found") == Some("0"),
+            |v| v == ".",
+        )
     {
         return Err(Refusal::Unexpected);
     }

@@ -246,6 +246,8 @@ fn other_checks_give_unexpected() {
         callers("defs=\"1\" count=\"1\"", &ok).replace("callers/v1\" of", "callers/v2\" of"),
         // Another root.
         callers("defs=\"1\" count=\"1\"", &ok).replace("root=\".\"", "root=\"/x\""),
+        // No root at all.
+        callers("defs=\"1\" count=\"1\"", &ok).replace("root=\".\"", ""),
         // A definition count that does not match.
         callers(
             "defs=\"1\" count=\"1\"",
@@ -282,6 +284,17 @@ fn a_paged_or_capped_answer_is_truncated() {
 #[test]
 fn not_found_for_callers_and_at() {
     let c = case("not-found", |_| printing(&callers("found=\"0\"", ""), 1));
+    assert_eq!(
+        reason(&run(&c, &Query::Callers("f".into()))),
+        "symbol-not-found"
+    );
+    // The engine's own not-found reply has no root attribute.
+    let c = case("not-found-real", |_| {
+        printing(
+            "<!-- legend --><callers schema=\"ripwire.callers/v1\" of=\"f\" found=\"0\" near=\"g\"/>",
+            1,
+        )
+    });
     assert_eq!(
         reason(&run(&c, &Query::Callers("f".into()))),
         "symbol-not-found"
@@ -567,4 +580,69 @@ fn capture_holds_little_beyond_the_output_limit() {
     );
     assert_eq!(o, Outcome::TooLarge);
     assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn an_answer_without_its_root_is_unexpected() {
+    let at = "<at schema=\"ripwire.at/v1\" p=\"a.rs\" l=\"2\" sym=\"g\" chain=\"1\"><s n=\"g\" t=\"fn\" l=\"1\" el=\"3\"/></at>";
+    let row = format!("{ONE_DEF}<s t=\"fn\" n=\"g\" p=\"a.rs:3\"/>");
+    let edges = |tag: &str| {
+        format!("<{tag} schema=\"ripwire.{tag}/v1\" of=\"f\" defs=\"1\" count=\"1\">{row}</{tag}>")
+    };
+    let queries = [
+        (
+            "noroot-at",
+            at.to_string(),
+            Query::At {
+                file: "a.rs".into(),
+                line: 2,
+            },
+        ),
+        (
+            "noroot-callers",
+            edges("callers"),
+            Query::Callers("f".into()),
+        ),
+        (
+            "noroot-callees",
+            edges("callees"),
+            Query::Callees("f".into()),
+        ),
+    ];
+    for (name, out, q) in queries {
+        let c = case(name, |_| printing(&out, 0));
+        assert_eq!(reason(&run(&c, &q)), "engine-output-unexpected", "{name}");
+    }
+    let c = case("noroot-pr", |b| {
+        printing(
+            &pr_context(b, PR_FILE, "files=\"2\"").replace(" root=\".\"", ""),
+            0,
+        )
+    });
+    assert_eq!(
+        reason(&run(&c, &Query::PrContext("HEAD~1".into()))),
+        "engine-output-unexpected"
+    );
+    // A not-found reply may leave the root out, but a root it names must be ".".
+    let c = case("noroot-callees-nf", |_| {
+        printing(
+            "<callees schema=\"ripwire.callees/v1\" of=\"f\" found=\"0\"/>",
+            1,
+        )
+    });
+    assert_eq!(
+        reason(&run(&c, &Query::Callees("f".into()))),
+        "symbol-not-found"
+    );
+    let c = case("badroot-nf", |_| {
+        printing(
+            "<callers schema=\"ripwire.callers/v1\" of=\"f\" root=\"/x\" found=\"0\"/>",
+            1,
+        )
+    });
+    // Exit 1 with a reply that fails its check is the engine's failure, not a not-found.
+    assert_eq!(
+        reason(&run(&c, &Query::Callers("f".into()))),
+        "engine-failed: exit 1"
+    );
 }
