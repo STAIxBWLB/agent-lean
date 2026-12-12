@@ -101,7 +101,14 @@ fn mismatching_binary_is_rejected() {
     put(&bin, b"something else");
     let st = resolve(&table("test-os"), &ctx(&d.0, &[&bin], &d.0));
     assert_eq!(st.status, Status::Missing);
-    assert_eq!(st.rejected.last().unwrap().reason, Reason::HashMismatch);
+    assert_eq!(
+        st.rejected
+            .iter()
+            .find(|r| r.reason != Reason::NotFound)
+            .unwrap()
+            .reason,
+        Reason::HashMismatch
+    );
 }
 
 #[test]
@@ -113,7 +120,14 @@ fn matching_binary_inside_the_repository_is_rejected() {
     put(&inner, FAKE);
     let st = resolve(&table("test-os"), &ctx(&d.0, &[&inner], &repo));
     assert_eq!(st.status, Status::Missing);
-    assert_eq!(st.rejected.last().unwrap().reason, Reason::InsideRepo);
+    assert_eq!(
+        st.rejected
+            .iter()
+            .find(|r| r.reason != Reason::NotFound)
+            .unwrap()
+            .reason,
+        Reason::InsideRepo
+    );
 
     // Reached through a symlink from outside: rejected by the resolved path.
     let outside = d.0.join("outside");
@@ -121,13 +135,24 @@ fn matching_binary_inside_the_repository_is_rejected() {
     symlink(inner.join("ripwire"), outside.join("ripwire")).unwrap();
     let st = resolve(&table("test-os"), &ctx(&d.0, &[&outside], &repo));
     assert_eq!(st.status, Status::Missing);
-    let r = st.rejected.last().unwrap();
+    let r = st
+        .rejected
+        .iter()
+        .find(|r| r.reason != Reason::NotFound)
+        .unwrap();
     assert_eq!(r.reason, Reason::InsideRepo);
     assert_eq!(r.path, outside.join("ripwire").to_str().unwrap());
 
     // A relative PATH entry naming the repository is rejected by the name given.
     let st = resolve(&table("test-os"), &ctx(&d.0, &[Path::new("tools")], &repo));
-    assert_eq!(st.rejected.last().unwrap().reason, Reason::InsideRepo);
+    assert_eq!(
+        st.rejected
+            .iter()
+            .find(|r| r.reason != Reason::NotFound)
+            .unwrap()
+            .reason,
+        Reason::InsideRepo
+    );
 }
 
 #[test]
@@ -158,8 +183,30 @@ fn changed_binary_at_a_remembered_path_is_hashed_again() {
     assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), mtime);
     let st = resolve(&table("test-os"), &c);
     assert_eq!(st.status, Status::Missing);
-    assert_eq!(st.rejected.last().unwrap().reason, Reason::HashMismatch);
+    assert_eq!(
+        st.rejected
+            .iter()
+            .find(|r| r.reason != Reason::NotFound)
+            .unwrap()
+            .reason,
+        Reason::HashMismatch
+    );
     let _ = SystemTime::now();
+}
+
+#[test]
+fn rejections_are_sorted_by_path_whatever_the_path_order() {
+    let d = Dir::new("sorted");
+    let one = d.0.join("pbin1");
+    let two = d.0.join("pbin2");
+    put(&one, b"one");
+    put(&two, b"two");
+    let st = resolve(&table("test-os"), &ctx(&d.0, &[&two, &one], &d.0));
+    let paths: Vec<&str> = st.rejected.iter().map(|r| r.path.as_str()).collect();
+    let mut sorted = paths.clone();
+    sorted.sort();
+    assert_eq!(paths, sorted);
+    assert_eq!(paths.len(), 3);
 }
 
 #[test]
@@ -170,7 +217,27 @@ fn unsupported_platform() {
     let st = resolve(&table("other-os"), &ctx(&d.0, &[&bin], &d.0));
     assert_eq!(st.status, Status::Unsupported);
     assert_eq!(
-        st.rejected.last().unwrap().reason,
+        st.rejected
+            .iter()
+            .find(|r| r.reason != Reason::NotFound)
+            .unwrap()
+            .reason,
         Reason::UnsupportedPlatform
     );
+}
+
+#[test]
+fn install_target_inside_the_repository_is_recognized_before_it_exists() {
+    let d = Dir::new("target");
+    let repo = d.0.join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let mut c = ctx(&d.0, &[], &repo);
+    c.data_dir = Some(d.0.join("data"));
+    assert!(!lean_engine::installs_inside_repo(&c));
+    c.data_dir = Some(repo.join("data"));
+    assert!(lean_engine::installs_inside_repo(&c));
+    // Through a symlink outside the repository that leads into it.
+    symlink(&repo, d.0.join("link")).unwrap();
+    c.data_dir = Some(d.0.join("link/data"));
+    assert!(lean_engine::installs_inside_repo(&c));
 }

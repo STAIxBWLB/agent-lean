@@ -78,10 +78,13 @@ fn leader_at(line: &[u8], p: usize, lead: usize) -> Option<(usize, Leader)> {
         Some((run(2, b'*'), Leader::Block))
     } else if rest.starts_with(b"//") {
         let n = run(2, b'/');
-        if rest.get(n) == Some(&b'!') {
+        // Only `//!` is an inner doc comment; `///!` is a `///` comment, its `!` part of the
+        // leader so that a marker right after it is still a direct one.
+        let bang = rest.get(n) == Some(&b'!');
+        if n == 2 && bang {
             Some((n + 1, Leader::Line(LineForm::InnerDoc)))
         } else if n == 3 {
-            Some((n, Leader::Line(LineForm::Doc)))
+            Some((n + usize::from(bang), Leader::Line(LineForm::Doc)))
         } else {
             Some((n, Leader::Line(LineForm::Plain)))
         }
@@ -97,15 +100,23 @@ fn leader_at(line: &[u8], p: usize, lead: usize) -> Option<(usize, Leader)> {
 }
 
 /// Rule 1: `<word>:` follows a leader with only whitespace between.
-fn direct_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
+fn direct_leader(line: &[u8], idx: usize, line_lead: usize) -> Option<(usize, Leader)> {
     let mut end = idx;
     while end > 0 && is_ws(line[end - 1]) {
         end -= 1;
     }
     // A leader ends right before the word, so only starts close to `end` can match.
-    let first = lead(&line[..end]);
-    (end.saturating_sub(MAX_LEADER)..end).find_map(|p| match leader_at(&line[..end], p, first) {
-        Some((n, kind)) if p + n == end => Some((p, kind)),
+    let first = line_lead.min(end);
+    let window = end.saturating_sub(MAX_LEADER);
+    // A leader starts at the beginning of its run: `///` is not `//` at offset 1. A run longer
+    // than the window counts from its tail, and the `/` before a `/*` is not part of a run.
+    let mid_run = |p: usize, kind: Leader| {
+        p > window
+            && line[p - 1] == line[p]
+            && matches!(kind, Leader::Line(_) | Leader::Hash | Leader::Dash)
+    };
+    (window..end).find_map(|p| match leader_at(&line[..end], p, first) {
+        Some((n, kind)) if p + n == end && !mid_run(p, kind) => Some((p, kind)),
         _ => None,
     })
 }
@@ -258,16 +269,18 @@ fn classify(line: &[u8], needle: &[u8], code: bool) -> Option<Option<Found>> {
     let mut from = 0;
     let mut any = false;
     let mut comments = None;
+    let mut line_lead = None;
     while let Some(idx) = find(line, needle, from) {
         any = true;
-        let kind = direct_leader(line, idx).or_else(|| {
-            if code && idx > 0 {
-                let c = comments.get_or_insert_with(|| line_comments(line));
-                earlier_leader(line, idx, c)
-            } else {
-                None
-            }
-        });
+        let kind =
+            direct_leader(line, idx, *line_lead.get_or_insert_with(|| lead(line))).or_else(|| {
+                if code && idx > 0 {
+                    let c = comments.get_or_insert_with(|| line_comments(line));
+                    earlier_leader(line, idx, c)
+                } else {
+                    None
+                }
+            });
         if let Some((pos, kind)) = kind {
             return Some(Some((idx, pos, kind)));
         }
@@ -489,6 +502,12 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(scan_text(line.as_bytes(), "ponytail", true).len(), 1);
         assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+        // Spaces, then many non-marker occurrences: the leading blanks are counted once.
+        let mut line = " ".repeat(n);
+        line.push_str(&"x ponytail:".repeat(n));
+        let start = std::time::Instant::now();
+        assert_eq!(scan_text(line.as_bytes(), "ponytail", false).len(), 1);
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -572,13 +591,39 @@ mod tests {
                 .as_deref(),
             Some("a b")
         );
-        let src = "//! ponytail: a\n/// b\n";
+        let src = "///! ponytail: a\n///! b\n";
+        assert_eq!(
+            scan_text(src.as_bytes(), "ponytail", true)[0]
+                .marker
+                .as_deref(),
+            Some("a b")
+        );
+        let src = "## ponytail: a\n## b\n";
+        assert_eq!(
+            scan_text(src.as_bytes(), "ponytail", true)[0]
+                .marker
+                .as_deref(),
+            Some("a b")
+        );
+        let src = "//! ponytail: a\n///! b\n";
         assert_eq!(
             scan_text(src.as_bytes(), "ponytail", true)[0]
                 .marker
                 .as_deref(),
             Some("a")
         );
+    }
+
+    #[test]
+    fn a_block_after_a_slash_and_a_long_run_are_direct_leaders() {
+        for src in [
+            "//* ponytail: a".to_string(),
+            format!("{} ponytail: a", "/".repeat(20)),
+            format!("{}ponytail: a", "#".repeat(20)),
+        ] {
+            let hit = &scan_text(src.as_bytes(), "ponytail", false)[0];
+            assert_eq!(hit.marker.as_deref(), Some("a"), "{src}");
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 
 mod debt;
 mod engine;
+mod rw;
 
 /// The version printed by `alean version`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -25,6 +26,8 @@ enum Command {
     Debt(debt::DebtArgs),
     /// The pinned ripwire engine.
     Engine(engine::EngineArgs),
+    /// Run the verified ripwire engine with the arguments unchanged.
+    Rw(rw::RwArgs),
 }
 
 fn version_line() -> String {
@@ -32,6 +35,11 @@ fn version_line() -> String {
 }
 
 fn main() -> ExitCode {
+    // `rw` takes its arguments verbatim, `--` included: clap would drop a leading `--`.
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|c| c == "rw") {
+        return rw::run(raw.collect());
+    }
     match Cli::parse().command {
         Command::Version => {
             println!("{}", version_line());
@@ -39,6 +47,7 @@ fn main() -> ExitCode {
         }
         Command::Debt(args) => debt::run(args),
         Command::Engine(args) => engine::run(args),
+        Command::Rw(args) => rw::run(args.args),
     }
 }
 

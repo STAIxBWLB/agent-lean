@@ -27,8 +27,8 @@ scripts/check.sh
 | `alean version` | Prints the version and exits 0. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
-
-Further commands arrive with the remaining L1 tasks.
+| `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
+| `alean rw <arguments>` | Runs the verified engine with the arguments unchanged and returns its exit code. |
 
 ### `alean debt`
 
@@ -51,11 +51,25 @@ archive and of the `ripwire` binary, for macOS arm64, Linux x64 and Linux arm64.
 Candidates are the data-directory binary (`$XDG_DATA_HOME/alean/bin/ripwire` or
 `~/.local/share/alean/bin/ripwire`), then `ripwire` on `PATH`. A candidate is
 used only when its hash matches the pin and it is not inside the repository you
-are in, by the name given or by its resolved path. A match is remembered per
+are in, by the name given or by its resolved path (a repository you only name in
+the arguments of `alean rw` is not checked). A match is remembered per
 file identity, so later calls cost a `stat`. Rejections are reported as
 `hash-mismatch`, `inside-repo`, `unsupported-platform` or `not-found`. No
 variable, flag or file selects another binary or pin. `--json` prints the
 `lean.engine/v1` contract. Exit 0 when a verified engine was found, 3 otherwise.
+
+### `alean engine install` and `alean rw`
+
+`engine install` is the only network use in the tool. It downloads the pinned
+archive from the upstream GitHub release with the system `curl`, checks its
+sha256, unpacks only `ripwire` and `LICENSE` with the system `tar`, checks the
+binary's sha256 and moves both into the data directory. Upstream skills and hook
+scripts are not installed. A mismatch removes what was unpacked and exits 1.
+
+`rw` runs the verified engine with the arguments unchanged: its output, exit
+code and signals are the engine's own. The server modes (`--mcp`, `--lsp`,
+`--listen`) are refused with exit 2; they belong to the warm server. Without a
+verified engine it prints the install command and exits 3.
 
 ## License
 

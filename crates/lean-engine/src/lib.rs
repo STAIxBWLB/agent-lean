@@ -3,7 +3,9 @@
 //! Nothing outside the compiled-in [`PIN`] selects a binary: no environment variable, flag
 //! or file names another engine or pin. The data directory and `PATH` are only searched.
 
-use std::ffi::OsString;
+pub mod install;
+
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -122,6 +124,18 @@ pub enum Reason {
     NotFound,
 }
 
+impl Reason {
+    /// The word the contract uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reason::HashMismatch => "hash-mismatch",
+            Reason::InsideRepo => "inside-repo",
+            Reason::UnsupportedPlatform => "unsupported-platform",
+            Reason::NotFound => "not-found",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Rejected {
     pub path: String,
@@ -173,7 +187,22 @@ fn inside(given: &Path, real: &Path, root: &Path) -> bool {
         || real.starts_with(&real_root)
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+/// Whether `engine install` would put the binary inside the current repository, where it
+/// would be rejected.
+pub fn installs_inside_repo(ctx: &Context) -> bool {
+    let (Some(data), Some(root)) = (&ctx.data_dir, repo_root(&ctx.cwd)) else {
+        return false;
+    };
+    let bin = data.join("bin");
+    // Not installed yet: the nearest existing directory tells where it would go.
+    let real = bin
+        .ancestors()
+        .find_map(|a| fs::canonicalize(a).ok())
+        .unwrap_or_else(|| bin.clone());
+    inside(&bin, &real, &root)
+}
+
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut f = fs::File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
@@ -190,7 +219,7 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// The identity a verification is remembered under: device, inode, size, mtime and ctime.
 /// ctime is added to the spec's tuple so a file rewritten with its old mtime restored
 /// is still hashed again.
-fn identity(m: &fs::Metadata) -> String {
+pub(crate) fn identity(m: &fs::Metadata) -> String {
     format!(
         "{} {} {} {}.{} {}.{}",
         m.dev(),
@@ -217,7 +246,7 @@ fn remembered(data_dir: Option<&Path>, id: &str, binary_sha256: &str) -> bool {
     text.lines().any(|l| l == want)
 }
 
-fn remember(data_dir: Option<&Path>, id: &str, binary_sha256: &str) {
+pub(crate) fn remember(data_dir: Option<&Path>, id: &str, binary_sha256: &str) {
     let Some(d) = data_dir else { return };
     if fs::create_dir_all(d).is_err() {
         return;
@@ -327,12 +356,62 @@ pub fn resolve(table: &PinTable, ctx: &Context) -> EngineStatus {
         st.resolved = Some(real);
         break;
     }
+    // The search order chose the engine; the contract lists rejections sorted by path.
+    st.rejected.sort_by(|a, b| a.path.cmp(&b.path));
     st
+}
+
+/// Server modes belong to the warm server (L2); `rw` refuses them in any spelling
+/// (`--mcp` or `--mcp=value`) before a `--` that ends the options.
+pub fn refused_server_mode(args: &[OsString]) -> Option<&'static str> {
+    for arg in args {
+        let a = arg.as_encoded_bytes();
+        if a == b"--" {
+            break;
+        }
+        for flag in ["--mcp", "--lsp", "--listen"] {
+            let f = flag.as_bytes();
+            if a == f || (a.starts_with(f) && a.get(f.len()) == Some(&b'=')) {
+                return Some(flag);
+            }
+        }
+    }
+    None
+}
+
+/// The command that runs the verified engine with `args` unchanged, or `None` when no
+/// verified engine was found. The caller runs it with inherited stdio, or execs it.
+pub fn engine_command(st: &EngineStatus, args: &[OsString]) -> Option<std::process::Command> {
+    let bin = st
+        .resolved
+        .as_ref()
+        .filter(|_| st.status == Status::Verified)?;
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(
+        args.iter()
+            .map(OsString::as_os_str)
+            .collect::<Vec<&OsStr>>(),
+    );
+    Some(cmd)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_modes_are_refused_in_any_spelling() {
+        let v = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(refused_server_mode(&v(&["--mcp"])), Some("--mcp"));
+        assert_eq!(
+            refused_server_mode(&v(&[".", "--lsp=stdio"])),
+            Some("--lsp")
+        );
+        assert_eq!(refused_server_mode(&v(&["--listen=:9"])), Some("--listen"));
+        assert_eq!(refused_server_mode(&v(&[".", "--top-k=5"])), None);
+        assert_eq!(refused_server_mode(&v(&["--mcpx"])), None);
+        assert_eq!(refused_server_mode(&v(&["--", "--mcp"])), None);
+    }
 
     #[test]
     fn pin_covers_three_platforms() {
