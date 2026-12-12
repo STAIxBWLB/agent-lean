@@ -1,0 +1,788 @@
+//! `lean.delta/v1`: facts about a committed range, read from the two trees only.
+//!
+//! Three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
+//! `cat-file --batch`. The work tree and the user's git configuration do not change the result.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::Serialize;
+
+use crate::scan::{is_code_path, scan_text};
+use crate::{MAX_FILE_BYTES, git_full, git_notes, git_reason};
+
+/// The marker word `delta` compares.
+pub const WORD: &str = "ponytail";
+const BINARY_PROBE: usize = 8000;
+
+/// Options that keep user configuration out of every git call `delta` makes.
+const GIT_CONFIG: &[&str] = &[
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "color.ui=never",
+    "-c",
+    "diff.renames=true",
+    "-c",
+    "diff.renameLimit=0",
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "core.autocrlf=false",
+];
+
+/// A range `A..B`; an empty side is `HEAD`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Range {
+    pub base: String,
+    pub head: String,
+}
+
+/// Parse `A..B`. `A...B` and a value without `..` are refused.
+pub fn parse_range(s: &str) -> Result<Range, String> {
+    if s.contains("...") {
+        return Err("A...B (a symmetric difference) is not supported; give A..B".into());
+    }
+    let Some((a, b)) = s.split_once("..") else {
+        return Err("expected a range A..B".into());
+    };
+    if b.contains("..") {
+        return Err("expected a range A..B".into());
+    }
+    let side = |x: &str| {
+        if x.is_empty() {
+            "HEAD".to_string()
+        } else {
+            x.to_string()
+        }
+    };
+    Ok(Range {
+        base: side(a),
+        head: side(b),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Known,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileChange {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub change: Change,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Dependency {
+    pub manifest: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Unread {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Dependencies {
+    pub added: Vec<Dependency>,
+    pub removed: Vec<Dependency>,
+    pub unread: Vec<Unread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct MarkerChange {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Markers {
+    pub word: String,
+    pub added: Vec<MarkerChange>,
+    pub removed: Vec<MarkerChange>,
+    pub unread: Vec<Unread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Quality {
+    pub status: Status,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Totals {
+    pub files: usize,
+    pub added: u64,
+    pub removed: u64,
+    pub new_files: usize,
+}
+
+/// The `lean.delta/v1` contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Delta {
+    pub v: u32,
+    pub kind: &'static str,
+    pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub root: String,
+    pub base: String,
+    pub head: String,
+    pub files: Vec<FileChange>,
+    pub dependencies: Dependencies,
+    pub markers: Markers,
+    pub quality: Quality,
+    pub totals: Totals,
+    /// Extra lines from git (such as its suggested remedy), for stderr. Not in the contract.
+    #[serde(skip)]
+    pub notes: Vec<String>,
+}
+
+impl Delta {
+    fn new(root: String, base: String, head: String) -> Self {
+        Delta {
+            v: 1,
+            kind: "lean.delta",
+            status: Status::Known,
+            reason: None,
+            root,
+            base,
+            head,
+            files: Vec::new(),
+            dependencies: Dependencies::default(),
+            markers: Markers {
+                word: WORD.to_string(),
+                added: Vec::new(),
+                removed: Vec::new(),
+                unread: Vec::new(),
+            },
+            quality: Quality {
+                status: Status::Unknown,
+                reason: "not-computed".into(),
+            },
+            totals: Totals::default(),
+            notes: Vec::new(),
+        }
+    }
+
+    fn unknown(mut self, reason: String) -> Self {
+        self.status = Status::Unknown;
+        self.reason = Some(reason);
+        self.files.clear();
+        self.dependencies = Dependencies::default();
+        self.markers.added.clear();
+        self.markers.removed.clear();
+        self.markers.unread.clear();
+        self.totals = Totals::default();
+        self
+    }
+
+    fn git_failed(self, stderr: &str) -> Self {
+        let notes = git_notes(stderr);
+        let mut d = self.unknown(format!("git-failed: {}", git_reason(stderr)));
+        d.notes = notes;
+        d
+    }
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
+    let mut all: Vec<&str> = GIT_CONFIG.to_vec();
+    all.extend_from_slice(args);
+    git_full(dir, &all)
+}
+
+/// One entry of `git diff --raw`.
+#[derive(Debug, Clone)]
+struct Raw {
+    old_mode: String,
+    new_mode: String,
+    old_id: String,
+    new_id: String,
+    status: u8,
+    path: String,
+    old_path: Option<String>,
+}
+
+fn is_blob_mode(mode: &str) -> bool {
+    mode == "100644" || mode == "100755"
+}
+
+/// Parse the `-z` output of `diff --raw --numstat`: raw records, then numstat records.
+/// Lines added and removed; `None` for a binary file.
+type Counts = (Option<u64>, Option<u64>);
+
+/// A manifest path with its old and new content.
+type ManifestSides<'a> = Vec<(&'a str, Option<&'a Vec<u8>>, Option<&'a Vec<u8>>)>;
+
+fn parse_diff(out: &[u8]) -> Result<(Vec<Raw>, Vec<Counts>), String> {
+    let mut tok = out.split(|&b| b == 0).peekable();
+    let text = |t: &[u8]| String::from_utf8_lossy(t).into_owned();
+    let mut raws = Vec::new();
+    let mut nums = Vec::new();
+    while let Some(t) = tok.next() {
+        if t.is_empty() {
+            continue;
+        }
+        if t[0] == b':' {
+            let head = text(&t[1..]);
+            let f: Vec<&str> = head.split(' ').collect();
+            if f.len() != 5 {
+                return Err("unexpected raw diff record".into());
+            }
+            let status = f[4].as_bytes()[0];
+            let first = text(tok.next().ok_or("raw record without a path")?);
+            let (path, old_path) = if matches!(status, b'R' | b'C') {
+                let second = text(tok.next().ok_or("rename without a new path")?);
+                (second, Some(first))
+            } else {
+                (first, None)
+            };
+            raws.push(Raw {
+                old_mode: f[0].into(),
+                new_mode: f[1].into(),
+                old_id: f[2].into(),
+                new_id: f[3].into(),
+                status,
+                path,
+                old_path,
+            });
+        } else {
+            let line = text(t);
+            let mut parts = line.splitn(3, '\t');
+            let num = |s: Option<&str>| -> Result<Option<u64>, String> {
+                match s {
+                    Some("-") => Ok(None),
+                    Some(n) => n.parse().map(Some).map_err(|_| "bad numstat count".into()),
+                    None => Err("short numstat record".into()),
+                }
+            };
+            let a = num(parts.next())?;
+            let r = num(parts.next())?;
+            if parts.next().unwrap_or("").is_empty() {
+                // A rename: the old and the new path follow as their own tokens.
+                tok.next();
+                tok.next();
+            }
+            nums.push((a, r));
+        }
+    }
+    if nums.len() != raws.len() {
+        return Err("raw and numstat records do not match".into());
+    }
+    Ok((raws, nums))
+}
+
+/// Read blobs by object id through one `git cat-file --batch`. The request is written from
+/// its own thread so neither pipe can fill while the other waits.
+fn read_blobs(root: &Path, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut out = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let mut child = Command::new("git")
+        .env("LC_ALL", "C")
+        .arg("-C")
+        .arg(root)
+        .args(GIT_CONFIG)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let request: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(request.as_bytes());
+    });
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let err_reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut failure = None;
+    for id in ids {
+        let mut header = String::new();
+        if reader.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
+            failure = Some("cat-file ended early".to_string());
+            break;
+        }
+        let f: Vec<&str> = header.trim_end().split(' ').collect();
+        if f.len() != 3 || f[0] != id || f[1] != "blob" {
+            failure = Some(format!("cat-file did not return blob {id}"));
+            break;
+        }
+        let size: usize = f[2].parse().map_err(|_| "bad cat-file size".to_string())?;
+        let mut buf = vec![0u8; size + 1];
+        reader.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        buf.pop();
+        out.insert(id.clone(), buf);
+    }
+    let _ = writer.join();
+    drop(reader);
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = err_reader.join().unwrap_or_default();
+    if let Some(f) = failure {
+        return Err(if err.trim().is_empty() { f } else { err });
+    }
+    if !status.success() {
+        return Err(err);
+    }
+    Ok(out)
+}
+
+/// Why blob content cannot be scanned, as in the L1 ledger.
+fn unreadable(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        Some("too-large")
+    } else if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
+        Some("binary")
+    } else {
+        None
+    }
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Manifests that changed but are not read.
+fn unsupported_manifest(name: &str) -> bool {
+    name == "go.mod"
+        || name == "Gemfile"
+        || name == "pom.xml"
+        || name.starts_with("build.gradle")
+        || (name.starts_with("requirements") && name.ends_with(".txt"))
+}
+
+fn supported_manifest(name: &str) -> bool {
+    matches!(name, "Cargo.toml" | "package.json" | "pyproject.toml")
+}
+
+/// PEP 503 name normalization, applied to the name part of a requirement string.
+fn pep508_name(req: &str) -> Option<String> {
+    let name: String = req
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut sep = false;
+    for c in name.chars() {
+        if matches!(c, '-' | '_' | '.') {
+            sep = true;
+        } else {
+            if sep && !out.is_empty() {
+                out.push('-');
+            }
+            sep = false;
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    Some(out)
+}
+
+/// Dependency names declared in one manifest; `Err` when it does not parse.
+fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
+    let mut names = BTreeSet::new();
+    match name {
+        "Cargo.toml" => {
+            let v: toml::Table = text.parse().map_err(|_| ())?;
+            const TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+            let mut add = |t: &toml::Table| {
+                for k in TABLES {
+                    if let Some(toml::Value::Table(d)) = t.get(k) {
+                        names.extend(d.keys().cloned());
+                    }
+                }
+            };
+            add(&v);
+            if let Some(toml::Value::Table(w)) = v.get("workspace") {
+                add(w);
+            }
+            if let Some(toml::Value::Table(targets)) = v.get("target") {
+                for t in targets.values() {
+                    if let toml::Value::Table(t) = t {
+                        add(t);
+                    }
+                }
+            }
+        }
+        "package.json" => {
+            let v: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
+            if !v.is_object() {
+                return Err(());
+            }
+            for k in [
+                "dependencies",
+                "devDependencies",
+                "peerDependencies",
+                "optionalDependencies",
+            ] {
+                if let Some(o) = v.get(k).and_then(|d| d.as_object()) {
+                    names.extend(o.keys().cloned());
+                }
+            }
+        }
+        "pyproject.toml" => {
+            let v: toml::Table = text.parse().map_err(|_| ())?;
+            let mut add_list = |l: &toml::Value| {
+                if let toml::Value::Array(a) = l {
+                    for r in a {
+                        // A table entry (`{ include-group = ... }`) names no dependency.
+                        if let Some(n) = r.as_str().and_then(pep508_name) {
+                            names.insert(n);
+                        }
+                    }
+                }
+            };
+            if let Some(toml::Value::Table(p)) = v.get("project") {
+                if let Some(d) = p.get("dependencies") {
+                    add_list(d);
+                }
+                if let Some(toml::Value::Table(o)) = p.get("optional-dependencies") {
+                    o.values().for_each(&mut add_list);
+                }
+            }
+            if let Some(toml::Value::Table(g)) = v.get("dependency-groups") {
+                g.values().for_each(&mut add_list);
+            }
+        }
+        _ => return Err(()),
+    }
+    Ok(names)
+}
+
+/// Markers of one blob, as (line, text).
+fn markers_of(bytes: &[u8], path: &str) -> Vec<(usize, String)> {
+    scan_text(bytes, WORD, is_code_path(path))
+        .into_iter()
+        .filter_map(|h| h.marker.map(|t| (h.line, t)))
+        .collect()
+}
+
+/// Markers whose text occurs more often in `a` than in `b`; the first ones by line.
+fn excess(a: &[(usize, String)], b: &[(usize, String)], path: &str) -> Vec<MarkerChange> {
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, t) in b {
+        *left.entry(t.as_str()).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for (line, t) in a {
+        match left.get_mut(t.as_str()) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => out.push(MarkerChange {
+                path: path.to_string(),
+                line: *line,
+                text: t.clone(),
+            }),
+        }
+    }
+    out
+}
+
+/// Build `lean.delta/v1` for `range` in the repository containing `cwd`.
+pub fn delta(cwd: &Path, range: &Range) -> Delta {
+    let cwd_s = cwd.to_string_lossy().into_owned();
+    let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone());
+    let base_rev = format!("{}^{{commit}}", range.base);
+    let head_rev = format!("{}^{{commit}}", range.head);
+    // `--end-of-options` keeps a revision that starts with `-` from reading as an option.
+    let parsed = match git_in(
+        cwd,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--end-of-options",
+            &base_rev,
+            &head_rev,
+        ],
+    ) {
+        Err(_) => return empty.unknown("git-not-found".into()),
+        Ok(Err(e))
+            if e.contains("not a git repository") || e.contains("must be run in a work tree") =>
+        {
+            return empty.unknown("not-a-git-work-tree".into());
+        }
+        Ok(Err(e)) if e.contains("unknown revision") || e.contains("bad revision") => {
+            let which = if e.contains(&base_rev) {
+                &range.base
+            } else {
+                &range.head
+            };
+            return empty.unknown(format!("unknown-revision: {which}"));
+        }
+        Ok(Err(e)) => return empty.git_failed(&e),
+        Ok(Ok(out)) => out,
+    };
+    let text = String::from_utf8_lossy(&parsed);
+    let lines: Vec<&str> = text.lines().filter(|l| *l != "--end-of-options").collect();
+    let [root, base, head] = lines[..] else {
+        return empty.unknown("git-failed: rev-parse returned unexpected output".into());
+    };
+    let root_path = Path::new(root);
+    let mut d = Delta::new(root.to_string(), base.to_string(), head.to_string());
+
+    let diff = match git_in(
+        root_path,
+        &[
+            "diff",
+            "--raw",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-abbrev",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-relative",
+            "--ignore-submodules=none",
+            "--diff-algorithm=myers",
+            base,
+            head,
+            "--",
+        ],
+    ) {
+        Err(e) => return d.unknown(format!("git-failed: {e}")),
+        Ok(Err(e)) => return d.git_failed(&e),
+        Ok(Ok(out)) => out,
+    };
+    let (raws, nums) = match parse_diff(&diff) {
+        Ok(p) => p,
+        Err(e) => return d.unknown(format!("git-failed: {e}")),
+    };
+
+    // Which blobs are needed: both sides of every changed regular file, for markers and
+    // manifests. Symlinks and submodules are not blobs to scan.
+    let zero = |id: &str| id.bytes().all(|b| b == b'0');
+    let mut ids = BTreeSet::new();
+    for r in &raws {
+        if is_blob_mode(&r.old_mode) && !zero(&r.old_id) {
+            ids.insert(r.old_id.clone());
+        }
+        if is_blob_mode(&r.new_mode) && !zero(&r.new_id) {
+            ids.insert(r.new_id.clone());
+        }
+    }
+    let blobs = match read_blobs(root_path, &ids) {
+        Ok(b) => b,
+        Err(e) => return d.git_failed(&e),
+    };
+    let side = |mode: &str, id: &str| -> Option<&Vec<u8>> {
+        (is_blob_mode(mode) && !zero(id))
+            .then(|| blobs.get(id))
+            .flatten()
+    };
+
+    for (r, (added, removed)) in raws.iter().zip(&nums) {
+        let change = match r.status {
+            b'A' => Change::Added,
+            b'D' => Change::Deleted,
+            b'R' | b'C' => Change::Renamed,
+            b'T' => Change::Type,
+            _ => Change::Modified,
+        };
+        d.totals.files += 1;
+        d.totals.added += added.unwrap_or(0);
+        d.totals.removed += removed.unwrap_or(0);
+        if change == Change::Added {
+            d.totals.new_files += 1;
+        }
+        d.files.push(FileChange {
+            path: r.path.clone(),
+            old_path: r.old_path.clone(),
+            change,
+            added: *added,
+            removed: *removed,
+        });
+
+        let old_path = r.old_path.as_deref().unwrap_or(&r.path);
+        let old = side(&r.old_mode, &r.old_id);
+        let new = side(&r.new_mode, &r.new_id);
+
+        // Markers: the multiset of marker texts per file.
+        let bad = [old, new].into_iter().flatten().find_map(|b| unreadable(b));
+        if let Some(reason) = bad {
+            d.markers.unread.push(Unread {
+                path: r.path.clone(),
+                reason: reason.into(),
+            });
+        } else {
+            let before = old.map(|b| markers_of(b, old_path)).unwrap_or_default();
+            let after = new.map(|b| markers_of(b, &r.path)).unwrap_or_default();
+            d.markers.added.extend(excess(&after, &before, &r.path));
+            d.markers.removed.extend(excess(&before, &after, old_path));
+        }
+
+        // Dependencies, compared per manifest path. Known manifests that are not read are
+        // listed, so a reader knows a dependency change may hide there.
+        for path in [old_path, r.path.as_str()] {
+            if unsupported_manifest(base_name(path)) {
+                d.dependencies.unread.push(Unread {
+                    path: path.to_string(),
+                    reason: "unsupported-manifest".into(),
+                });
+            }
+        }
+        let mut sides: ManifestSides = Vec::new();
+        if old_path == r.path {
+            sides.push((&r.path, old, new));
+        } else {
+            sides.push((old_path, old, None));
+            sides.push((&r.path, None, new));
+        }
+        for (path, before, after) in sides {
+            let name = base_name(path);
+            if !supported_manifest(name) {
+                continue;
+            }
+            let read = |b: Option<&Vec<u8>>| -> Result<BTreeSet<String>, &'static str> {
+                match b {
+                    None => Ok(BTreeSet::new()),
+                    Some(b) => {
+                        if let Some(r) = unreadable(b) {
+                            return Err(r);
+                        }
+                        let t = std::str::from_utf8(b).map_err(|_| "not-utf-8")?;
+                        manifest_names(name, t).map_err(|()| "parse-error")
+                    }
+                }
+            };
+            match (read(before), read(after)) {
+                (Ok(a), Ok(b)) => {
+                    for n in b.difference(&a) {
+                        d.dependencies.added.push(Dependency {
+                            manifest: path.to_string(),
+                            name: n.clone(),
+                        });
+                    }
+                    for n in a.difference(&b) {
+                        d.dependencies.removed.push(Dependency {
+                            manifest: path.to_string(),
+                            name: n.clone(),
+                        });
+                    }
+                }
+                (Err(reason), _) | (_, Err(reason)) => d.dependencies.unread.push(Unread {
+                    path: path.to_string(),
+                    reason: reason.into(),
+                }),
+            }
+        }
+    }
+
+    d.files.sort_by(|a, b| a.path.cmp(&b.path));
+    d.dependencies.added.sort();
+    d.dependencies.removed.sort();
+    d.dependencies.unread.sort();
+    d.dependencies.unread.dedup();
+    d.markers.added.sort();
+    d.markers.removed.sort();
+    d.markers.unread.sort();
+    d.markers.unread.dedup();
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(
+            parse_range("a..b").unwrap(),
+            Range {
+                base: "a".into(),
+                head: "b".into()
+            }
+        );
+        assert_eq!(parse_range("a..").unwrap().head, "HEAD");
+        assert_eq!(parse_range("..b").unwrap().base, "HEAD");
+        assert!(parse_range("a...b").is_err());
+        assert!(parse_range("a").is_err());
+        assert!(parse_range("a..b..c").is_err());
+    }
+
+    #[test]
+    fn diff_parsing_with_rename_and_binary() {
+        let z = "0".repeat(40);
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let out = format!(
+            ":100644 100644 {a} {b} M\0x.rs\0:100644 100644 {a} {a} R100\0old.rs\0new.rs\0:000000 100644 {z} {b} A\0img.png\0\
+             3\t1\tx.rs\0\
+             0\t0\t\0old.rs\0new.rs\0\
+             -\t-\timg.png\0"
+        );
+        let (raws, nums) = parse_diff(out.as_bytes()).unwrap();
+        assert_eq!(raws.len(), 3);
+        assert_eq!(raws[1].path, "new.rs");
+        assert_eq!(raws[1].old_path.as_deref(), Some("old.rs"));
+        assert_eq!(
+            nums,
+            vec![(Some(3), Some(1)), (Some(0), Some(0)), (None, None)]
+        );
+    }
+
+    #[test]
+    fn manifests() {
+        let cargo = "[dependencies]\nserde = \"1\"\n[dev-dependencies]\ntempfile = \"3\"\n\
+                     [workspace.dependencies]\nclap = \"4\"\n[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n";
+        let n = manifest_names("Cargo.toml", cargo).unwrap();
+        assert_eq!(
+            n.into_iter().collect::<Vec<_>>(),
+            ["clap", "libc", "serde", "tempfile"]
+        );
+        let pkg = r#"{"dependencies":{"a":"1"},"devDependencies":{"b":"1"},"peerDependencies":{"c":"1"},"optionalDependencies":{"d":"1"},"scripts":{"e":"x"}}"#;
+        assert_eq!(manifest_names("package.json", pkg).unwrap().len(), 4);
+        let py = "[project]\ndependencies = [\"Requests>=2\", \"typing_extensions; python_version<'3.11'\"]\n\
+                  [project.optional-dependencies]\ndev = [\"pytest\"]\n\
+                  [dependency-groups]\nlint = [\"Ruff\", { include-group = \"dev\" }]\n";
+        assert_eq!(
+            manifest_names("pyproject.toml", py)
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["pytest", "requests", "ruff", "typing-extensions"]
+        );
+        assert!(manifest_names("Cargo.toml", "[dependencies\n").is_err());
+    }
+
+    #[test]
+    fn marker_multiset() {
+        let a = vec![(1, "x".to_string()), (5, "y".to_string())];
+        let b = vec![(9, "y".to_string()), (2, "x".to_string())];
+        assert!(excess(&a, &b, "f").is_empty());
+        let c = vec![(1, "x".to_string()), (2, "x".to_string())];
+        assert_eq!(excess(&c, &a[..1], "f").len(), 1);
+    }
+}

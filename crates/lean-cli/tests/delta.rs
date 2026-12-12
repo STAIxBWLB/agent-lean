@@ -1,0 +1,207 @@
+//! `alean delta` on a fixture repository with two commits (acceptance criterion 3).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_alean");
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("alean-delta-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Dir(p.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn write(root: &Path, path: &str, content: &[u8]) {
+    let p = root.join(path);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, content).unwrap();
+}
+
+const RENAMED: &str = "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\n";
+
+/// Two commits that cover every case of criterion 3. Returns (dir, base, head).
+fn fixture(name: &str) -> (Dir, String, String) {
+    let d = Dir::new(name);
+    let r = &d.0;
+    git(r, &["init", "-q"]);
+    write(r, "Cargo.toml", b"[package]\nname = \"x\"\n[dependencies]\nserde = \"1\"\nold-crate = \"1\"\n[dev-dependencies]\ntempfile = \"3\"\n");
+    write(
+        r,
+        "web/package.json",
+        br#"{"dependencies":{"left-pad":"1.0.0","react":"18"},"devDependencies":{"jest":"29"}}"#,
+    );
+    write(
+        r,
+        "py/pyproject.toml",
+        b"[project]\nname = \"p\"\ndependencies = [\"requests>=2\", \"Old_Lib\"]\n",
+    );
+    write(r, "sub/Cargo.toml", b"[dependencies]\na = \"1\"\n");
+    write(r, "go.mod", b"module x\n");
+    write(r, "src/a.rs", b"// ponytail: stays\nfn a() {}\n// ponytail: removed one\n// ponytail: edited before\nfn b() {}\n// ponytail: moves\n");
+    write(
+        r,
+        "src/gone.rs",
+        b"// ponytail: in a deleted file\nfn gone() {}\n",
+    );
+    write(r, "src/old_name.rs", RENAMED.as_bytes());
+    write(r, "img.bin", b"\0\x01\x02old");
+    git(r, &["add", "."]);
+    git(r, &["commit", "-q", "-m", "base"]);
+    let base = git(r, &["rev-parse", "HEAD"]);
+
+    write(r, "Cargo.toml", b"[package]\nname = \"x\"\n[dependencies]\nserde = \"2\"\nnew-crate = \"1\"\n[dev-dependencies]\ntempfile = \"3\"\n[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n");
+    write(
+        r,
+        "web/package.json",
+        br#"{"dependencies":{"react":"19","zod":"3"},"devDependencies":{"jest":"29"}}"#,
+    );
+    write(r, "py/pyproject.toml", b"[project]\nname = \"p\"\ndependencies = [\"requests>=3\"]\n[dependency-groups]\ndev = [\"pytest\"]\n");
+    write(r, "sub/Cargo.toml", b"[dependencies\nbroken\n");
+    write(r, "go.mod", b"module x\nrequire y v1\n");
+    write(r, "src/a.rs", b"// ponytail: moves\n// ponytail: stays\nfn a() {}\n// ponytail: edited after\nfn b() {}\n// ponytail: added here, see #4\n");
+    fs::remove_file(r.join("src/gone.rs")).unwrap();
+    fs::rename(r.join("src/old_name.rs"), r.join("src/new_name.rs")).unwrap();
+    write(r, "src/new.rs", b"// ponytail: in a new file\n");
+    write(r, "img.bin", b"\0\x01\x02new");
+    git(r, &["add", "-A"]);
+    git(r, &["commit", "-q", "-m", "head"]);
+    let head = git(r, &["rev-parse", "HEAD"]);
+    (d, base, head)
+}
+
+fn alean(dir: &Path, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
+        .output()
+        .unwrap()
+}
+
+fn normalized(out: &Output, root: &Path, base: &str, head: &str) -> String {
+    String::from_utf8(out.stdout.clone())
+        .unwrap()
+        .replace(root.to_str().unwrap(), "<root>")
+        .replace(base, "<base>")
+        .replace(head, "<head>")
+}
+
+#[test]
+fn json_matches_the_expected_fixture() {
+    let (d, base, head) = fixture("json");
+    let range = format!("{base}..{head}");
+    let out = alean(&d.0, &["delta", &range, "--json"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let expected = include_str!("fixtures/delta.json");
+    assert_eq!(normalized(&out, &d.0, &base, &head), expected);
+}
+
+#[test]
+fn work_tree_and_user_config_do_not_change_the_result() {
+    let (d, base, head) = fixture("stable");
+    let range = format!("{base}..{head}");
+    let first = alean(&d.0, &["delta", &range, "--json"]);
+    // An uncommitted edit, an untracked file and configuration that would change git's output.
+    write(&d.0, "src/a.rs", b"// ponytail: uncommitted\n");
+    write(&d.0, "untracked.rs", b"// ponytail: untracked\n");
+    for (k, v) in [
+        ("diff.renames", "false"),
+        ("diff.external", "false"),
+        ("color.ui", "always"),
+        ("core.quotePath", "true"),
+        ("diff.noprefix", "true"),
+        ("diff.algorithm", "patience"),
+    ] {
+        git(&d.0, &["config", k, v]);
+    }
+    let second = alean(&d.0, &["delta", &range, "--json"]);
+    assert_eq!(first.stdout, second.stdout);
+}
+
+#[test]
+fn an_empty_side_is_head() {
+    let (d, base, head) = fixture("empty-side");
+    let full = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);
+    let short = alean(&d.0, &["delta", &format!("{base}.."), "--json"]);
+    assert_eq!(full.stdout, short.stdout);
+    let none = alean(&d.0, &["delta", "..", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&none.stdout).unwrap();
+    assert_eq!(v["totals"]["files"], 0);
+    assert_eq!(v["base"], head.as_str());
+}
+
+#[test]
+fn exit_codes_and_reasons() {
+    let (d, base, _) = fixture("exit");
+    assert_eq!(alean(&d.0, &["delta", "a...b"]).status.code(), Some(2));
+    assert_eq!(alean(&d.0, &["delta", "HEAD"]).status.code(), Some(2));
+    let out = alean(&d.0, &["delta", &format!("{base}..nope"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "unknown");
+    assert_eq!(v["reason"], "unknown-revision: nope");
+    // A revision that looks like an option is a revision, not an option.
+    let out = alean(&d.0, &["delta", "--output=x..HEAD", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!d.0.join("x").exists());
+    let outside = Dir::new("outside");
+    let out = alean(&outside.0, &["delta", "a..b", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], "not-a-git-work-tree");
+}
+
+#[test]
+fn table_summarizes() {
+    let (d, base, head) = fixture("table");
+    let out = alean(&d.0, &["delta", &format!("{base}..{head}")]);
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(s.contains("R src/old_name.rs -> src/new_name.rs"), "{s}");
+    assert!(
+        s.contains("dependency added zod in web/package.json"),
+        "{s}"
+    );
+    assert!(
+        s.contains("manifest not read sub/Cargo.toml (parse-error)"),
+        "{s}"
+    );
+}
