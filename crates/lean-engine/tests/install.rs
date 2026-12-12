@@ -50,6 +50,7 @@ fn archive(dir: &Path) -> PathBuf {
     fs::write(root.join("hooks/hook.sh"), "hook\n").unwrap();
     let out = dir.join("ripwire-9.9.9-test-os.tar.gz");
     let st = Command::new("tar")
+        .env_remove("TAR_OPTIONS")
         .arg("-czf")
         .arg(&out)
         .arg("-C")
@@ -230,4 +231,17 @@ fn a_failure_while_placing_the_files_changes_nothing() {
     fs::write(data.join("LICENSE/keep"), "keep").unwrap();
     fails_unchanged(&data);
     assert!(!data.join("bin").exists());
+}
+
+/// Only GNU tar (the Linux CI leg) reads TAR_OPTIONS; there an unknown option makes it fail.
+#[test]
+fn tar_options_from_the_environment_are_ignored() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "installs_only_the_binary_and_license"])
+        .env("TAR_OPTIONS", "--no-such-option")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
 }

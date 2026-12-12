@@ -51,7 +51,8 @@ archive and of the `ripwire` binary, for macOS arm64, Linux x64 and Linux arm64.
 Candidates are the data-directory binary (`$XDG_DATA_HOME/alean/bin/ripwire` or
 `~/.local/share/alean/bin/ripwire`), then `ripwire` on `PATH`. A candidate is
 used only when its hash matches the pin and it is not inside the repository you
-are in, by the name given or by its resolved path. A match is remembered per
+are in, by the name given or by its resolved path (a repository you only name in
+the arguments of `alean rw` is not checked). A match is remembered per
 file identity, so later calls cost a `stat`. Rejections are reported as
 `hash-mismatch`, `inside-repo`, `unsupported-platform` or `not-found`. No
 variable, flag or file selects another binary or pin. `--json` prints the

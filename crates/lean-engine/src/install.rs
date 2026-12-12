@@ -217,7 +217,9 @@ pub fn install(
     let root = archive_root(table, platform);
     let unpack = staging.dir.join("unpack");
     fs::create_dir(&unpack).map_err(io("create", &unpack))?;
+    // GNU tar reads options from TAR_OPTIONS, and some of them run commands.
     run(Command::new("tar")
+        .env_remove("TAR_OPTIONS")
         .arg("-xzf")
         .arg(&archive)
         .arg("-C")
