@@ -225,6 +225,14 @@ fn restore_root(text: &str, canon: &str, given: &str) -> Option<String> {
     ))
 }
 
+/// The pinned engine returns success for positive `uses` and `slice` answers even if
+/// writing stdout fails. SIGPIPE is reset before this call, so a closed pipe still
+/// terminates the process by signal while other write errors remain successful.
+fn write_warm_answer(output: &mut impl Write, text: &str) -> ExitCode {
+    let _ = output.write_all(text.as_bytes());
+    ExitCode::SUCCESS
+}
+
 /// Run with `args` exactly as given after `rw`; `main` passes them without parsing.
 pub fn run(args: Vec<OsString>) -> ExitCode {
     if let Some(flag) = lean_engine::refused_server_mode(&args) {
@@ -241,10 +249,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         // A closed stdout ends the process by SIGPIPE, as it ends the engine.
         lean_serve::client::default_sigpipe();
         // The engine's own exit for a positive answer.
-        return match std::io::stdout().write_all(text.as_bytes()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(3),
-        };
+        return write_warm_answer(&mut std::io::stdout(), &text);
     }
     let Some(mut cmd) = lean_engine::engine_command(&st, &args) else {
         eprint!(
@@ -403,7 +408,7 @@ mod tests {
             lean_serve::client::default_sigpipe();
             let mut out = std::io::stdout();
             loop {
-                let _ = out.write_all(b"x");
+                let _ = write_warm_answer(&mut out, "x");
                 let _ = out.flush();
             }
         }
@@ -431,6 +436,31 @@ mod tests {
         let st = c.wait().unwrap();
         // SIGPIPE is 13 on Linux and macOS.
         assert_eq!(st.signal(), Some(13));
+    }
+
+    struct FailingWriter(std::io::ErrorKind);
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                self.0,
+                "simulated non-signal stdout write error",
+            ))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn non_signal_stdout_errors_keep_the_engine_success_exit() {
+        for kind in [std::io::ErrorKind::StorageFull, std::io::ErrorKind::Other] {
+            assert_eq!(
+                write_warm_answer(&mut FailingWriter(kind), "<uses root=\".\"/>"),
+                ExitCode::SUCCESS
+            );
+        }
     }
 
     #[test]
