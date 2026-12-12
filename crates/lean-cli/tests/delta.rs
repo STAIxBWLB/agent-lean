@@ -320,6 +320,8 @@ fn a_partial_clone_does_not_fetch() {
         ],
     );
     let c = clone.0.join("c");
+    // Even a repository that allows the file transport explicitly.
+    git(&c, &["config", "protocol.file.allow", "always"]);
     // A commit that exists only on the promisor remote.
     write(&origin.0, "a.rs", b"fn a() {}\nfn b() {}\n");
     let remote_only = commit_all(&origin.0, "two");
@@ -337,6 +339,45 @@ fn a_partial_clone_does_not_fetch() {
         .status()
         .unwrap();
     assert!(!present.success(), "the commit was fetched");
+    // A git that ignores GIT_NO_LAZY_FETCH (before 2.45), simulated by a wrapper that drops
+    // it: the empty protocol allow list must still block the fetch.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+        let bin = Dir::new("partial-bin");
+        let shim = bin.0.join("git");
+        fs::write(
+            &shim,
+            format!("#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '{real}' \"$@\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.0.display(), std::env::var("PATH").unwrap());
+        let out = Command::new(BIN)
+            .args(["delta", &format!("HEAD..{remote_only}"), "--json"])
+            .current_dir(&c)
+            .env("PATH", path)
+            .env("GIT_CEILING_DIRECTORIES", &clone.0)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        let present = Command::new("git")
+            .arg("-C")
+            .arg(&c)
+            .args(["cat-file", "-e", &remote_only])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .status()
+            .unwrap();
+        assert!(
+            !present.success(),
+            "fetched when GIT_NO_LAZY_FETCH is ignored"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -399,4 +440,16 @@ fn a_code_file_that_becomes_a_symlink_has_unread_markers() {
         v["markers"]["unread"],
         serde_json::json!([{ "path": "a.rs", "reason": "symlink" }])
     );
+}
+
+#[test]
+fn no_graft_hint_and_no_message_search() {
+    let (d, _) = one_commit("hints", &[("a.rs", b"fn a() {}\n")]);
+    let out = alean(&d.0, &["delta", "HEAD..HEAD@{900}", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("graft"), "{err}");
+    let out = alean(&d.0, &["delta", "HEAD..:/one", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("HEAD^{/text}"));
 }

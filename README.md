@@ -52,10 +52,13 @@ one `git diff --raw --numstat -z -M` and one `git cat-file --batch`. Neither the
 work tree nor the user's git configuration changes the result: the diff and the
 blob reads run in a scratch git directory that borrows only the repository's
 objects, so no configuration, gitattributes file, replace ref or promisor fetch
-applies; the `rev-parse` that resolves the range also runs without replace refs,
-a legacy graft file or lazy fetch. A manifest or code file that is a symlink or submodule on one side is listed
-as `unread`. An empty side is `HEAD`; `A...B` and a negated side (`^X`) are refused.
-Needs git 2.31 or later.
+applies. The `rev-parse` that resolves the range also runs without replace refs,
+a legacy graft file or lazy fetch. Every call runs with an empty protocol allow
+list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote. A manifest
+or code file that is a symlink or submodule on one side is listed as `unread`.
+An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
+(use `HEAD^{/text}`) are refused. Needs git 2.31 or later
+(`rev-parse --path-format`); every guard above holds from that version on.
 
 It reports the changed files with their line counts (`null` for a binary file),
 dependencies added and removed per manifest (`Cargo.toml`, `package.json`,

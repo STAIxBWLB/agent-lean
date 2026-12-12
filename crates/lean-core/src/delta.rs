@@ -35,6 +35,9 @@ const GIT_CONFIG: &[&str] = &[
     "diff.noprefix=false",
     "-c",
     "core.autocrlf=false",
+    // GIT_GRAFT_FILE below would otherwise print a deprecation hint on every commit read.
+    "-c",
+    "advice.graftFileDeprecated=false",
 ];
 
 /// A range `A..B`; an empty side is `HEAD`.
@@ -54,6 +57,9 @@ pub fn parse_range(s: &str) -> Result<Range, String> {
     };
     if b.contains("..") {
         return Err("expected a range A..B".into());
+    }
+    if a.starts_with(":/") || b.starts_with(":/") {
+        return Err("a :/text side is not supported; give HEAD^{/text}".into());
     }
     let side = |x: &str| {
         if x.is_empty() {
@@ -276,10 +282,15 @@ impl Isolated {
             .env("GIT_OBJECT_DIRECTORY", &self.objects)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+            // Before git 2.32 GIT_CONFIG_GLOBAL is ignored; the global config and the default
+            // attributes file are then looked up under HOME and XDG_CONFIG_HOME, both empty here.
+            .env("HOME", &self.dir)
+            .env("XDG_CONFIG_HOME", &self.dir)
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             .env("GIT_GRAFT_FILE", NULL_DEVICE)
             .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
             .current_dir(&self.dir)
             .args(GIT_CONFIG)
             .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
@@ -322,6 +333,9 @@ fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, Strin
     let out = Command::new("git")
         .env("LC_ALL", "C")
         .env("GIT_NO_LAZY_FETCH", "1")
+        // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
+        // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
+        .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_GRAFT_FILE", NULL_DEVICE)
         .env_remove("GIT_REPLACE_REF_BASE")
