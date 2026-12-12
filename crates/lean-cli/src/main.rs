@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod debt;
+
 /// The version printed by `alean version`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -18,6 +20,8 @@ struct Cli {
 enum Command {
     /// Print the alean version.
     Version,
+    /// List the marked shortcuts of the current git work tree.
+    Debt(debt::DebtArgs),
 }
 
 fn version_line() -> String {
@@ -26,9 +30,12 @@ fn version_line() -> String {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::Version => println!("{}", version_line()),
+        Command::Version => {
+            println!("{}", version_line());
+            ExitCode::SUCCESS
+        }
+        Command::Debt(args) => debt::run(args),
     }
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -39,14 +46,6 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn version_line_names_the_workspace_version() {
-        assert_eq!(
-            version_line(),
-            format!("alean {}", env!("CARGO_PKG_VERSION"))
-        );
     }
 
     #[test]

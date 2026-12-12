@@ -25,8 +25,23 @@ scripts/check.sh
 | Command | What it does |
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
+| `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 
 Further commands arrive with the remaining L1 tasks.
+
+### `alean debt`
+
+Reads the files git tracks (`git ls-files`) from disk; it needs no engine and no
+network. A marker is `<word>:` right after a comment leader (`//`, `/*`, a
+line-leading `*`, `#`, `--`, `<!--`), or, in a code file, later in a comment
+that starts at the line start or after whitespace. Every other occurrence is a
+mention: counted and located, without text. Binary files and files over 8 MiB
+are skipped and listed with the reason.
+
+`--json` prints the `lean.debt/v1` contract, byte-stable for one tree. Exit
+codes: 0 known, 3 unknown (for example outside a git work tree), 2 usage error,
+1 only with `--fail-on empty` when a marker has no text. `--age` adds the
+commit and age in days of each marker from `git blame`.
 
 ## License
 
