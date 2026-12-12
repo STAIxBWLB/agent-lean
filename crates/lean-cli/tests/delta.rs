@@ -453,3 +453,96 @@ fn no_graft_hint_and_no_message_search() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("HEAD^{/text}"));
 }
+
+#[test]
+fn a_partial_clone_with_missing_blobs_names_the_next_step() {
+    let (origin, _) = one_commit("blobless-origin", &[("a.rs", b"fn a() {}\n")]);
+    write(&origin.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    commit_all(&origin.0, "two");
+    git(&origin.0, &["config", "uploadpack.allowFilter", "true"]);
+    let clone = Dir::new("blobless-clone");
+    let url = format!("file://{}", origin.0.display());
+    git(
+        &clone.0,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            &url,
+            "c",
+        ],
+    );
+    let c = clone.0.join("c");
+    let out = alean(&c, &["delta", "HEAD~1..HEAD", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        json(&out)["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("git-failed: "),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("partial clone"), "{err}");
+    assert!(err.contains("diff --numstat"), "{err}");
+}
+
+#[test]
+fn an_ambiguous_short_id_shows_git_s_candidates() {
+    let (d, _) = one_commit("ambiguous", &[("a.rs", b"fn a() {}\n")]);
+    // Enough objects that two share a four-digit prefix.
+    let mut paths = Vec::new();
+    for i in 0..600 {
+        let p = d.0.join(format!("blob{i}"));
+        fs::write(&p, format!("{i}\n")).unwrap();
+        paths.push(p.display().to_string());
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&d.0)
+        .args(["hash-object", "-w"])
+        .args(&paths)
+        .output()
+        .unwrap();
+    let ids = String::from_utf8(out.stdout).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let prefix = ids
+        .lines()
+        .map(|l| l[..4].to_string())
+        .find(|p| !seen.insert(p.clone()))
+        .expect("two objects share a prefix");
+    let out = alean(&d.0, &["delta", &format!("{prefix}..HEAD"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(json(&out)["reason"], format!("unknown-revision: {prefix}"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("is ambiguous"), "{err}");
+}
+
+#[test]
+fn alternate_object_directories_from_the_environment_are_used() {
+    let (src, base) = one_commit("alt-src", &[("a.rs", b"fn a() {}\n")]);
+    write(&src.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let head = commit_all(&src.0, "two");
+    let (user, _) = one_commit("alt-user", &[("x.rs", b"fn x() {}\n")]);
+    // A relative entry, as seen from the directory alean runs in.
+    let rel = format!(
+        "../{}/.git/objects",
+        src.0.file_name().unwrap().to_str().unwrap()
+    );
+    let out = Command::new(BIN)
+        .args(["delta", &format!("{base}..{head}"), "--json"])
+        .current_dir(&user.0)
+        .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &rel)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(json(&out)["totals"]["added"], 1);
+}

@@ -63,7 +63,9 @@ An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
 
 It reports the changed files with their line counts (`null` for a binary file),
 dependencies added and removed per manifest (`Cargo.toml`, `package.json`,
-`pyproject.toml`; a version change is not a new dependency; other known
+`pyproject.toml`, where only `project.dependencies`, `project.optional-dependencies`
+and `dependency-groups` are read, so `tool.poetry` or `tool.uv` tables are not
+seen; a version change is not a new dependency; other known
 manifests and a manifest that does not parse are listed as `unread`), and
 `ponytail:` markers added and removed, compared as a multiset of text per file,
 so a marker that only moved is neither. `--json` prints `lean.delta/v1`. The
