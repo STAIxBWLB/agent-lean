@@ -1,8 +1,8 @@
 //! `alean rw`: run the verified engine with the arguments unchanged.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::{ffi::OsStrExt, process::CommandExt};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -113,6 +113,52 @@ fn ask_if_repo_config_allows(
     }
 }
 
+/// C-family CLI `uses` adds alias and function-like macro use sites that the MCP tool
+/// does not. Treat any indexed C-family source as unsafe for a warm `uses` answer.
+fn repo_has_c_family_sources(root: &Path) -> bool {
+    const EXTENSIONS: &[&[u8]] = &[
+        b"c", b"h", b"cc", b"cpp", b"cxx", b"c++", b"hh", b"hpp", b"hxx", b"h++", b"ixx", b"cppm",
+        b"inl", b"ipp", b"tpp", b"txx", b"tcc", b"inc", b"m", b"mm", b"cu", b"cuh", b"metal",
+    ];
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => o.stdout.split(|b| *b == 0).any(|path| {
+            let Some(ext) = Path::new(OsStr::from_bytes(path)).extension() else {
+                return false;
+            };
+            EXTENSIONS
+                .iter()
+                .any(|candidate| ext.as_bytes().eq_ignore_ascii_case(candidate))
+        }),
+        _ => true,
+    }
+}
+
+fn parity_safe_answer(
+    root: &Path,
+    verb: Verb,
+    text: &str,
+    canon: &str,
+    given: &str,
+) -> Option<String> {
+    if verb == Verb::Uses && repo_has_c_family_sources(root) {
+        return None;
+    }
+    restore_root(text, canon, given)
+}
+
 /// The server's answer with the directory put back as it was given, or `None` to run
 /// one-shot. Asked only when every condition of the contract holds: two arguments, a
 /// directory and `--uses=` or `--slice=`; stdout not a terminal; no `RIPWIRE_*` variable;
@@ -130,7 +176,7 @@ fn warm(args: &[OsString], ctx: &Context) -> Option<String> {
     let canon = std::fs::canonicalize(&abs).ok()?;
     let canon = canon.to_str().filter(|c| plain(c))?;
     let text = ask_if_repo_config_allows(&abs, verb, symbol, crate::serve::ask)?;
-    restore_root(&text, canon, dir)
+    parity_safe_answer(&abs, verb, &text, canon, dir)
 }
 
 /// The first element's start tag, skipping the legend comment and an optional XML
@@ -317,6 +363,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         assert!(repo_config_speaks(&d.join("missing")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn uses_answers_with_c_family_sources_fall_back_to_one_shot() {
+        let d = std::env::temp_dir().join(format!("alean-rw-c-family-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        git(&d, &["init", "-q"]);
+        std::fs::write(
+            d.join("src/aliases.hpp"),
+            "#define CALL_TARGET() target()\nusing TargetAlias = decltype(target);\n",
+        )
+        .unwrap();
+
+        let uses = r#"<uses root="/r/a"/>"#;
+        let slice = r#"<slice root="/r/a"/>"#;
+        assert!(repo_has_c_family_sources(&d));
+        assert_eq!(parity_safe_answer(&d, Verb::Uses, uses, "/r/a", "."), None);
+        assert_eq!(
+            parity_safe_answer(&d, Verb::Slice, slice, "/r/a", ".").as_deref(),
+            Some(r#"<slice root="."/>"#)
+        );
+
+        std::fs::remove_file(d.join("src/aliases.hpp")).unwrap();
+        assert!(!repo_has_c_family_sources(&d));
+        assert_eq!(
+            parity_safe_answer(&d, Verb::Uses, uses, "/r/a", ".").as_deref(),
+            Some(r#"<uses root="."/>"#)
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

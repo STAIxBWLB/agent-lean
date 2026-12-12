@@ -179,8 +179,10 @@ shell that started it.
 --slice=SYMBOL`, when stdout is not a terminal, no `RIPWIRE_*` variable is set
 and `ALEAN_SERVER` is not `off`. Every other form, `--impact` included, runs
 one-shot, and so does a `--uses=` symbol that contains `:` (a location or a
-file-scoped name). An answer is dropped and one-shot runs when the repository's
-own git configuration (`local` or `worktree` scope) sets a `filter.*` driver or
+file-scoped name). A warm `--uses` answer is discarded and one-shot runs when the
+directory contains C-family source files: the CLI adds alias and function-like
+macro use sites that the MCP answer omits. An answer is also dropped when the repository's own git
+configuration (`local` or `worktree` scope) sets a `filter.*` driver or
 `core.fsmonitor`, because one-shot then writes to stderr, or when git cannot
 tell. Only an `answer` is used, with the `root` attribute set back to the
 directory as given; `cold`, `declined`, a timeout of 2 s or no server runs
