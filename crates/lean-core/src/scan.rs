@@ -88,28 +88,31 @@ fn direct_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
     })
 }
 
-/// Rule 2 (code files): an earlier leader at line start or after whitespace, followed by
-/// whitespace, and `<word>:` preceded by whitespace.
-fn earlier_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
-    if idx == 0 || !is_ws(line[idx - 1]) {
-        return None;
-    }
-    (0..idx).find_map(|p| {
+/// Rule 2 (code files): the first leader at line start or after whitespace and followed by
+/// whitespace opens a comment; returns its start, the leader end and where it closes on the line.
+fn line_comment(line: &[u8]) -> Option<(usize, usize, Leader, Option<usize>)> {
+    (0..line.len()).find_map(|p| {
         if p > 0 && !is_ws(line[p - 1]) {
             return None;
         }
         match leader_at(line, p) {
-            // A comment closed before the word does not cover it.
-            Some((n, kind))
-                if p + n < idx
-                    && is_ws(line[p + n])
-                    && !closer(kind).is_some_and(|c| find(&line[..idx], c, p + n).is_some()) =>
-            {
-                Some((p, kind))
+            Some((n, kind)) if line.get(p + n).is_some_and(|&b| is_ws(b)) => {
+                let close = closer(kind).and_then(|c| find(line, c, p + n));
+                Some((p, p + n, kind, close))
             }
             _ => None,
         }
     })
+}
+
+/// Whether `<word>:` at `idx` lies in that comment, preceded by whitespace.
+fn earlier_leader(
+    line: &[u8],
+    idx: usize,
+    comment: Option<(usize, usize, Leader, Option<usize>)>,
+) -> Option<(usize, Leader)> {
+    let (p, end, kind, close) = comment?;
+    (idx > end && is_ws(line[idx - 1]) && close.is_none_or(|c| c >= idx)).then_some((p, kind))
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -228,11 +231,13 @@ pub fn scan_text(bytes: &[u8], word: &str, code: bool) -> Vec<Hit> {
         let mut from = 0;
         let mut found = None;
         let mut any = false;
+        let mut comment = None;
         while let Some(idx) = find(line, &needle, from) {
             any = true;
             let kind = direct_leader(line, idx).or_else(|| {
                 if code {
-                    earlier_leader(line, idx)
+                    let c = *comment.get_or_insert_with(|| line_comment(line));
+                    earlier_leader(line, idx, c)
                 } else {
                     None
                 }
