@@ -3,6 +3,8 @@
 //! Nothing outside the compiled-in [`PIN`] selects a binary: no environment variable, flag
 //! or file names another engine or pin. The data directory and `PATH` are only searched.
 
+pub mod capture;
+pub mod facts;
 pub mod install;
 
 use std::ffi::{OsStr, OsString};
