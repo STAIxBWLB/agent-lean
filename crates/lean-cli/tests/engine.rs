@@ -73,7 +73,13 @@ fn another_ripwire_on_path_is_a_hash_mismatch() {
         return;
     }
     assert_eq!(v["status"], "missing");
-    let last = v["rejected"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last["reason"], "hash-mismatch");
-    assert_eq!(last["path"], bin.join("ripwire").to_str().unwrap());
+    let want = bin.join("ripwire");
+    let hit = v["rejected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == want.to_str().unwrap())
+        .unwrap()
+        .clone();
+    assert_eq!(hit["reason"], "hash-mismatch");
 }

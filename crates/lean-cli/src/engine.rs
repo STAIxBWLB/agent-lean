@@ -59,7 +59,16 @@ fn install() -> ExitCode {
     );
     match lean_engine::install::install(&PIN, &url, &data, &platform) {
         Ok(path) => {
-            println!("installed ripwire {} at {}", PIN.version, path.display());
+            let line = format!("installed ripwire {} at {}\n", PIN.version, path.display());
+            let mut stdout = std::io::stdout().lock();
+            if let Err(e) = stdout
+                .write_all(line.as_bytes())
+                .and_then(|()| stdout.flush())
+                && e.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                // The install itself completed; only the report could not be written.
+                eprintln!("alean: writing the install result failed: {e}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

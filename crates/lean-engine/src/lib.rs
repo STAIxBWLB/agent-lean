@@ -329,6 +329,8 @@ pub fn resolve(table: &PinTable, ctx: &Context) -> EngineStatus {
         st.resolved = Some(real);
         break;
     }
+    // The search order chose the engine; the contract lists rejections sorted by path.
+    st.rejected.sort_by(|a, b| a.path.cmp(&b.path));
     st
 }
 

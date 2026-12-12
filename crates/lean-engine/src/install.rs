@@ -76,6 +76,37 @@ impl Drop for Staging {
     }
 }
 
+/// Remove `.install-<pid>` directories left by an install that was killed. One whose
+/// process still exists (or cannot be checked) is left alone.
+fn remove_stale_staging(data_dir: &Path) {
+    let Ok(entries) = fs::read_dir(data_dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(".install-"))
+            .and_then(|p| p.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        let gone = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .is_ok_and(|o| {
+                !o.status.success()
+                    && String::from_utf8_lossy(&o.stderr).contains("No such process")
+            });
+        if gone {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd.output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -98,6 +129,7 @@ pub fn install(
         .ok_or_else(|| InstallError::UnsupportedPlatform(platform.to_string()))?;
     let created_data_dir = !data_dir.exists();
     fs::create_dir_all(data_dir).map_err(|e| InstallError::Io(e.to_string()))?;
+    remove_stale_staging(data_dir);
     let mut staging = Staging {
         dir: data_dir.join(format!(".install-{}", std::process::id())),
         data_dir: data_dir.to_path_buf(),

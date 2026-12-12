@@ -78,11 +78,13 @@ fn leader_at(line: &[u8], p: usize, lead: usize) -> Option<(usize, Leader)> {
         Some((run(2, b'*'), Leader::Block))
     } else if rest.starts_with(b"//") {
         let n = run(2, b'/');
-        // Only `//!` is an inner doc comment; in `///!` the `!` is text of a `///` comment.
-        if n == 2 && rest.get(n) == Some(&b'!') {
+        // Only `//!` is an inner doc comment; `///!` is a `///` comment, its `!` part of the
+        // leader so that a marker right after it is still a direct one.
+        let bang = rest.get(n) == Some(&b'!');
+        if n == 2 && bang {
             Some((n + 1, Leader::Line(LineForm::InnerDoc)))
         } else if n == 3 {
-            Some((n, Leader::Line(LineForm::Doc)))
+            Some((n + usize::from(bang), Leader::Line(LineForm::Doc)))
         } else {
             Some((n, Leader::Line(LineForm::Plain)))
         }
@@ -105,8 +107,11 @@ fn direct_leader(line: &[u8], idx: usize, line_lead: usize) -> Option<(usize, Le
     }
     // A leader ends right before the word, so only starts close to `end` can match.
     let first = line_lead.min(end);
+    // A leader starts at the beginning of its run: `///` is not `//` at offset 1.
+    let mid_run =
+        |p: usize| p > 0 && line[p - 1] == line[p] && matches!(line[p], b'/' | b'#' | b'-');
     (end.saturating_sub(MAX_LEADER)..end).find_map(|p| match leader_at(&line[..end], p, first) {
-        Some((n, kind)) if p + n == end => Some((p, kind)),
+        Some((n, kind)) if p + n == end && !mid_run(p) => Some((p, kind)),
         _ => None,
     })
 }
@@ -575,6 +580,20 @@ mod tests {
         assert_eq!(hit.marker.as_deref(), Some(""));
         assert!(hit.issues.is_empty());
         let src = "/// ponytail: a\n/// b\n// c\n";
+        assert_eq!(
+            scan_text(src.as_bytes(), "ponytail", true)[0]
+                .marker
+                .as_deref(),
+            Some("a b")
+        );
+        let src = "///! ponytail: a\n///! b\n";
+        assert_eq!(
+            scan_text(src.as_bytes(), "ponytail", true)[0]
+                .marker
+                .as_deref(),
+            Some("a b")
+        );
+        let src = "## ponytail: a\n## b\n";
         assert_eq!(
             scan_text(src.as_bytes(), "ponytail", true)[0]
                 .marker

@@ -157,6 +157,33 @@ fn a_failed_install_keeps_an_existing_data_directory_as_it_was() {
 }
 
 #[test]
+fn stale_staging_of_a_finished_process_is_removed() {
+    let d = Dir::new("stale");
+    let a = archive(&d.0);
+    let data = d.0.join("data");
+    // A process that has exited: its pid names a staging directory nobody owns.
+    let mut child = Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    fs::create_dir_all(data.join(format!(".install-{dead}"))).unwrap();
+    fs::write(
+        data.join(format!(".install-{dead}/archive.tar.gz")),
+        "partial",
+    )
+    .unwrap();
+    // A live process's staging directory stays.
+    let other_live = Command::new("sleep").arg("5").spawn().unwrap();
+    fs::create_dir_all(data.join(format!(".install-{}", other_live.id()))).unwrap();
+    let t = table(hex(&fs::read(&a).unwrap()), hex(BIN));
+    install(&t, &url(&a), &data, "test-os").unwrap();
+    assert!(!data.join(format!(".install-{dead}")).exists());
+    assert!(data.join(format!(".install-{}", other_live.id())).exists());
+    let mut other_live = other_live;
+    let _ = other_live.kill();
+    let _ = other_live.wait();
+}
+
+#[test]
 fn unsupported_platform_downloads_nothing() {
     let d = Dir::new("unsupported");
     let t = table("0".repeat(64), "0".repeat(64));
