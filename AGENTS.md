@@ -36,3 +36,9 @@ This project runs agent-hub: other coding agents and the hub console user reach 
 - Re-run preflight after any candidate commit, version, target, or documentation change. Preflight runs no release command.
 - The installed Git pre-push hook checks actual pushed version-tag updates. Do not bypass it with `--no-verify`, `core.hooksPath`, environment changes, or another Git invocation. This is a cooperative release guard, not an operating-system security boundary.
 <!-- AGENT_HUB_RELEASE_GUARD:END -->
+
+## Repository
+
+- Check: `scripts/check.sh` (format check, clippy with `-D warnings`, tests). `CARGO_BUILD_JOBS` defaults to 2 and tests run with `--test-threads=2`. CI runs it on ubuntu-latest and macos-latest.
+- Crates: `crates/lean-cli` builds the `alean` binary. Further crates are added by the tasks that fill them.
+- Spec: STAIxBWLB/agent-lean#1, the plan of record for phase L1.
