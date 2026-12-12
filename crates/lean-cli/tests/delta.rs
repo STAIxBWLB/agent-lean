@@ -606,3 +606,31 @@ fn quality_without_an_engine() {
     let table = alean(&d.0, &["delta", &range, "--quality"]);
     assert!(String::from_utf8_lossy(&table.stdout).contains("quality: unknown (engine-missing)"));
 }
+
+#[test]
+fn quoted_alternates_with_a_colon_are_left_to_git() {
+    let (src, base) = one_commit("alt:quoted", &[("a.rs", b"fn a() {}\n")]);
+    write(&src.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let head = commit_all(&src.0, "two");
+    let (user, _) = one_commit("alt-user3", &[("sub/x.rs", b"fn x() {}\n")]);
+    let name = src.0.file_name().unwrap().to_str().unwrap();
+    let abs = format!("\"{}/.git/objects\"", src.0.display());
+    // Relative to the top of the work tree, while alean runs in `sub`.
+    let rel = format!("\"../{name}/.git/objects\"");
+    for entry in [abs, rel] {
+        let out = Command::new(BIN)
+            .args(["delta", &format!("{base}..{head}"), "--json"])
+            .current_dir(user.0.join("sub"))
+            .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &entry)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{entry}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(json(&out)["totals"]["added"], 1, "{entry}");
+    }
+}

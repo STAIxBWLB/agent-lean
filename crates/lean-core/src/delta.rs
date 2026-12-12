@@ -224,9 +224,10 @@ impl Delta {
 struct Isolated {
     dir: PathBuf,
     objects: PathBuf,
-    /// The caller's `GIT_ALTERNATE_OBJECT_DIRECTORIES`, relative entries made absolute: it
-    /// only locates objects, so it is passed on.
-    alternates: Option<std::ffi::OsString>,
+    /// The top of the work tree: the calls run there, so git itself resolves a relative
+    /// (or quoted) entry of the inherited `GIT_ALTERNATE_OBJECT_DIRECTORIES`, which only
+    /// locates objects. A bare `GIT_DIR` reads no attributes from the work tree.
+    root: PathBuf,
 }
 
 impl Isolated {
@@ -237,7 +238,11 @@ impl Isolated {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
+        // Absolute, since the calls run from the root: a relative TMPDIR would move it.
+        let tmp = std::path::absolute(std::env::temp_dir())
+            .map_err(|e| format!("scratch git dir: {e}"))?;
+        let objects = std::path::absolute(objects).map_err(|e| format!("objects dir: {e}"))?;
+        let dir = tmp.join(format!(
             "alean-delta-{}-{nanos}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
@@ -245,8 +250,8 @@ impl Isolated {
         std::fs::create_dir(&dir).map_err(|e| format!("scratch git dir: {e}"))?;
         let iso = Isolated {
             dir,
-            objects: objects.to_path_buf(),
-            alternates: absolute_alternates(root),
+            objects,
+            root: root.to_path_buf(),
         };
         let config = if format == "sha1" {
             "[core]\n\trepositoryformatversion = 0\n\tbare = true\n".to_string()
@@ -283,7 +288,6 @@ impl Isolated {
         c.env("LC_ALL", "C")
             .env("GIT_DIR", &self.dir)
             .env("GIT_OBJECT_DIRECTORY", &self.objects)
-            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
             // Before git 2.32 GIT_CONFIG_GLOBAL is ignored; the global config and the default
@@ -295,12 +299,7 @@ impl Isolated {
             .env("GIT_GRAFT_FILE", NULL_DEVICE)
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "")
-            .current_dir(&self.dir)
-            .envs(
-                self.alternates
-                    .iter()
-                    .map(|a| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", a)),
-            )
+            .current_dir(&self.root)
             .args(GIT_CONFIG)
             .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
             .args(["-c", "core.bigFileThreshold=512m"]);
@@ -331,17 +330,6 @@ impl Drop for Isolated {
 const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
-
-/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` with each relative entry joined to the top of the
-/// work tree, as git resolves it; the isolated calls run elsewhere.
-fn absolute_alternates(root: &Path) -> Option<std::ffi::OsString> {
-    let v = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES")?;
-    let paths: Vec<PathBuf> = std::env::split_paths(&v)
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| if p.is_absolute() { p } else { root.join(p) })
-        .collect();
-    std::env::join_paths(paths).ok()
-}
 
 /// Whether the object store belongs to a partial clone: it holds promisor packs.
 fn is_partial_clone(objects: &Path) -> bool {
