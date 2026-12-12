@@ -359,6 +359,54 @@ fn unread_history_is_a_narrowed_report() {
     );
     assert_eq!(reason(&s.run(true)), "engine-partial: unread-history");
     assert_eq!(reason(&s.run(false)), "not-computed");
+    let s = setup(
+        "unread-history-6",
+        &good().replace("regressions=", "unread_history=\"renames\" regressions="),
+        6,
+    );
+    assert_eq!(reason(&s.run(true)), "engine-partial: unread-history");
+    assert_eq!(reason(&s.run(false)), "not-computed");
+}
+
+#[test]
+fn every_partial_mark_is_refused_and_harmless_marks_are_not() {
+    for (i, (mark, why)) in [
+        ("memory_stop=\"parse\"", "memory"),
+        ("memory_skipped=\"duplication\"", "unstated"),
+        ("also_skipped=\"stale-acks\"", "also-skipped"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = setup(
+            &format!("mark-{i}"),
+            &good().replace("regressions=", &format!("{mark} regressions=")),
+            2,
+        );
+        assert_eq!(
+            reason(&s.run(true)),
+            format!("engine-partial: {why}"),
+            "{mark}"
+        );
+        assert_eq!(reason(&s.run(false)), "not-computed", "{mark}");
+    }
+    let s = setup(
+        "harmless-marks",
+        &good().replace(
+            "regressions=",
+            "stale_tree=\"1\" renames_window_truncated=\"1\" churn=\"unavailable\" regressions=",
+        ),
+        2,
+    );
+    assert_eq!(reason(&s.run(true)), "known");
+}
+
+#[test]
+fn computing_without_engine_or_entry_is_engine_missing() {
+    let s = setup("no-engine-no-entry", &good(), 2);
+    fs::remove_file(s.tmp.0.join("bin/ripwire")).unwrap();
+    assert_eq!(reason(&s.run(true)), "engine-missing");
+    assert_eq!(reason(&s.run(false)), "not-computed");
 }
 
 #[test]

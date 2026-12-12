@@ -275,11 +275,16 @@ pub fn parse_report(
     let doc = roxmltree::Document::parse(text).map_err(|_| Refused::Unexpected)?;
     let r = doc.root_element();
     // A report the engine narrowed is never a full answer, whatever its counts say.
+    // Per the pinned engine's legend each of these means rows or acks may be missing;
+    // other root attributes (stale_tree, renames_window_truncated, churn) are harmless.
     if [
         "kinds_skipped",
         "skipped_why",
         "ingest_scope",
+        "memory_stop",
+        "memory_skipped",
         "unread_history",
+        "also_skipped",
     ]
     .iter()
     .any(|k| r.attribute(*k).is_some())
@@ -287,6 +292,8 @@ pub fn parse_report(
         let why = r
             .attribute("skipped_why")
             .or_else(|| r.attribute("unread_history").map(|_| "unread-history"))
+            .or_else(|| r.attribute("memory_stop").map(|_| "memory"))
+            .or_else(|| r.attribute("also_skipped").map(|_| "also-skipped"))
             .unwrap_or("unstated");
         let why: String = why
             .chars()

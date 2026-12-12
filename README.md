@@ -77,6 +77,10 @@ baseline file in the work tree), within 30 s and 8 MiB, and adds its report:
 (`kind`, `symbol`, `path`, `line`, `was`, `now`, `severity`, `origin`). Engine
 exit codes 0 and 2 are both a report; the report is checked (schema, both
 hashes, counts against rows, paths inside the root) or the part is `unknown`.
+A report the engine marks as narrowed (kinds skipped, changed-files ingest, a
+memory stop, unread history, ack facts skipped) is `unknown` with
+`engine-partial: <why>` and is never cached. The cache is read without the
+engine; the engine is resolved only to compute.
 A report is cached in `$XDG_CACHE_HOME/alean/delta` (or `~/.cache/alean/delta`),
 one file per key over base, head, the engine's sha256, the contract version and
 the content of `.ripwire_quality_acks` (or its absence); entries are checked
