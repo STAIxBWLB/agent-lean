@@ -96,7 +96,14 @@ fn earlier_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
             return None;
         }
         match leader_at(line, p) {
-            Some((n, kind)) if p + n < idx && is_ws(line[p + n]) => Some((p, kind)),
+            // A comment closed before the word does not cover it.
+            Some((n, kind))
+                if p + n < idx
+                    && is_ws(line[p + n])
+                    && !closer(kind).is_some_and(|c| find(&line[..idx], c, p + n).is_some()) =>
+            {
+                Some((p, kind))
+            }
             _ => None,
         }
     })
@@ -239,13 +246,20 @@ pub fn scan_text(bytes: &[u8], word: &str, code: bool) -> Vec<Hit> {
             continue;
         };
         let rest = &line[idx + needle.len()..];
-        let open = closer(kind).is_some_and(|c| find(rest, c, 0).is_none())
-            && matches!(kind, Leader::Block | Leader::Html);
+        // The text ends at a closer on the same line; such a comment has no continuation.
+        let closed_at = closer(kind).and_then(|c| find(rest, c, 0));
+        let rest = closed_at.map_or(rest, |i| &rest[..i]);
+        let open = closed_at.is_none() && matches!(kind, Leader::Block | Leader::Html);
         let mut text = String::from_utf8_lossy(strip_closer(rest)).into_owned();
         // A comment after code on the same line has no continuation lines.
         let leading = line[..pos].iter().all(|&b| is_ws(b));
         let mut j = i + 1;
-        while (leading || open) && text.len() < TEXT_LIMIT && j < lines.len() && !has(lines[j]) {
+        while closed_at.is_none()
+            && (leading || open)
+            && text.len() < TEXT_LIMIT
+            && j < lines.len()
+            && !has(lines[j])
+        {
             let Some(part) = continuation(lines[j], kind, open) else {
                 break;
             };
@@ -342,6 +356,7 @@ mod tests {
         assert_eq!(one("// see `ponytail:` here", true), None);
         assert_eq!(one("let s = \"ponytail: x\";", true), None);
         assert_eq!(one("x // y \"ponytail: q\"", true), None);
+        assert_eq!(one("/* a */ ponytail: b", true), None);
     }
 
     #[test]
@@ -364,6 +379,20 @@ mod tests {
                 .as_deref(),
             Some("a b")
         );
+    }
+
+    #[test]
+    fn empty_marker_with_inline_closer() {
+        for src in [
+            "/* ponytail: */\n/* next */",
+            "/* ponytail: */ code",
+            "<!-- ponytail:-->",
+            " * ponytail: */\n * x",
+            "/** a. ponytail: */\n * x",
+        ] {
+            let hits = scan_text(src.as_bytes(), "ponytail", true);
+            assert_eq!(hits[0].marker.as_deref(), Some(""), "{src:?}");
+        }
     }
 
     #[test]
