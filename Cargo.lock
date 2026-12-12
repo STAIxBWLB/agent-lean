@@ -141,7 +141,6 @@ dependencies = [
  "clap",
  "lean-core",
  "lean-engine",
- "lean-serve",
  "serde",
  "serde_json",
 ]
@@ -161,17 +160,6 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "roxmltree",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "lean-serve"
-version = "0.1.0"
-dependencies = [
- "lean-engine",
- "libc",
  "serde",
  "serde_json",
  "sha2",

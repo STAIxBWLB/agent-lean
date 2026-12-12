@@ -69,7 +69,7 @@ fn pump(mut r: impl Read + Send + 'static, tx: mpsc::SyncSender<Chunk>, out: boo
 }
 
 /// Kill the engine's process group, so a grandchild holding the pipes ends too.
-pub fn kill_group(pid: u32) {
+fn kill_group(pid: u32) {
     let Ok(pgid) = i32::try_from(pid) else { return };
     if pgid <= 1 {
         return;
