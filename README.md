@@ -161,18 +161,29 @@ removed, decides which server runs: a second one exits 0, and only the holder
 replaces a socket a killed server left behind.
 
 A request is one JSON line, `{ "v", "root", "verb", "symbol" }`, with `verb` one
-of `uses`, `impact`, `slice`, `callers`, `callees` (at most 64 KiB); the reply is
+of `uses`, `slice`, `callers`, `callees` (at most 64 KiB); the reply is
 `answer` with the engine's text (at most 8 MiB), `cold` or `declined`. The verbs
-map to five fixed read-only engine tools (`uses`, `impact`, `slice`,
+map to four fixed read-only engine tools (`uses`, `slice`,
 `find_referencing_symbols` for callers, `find_symbol` for callees); no request can name a tool, so the engine's tools
 that edit files stay unreachable. The first request for a root is answered
 `cold`; the second starts its engine (`--mcp --mcp-legend=inline` on a pipe,
 resolved and verified as for `rw`) in the background. One engine runs at a time:
 a new root stops the least recently used idle one. An engine above 512 MB of
-resident memory after an answer is stopped and its root declined for the rest of
+resident memory after any reply is stopped and its root declined for the rest of
 the server's life. The server exits after 5 minutes without a request; a killed
 server closes the pipe, which ends its engine. A socket path too long for a Unix
-socket means no server, and callers run one-shot.
+socket means no server, and callers run one-shot. The engine starts without
+any `RIPWIRE_*` variable, since the server outlives the shell that started it.
+
+`alean rw` asks the server only for `rw DIR --uses=SYMBOL` and `rw DIR
+--slice=SYMBOL`, when stdout is not a terminal, no `RIPWIRE_*` variable is set
+and `ALEAN_SERVER` is not `off`. Every other form, `--impact` included, runs
+one-shot. Only an `answer` is used, with the `root` attribute set back to the
+directory as given; `cold`, `declined`, a timeout of 2 s or no server runs
+one-shot, so stdout, stderr and exit code are the engine's own either way. A
+client that finds no server starts one detached and does not wait for it.
+
+`ALEAN_SERVER=off` turns the warm server off for every caller.
 
 ## License
 
