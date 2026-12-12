@@ -18,20 +18,16 @@ pub const MAX_REPLY: usize = 2 * MAX_ANSWER + 4096;
 pub enum Verb {
     Uses,
     Slice,
-    Callers,
-    Callees,
 }
 
 impl Verb {
-    /// The engine tool behind the verb. These four read the index; the engine's tools that
-    /// edit files are never named here. `find_referencing_symbols` has no direction, so
-    /// callees come from `find_symbol` (its `calls` array).
+    /// The engine tool behind the verb. Both read the index; the engine's tools that edit
+    /// files are never named here. `callers`, `callees` and `impact` are not verbs: their
+    /// warm answers differ from one-shot, so they always run one-shot.
     pub fn tool(self) -> &'static str {
         match self {
             Verb::Uses => "uses",
             Verb::Slice => "slice",
-            Verb::Callers => "find_referencing_symbols",
-            Verb::Callees => "find_symbol",
         }
     }
 }

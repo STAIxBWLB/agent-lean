@@ -39,9 +39,7 @@ impl Drop for Dir {
 
 /// A fake engine speaking line JSON-RPC. It logs each `tools/call` line to `calls`, makes
 /// the directory `live` while it runs (and logs `overlap` when another one holds it), and
-/// answers each call with a text naming the tool and, like the real tools, the direction
-/// it lists: `find_referencing_symbols` the callers (`calledBy`), `find_symbol` the callees
-/// (`calls`). The symbol `slow` takes half a second, `grow` holds 40 MB first, `growerr`
+/// answers each call with a text naming the tool. The symbol `slow` takes half a second, `grow` holds 40 MB first, `growerr`
 /// does that and then answers with an error, the warm-up never answers while `$LOG/hang`
 /// exists, and every `RIPWIRE_*` variable the engine sees is logged to `env`.
 const FAKE: &str = r#"#!/bin/sh
@@ -67,12 +65,7 @@ while IFS= read -r line; do
       case "$line" in *'"symbol":"growerr"'*)
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"not found"}}\n' "$id"; continue ;;
       esac
-      case "$tool" in
-        find_referencing_symbols) dir='calledBy=[top]' ;;
-        find_symbol) dir='calls=[leaf]' ;;
-        *) dir='' ;;
-      esac
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"answer from %s%s"}]}}\n' "$id" "$tool" "${dir:+ $dir}" ;;
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"answer from %s"}]}}\n' "$id" "$tool" ;;
   esac
 done
 rm -rf "$LOG/live"
@@ -228,12 +221,7 @@ fn verbs_reach_only_the_four_fixed_tools() {
     s.ask(&r1, Verb::Uses, "f");
     s.ask(&r1, Verb::Uses, "f");
     s.warm(&r1);
-    for (verb, tool) in [
-        (Verb::Uses, "uses"),
-        (Verb::Slice, "slice"),
-        (Verb::Callers, "find_referencing_symbols calledBy=[top]"),
-        (Verb::Callees, "find_symbol calls=[leaf]"),
-    ] {
+    for (verb, tool) in [(Verb::Uses, "uses"), (Verb::Slice, "slice")] {
         assert_eq!(
             s.ask(&r1, verb, "f"),
             Reply::Answer {
@@ -242,9 +230,13 @@ fn verbs_reach_only_the_four_fixed_tools() {
             }
         );
     }
-    // An unknown verb, a named tool and an extra field are refused before any engine call.
+    // An unknown verb, a verb that always runs one-shot, a named tool and an extra field
+    // are refused before any engine call.
     let root = serde_json::to_string(&r1).unwrap();
     for bad in [
+        format!(r#"{{"v":1,"root":{root},"verb":"callers","symbol":"f"}}"#),
+        format!(r#"{{"v":1,"root":{root},"verb":"callees","symbol":"f"}}"#),
+        format!(r#"{{"v":1,"root":{root},"verb":"impact","symbol":"f"}}"#),
         format!(r#"{{"v":1,"root":{root},"verb":"replace_symbol_body","symbol":"f"}}"#),
         format!(
             r#"{{"v":1,"root":{root},"verb":"uses","symbol":"f","tool":"replace_symbol_body"}}"#
@@ -269,10 +261,7 @@ fn verbs_reach_only_the_four_fixed_tools() {
         .collect();
     assert!(!tools.is_empty());
     for t in &tools {
-        assert!(
-            ["uses", "slice", "find_referencing_symbols", "find_symbol"].contains(&t.as_str()),
-            "{t}"
-        );
+        assert!(["uses", "slice"].contains(&t.as_str()), "{t}");
     }
     s.stop(h);
 }
