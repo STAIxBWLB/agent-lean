@@ -4,6 +4,8 @@ name: Release
 # installs each archive with plugin/install.sh on its platform and runs a first query, then
 # attests, uploads to a draft, checks the draft byte for byte against the tested files and
 # publishes. A tag with a prerelease suffix (v0.1.0-rc.1) leaves the draft unpublished.
+# Linux alean is built for glibc 2.17, but the unchanged pinned ripwire sets the bundle floor:
+# RHEL 8 / glibc 2.28, plus x86-64-v3 on x86-64. The smoke job runs the engine at that floor.
 
 on:
   push:
@@ -140,6 +142,37 @@ jobs:
           echo "$status"
           grep -q '"status": "verified"' <<<"$status"
           grep -qF "\"path\": \"$XDG_DATA_HOME/alean/bin/ripwire\"" <<<"$status"
+          "$alean" rw --version
+      - name: Run the Linux bundle at the engine runtime floor
+        if: runner.os == 'Linux'
+        env:
+          ALMALINUX_IMAGE: almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+        run: |
+          set -euo pipefail
+          floor="$RUNNER_TEMP/linux-floor"
+          rm -rf "$floor"
+          mkdir -p "$floor/unpack" "$floor/xdg/alean/bin"
+          tar -xzf "dist/alean-$GITHUB_REF_NAME-$TARGET.tar.gz" -C "$floor/unpack"
+          install -m 755 "$floor/unpack/alean" "$floor/xdg/alean/bin/alean"
+          install -m 755 "$floor/unpack/ripwire" "$floor/xdg/alean/bin/ripwire"
+          docker run --rm \
+            --volume "$floor/xdg:/xdg" \
+            --env XDG_DATA_HOME=/xdg \
+            --env TARGET="$TARGET" \
+            "$ALMALINUX_IMAGE" /bin/sh -ec '
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+              case "$TARGET" in
+                x86_64-unknown-linux-gnu) test "$(uname -m)" = x86_64 ;;
+                aarch64-unknown-linux-gnu) test "$(uname -m)" = aarch64 ;;
+                *) exit 2 ;;
+              esac
+              cd /tmp
+              status="$(/xdg/alean/bin/alean engine status --json)"
+              printf "%s\n" "$status"
+              printf "%s\n" "$status" | grep -q "\"status\": \"verified\""
+              printf "%s\n" "$status" | grep -Fq "\"path\": \"/xdg/alean/bin/ripwire\""
+              /xdg/alean/bin/alean rw --version
+            '
 
   release:
     needs: smoke
@@ -179,9 +212,11 @@ jobs:
       - name: Upload to a draft release
         run: |
           set -euo pipefail
-          : > notes.md
+          cat > notes.md <<'EOF'
+          Linux bundles require glibc 2.28 or later. The x86-64 bundle also requires x86-64-v3.
+          EOF
           if ! grep -qx 'signed=true' signing/macos; then
-            echo "The macOS alean in this release has only the linker's ad-hoc signature: it runs when installed with install.sh, but macOS blocks it when the archive is downloaded in a browser." > notes.md
+            echo "The macOS alean in this release has only the linker's ad-hoc signature: it runs when installed with install.sh, but macOS blocks it when the archive is downloaded in a browser." >> notes.md
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
             --notes-file notes.md dist/*

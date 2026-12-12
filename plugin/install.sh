@@ -136,12 +136,34 @@ run_staged() {
   (cd / && env -i HOME="$stage/cand" PATH=/usr/bin:/bin XDG_DATA_HOME="$stage/cand" \
     "$cand/bin/alean" "$@")
 }
+run_from_data() {
+  (cd "$data" && env -i HOME="$stage/cand" PATH=/usr/bin:/bin XDG_DATA_HOME="$stage/cand" \
+    "$cand/bin/alean" "$@")
+}
 got=$(run_staged version 2>&1) || die "the new alean does not run: $got"
 [ "$got" = "alean $VERSION" ] || die "the new alean reports '$got', expected 'alean $VERSION'"
 got=$(run_staged engine status 2>&1) || die "the new alean does not accept the new engine: $got"
 case $got in
   *": verified at $cand/bin/ripwire") ;;
   *) die "the new alean did not verify the bundled engine: $got" ;;
+esac
+got=$(run_staged rw --version 2>&1) || {
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64 | Linux-amd64)
+      die "the bundled engine cannot run here; Linux bundles require glibc 2.28 or later and x86-64-v3: $got" ;;
+    Linux-*) die "the bundled engine cannot run here; Linux bundles require glibc 2.28 or later: $got" ;;
+    *) die "the bundled engine cannot run here: $got" ;;
+  esac
+}
+case $got in
+  ripwire*) ;;
+  *) die "the bundled engine returned unexpected output: $got" ;;
+esac
+got=$(run_from_data engine status 2>&1) || die "the new alean failed from its data directory: $got"
+case $got in
+  *"(inside-repo)"*) die "the data directory is inside the current repository; set XDG_DATA_HOME outside it" ;;
+  *": verified at $cand/bin/ripwire") ;;
+  *) die "the staged engine is not usable from its data directory: $got" ;;
 esac
 rm -rf "$stage/cand"
 

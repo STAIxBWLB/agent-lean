@@ -25,11 +25,29 @@ case "\$1" in
   version) echo "alean ${2:-$version}" ;;
   engine)
     e="\$XDG_DATA_HOME/alean/bin/ripwire"
+    root=\$(pwd -P)
+    while [ "\$root" != / ]; do
+      if [ -e "\$root/.git" ]; then
+        case "\$e" in
+          "\$root"/*)
+            echo "ripwire 0.7.1 for test: missing"
+            echo "rejected \$e (inside-repo)"
+            exit 0 ;;
+        esac
+      fi
+      root=\$(dirname "\$root")
+    done
     if grep -q GOOD "\$e" 2>/dev/null; then
       echo "ripwire 0.7.1 for test: verified at \$e"
     else
       echo "ripwire 0.7.1 for test: verified at /usr/local/bin/ripwire"
     fi ;;
+  rw)
+    if grep -q NORUN "\$XDG_DATA_HOME/alean/bin/ripwire" 2>/dev/null; then
+      echo "the fake bundled engine cannot run" >&2
+      exit 126
+    fi
+    echo "ripwire 0.7.1 for test" ;;
   *) exit 2 ;;
 esac
 EOF
@@ -52,6 +70,7 @@ make_archive() {
     missing) files="LICENSE alean ripwire" ;;
     symlink) rm "$d/ripwire"; ln -s /bin/sh "$d/ripwire" ;;
     badengine) echo "BAD engine" >"$d/ripwire" ;;
+    badruntime) echo "GOOD NORUN engine" >"$d/ripwire" ;;
     oldversion) fake_alean "$build" 0.0.1 >"$d/alean" ;;
   esac
   # shellcheck disable=SC2086
@@ -65,11 +84,13 @@ make_archive() {
 
 data=$work/xdg/alean
 install_() { XDG_DATA_HOME=$work/xdg "$shell" "$installer" "$@" >"$work/out" 2>&1; }
-snapshot() {
-  (cd "$data" && for f in bin/alean bin/ripwire LICENSE LICENSE-alean; do
+snapshot_at() {
+  dir=$1
+  (cd "$dir" && for f in bin/alean bin/ripwire LICENSE LICENSE-alean; do
     printf '%s %s\n' "$f" "$(cksum <"$f" 2>/dev/null || echo none)"
   done) 2>/dev/null || true
 }
+snapshot() { snapshot_at "$data"; }
 check() {
   if [ "$2" = ok ]; then
     printf 'ok   %s\n' "$1"
@@ -80,7 +101,11 @@ check() {
   fi
 }
 no_staging() {
-  for d in "$data"/.bundle-*; do [ ! -e "$d" ] || return 1; done
+  no_staging_at "$data"
+}
+no_staging_at() {
+  dir=$1
+  for d in "$dir"/.bundle-*; do [ ! -e "$d" ] || return 1; done
 }
 
 # Fresh installation.
@@ -99,7 +124,7 @@ refused() {
   if install_ "$@"; then check "$label: refused" no; return; fi
   if [ "$(snapshot)" = "$before" ] && no_staging; then check "$label" ok; else check "$label" no; fi
 }
-for v in badsum extra missing symlink badengine oldversion; do
+for v in badsum extra missing symlink badengine badruntime oldversion; do
   make_archive "bad-$v" 9 "$v"
   refused "$v" "$work/dist/bad-$v.tar.gz"
 done
@@ -154,6 +179,23 @@ if (cd "$work/cwd" && HOME=$work/home XDG_DATA_HOME=rel "$shell" "$installer" \
   [ -x "$work/home/.local/share/alean/bin/alean" ] && [ ! -e "$work/cwd/rel" ]; then
   check "relative XDG_DATA_HOME ignored" ok
 else check "relative XDG_DATA_HOME ignored" no; fi
+
+# An installation path inside the caller's repository would be rejected by alean at runtime.
+repo=$work/repo-local
+repo_data=$repo/xdg/alean
+mkdir -p "$repo/.git" "$repo_data/bin"
+printf 'old alean\n' >"$repo_data/bin/alean"
+printf 'old engine\n' >"$repo_data/bin/ripwire"
+printf 'old ripwire license\n' >"$repo_data/LICENSE"
+printf 'old alean license\n' >"$repo_data/LICENSE-alean"
+before_repo=$(snapshot_at "$repo_data")
+make_archive repo-local 3
+if (cd "$repo" && XDG_DATA_HOME="$repo/xdg" "$shell" "$installer" \
+  "$work/dist/repo-local.tar.gz" >"$work/out" 2>&1); then
+  check "repository-local data directory: refused" no
+elif [ "$(snapshot_at "$repo_data")" = "$before_repo" ] && no_staging_at "$repo_data"; then
+  check "repository-local data directory" ok
+else check "repository-local data directory" no; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails install test(s) failed" >&2; exit 1; }
 echo "install tests passed (alean $version, $shell)"
