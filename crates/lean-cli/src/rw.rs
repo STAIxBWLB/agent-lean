@@ -64,7 +64,38 @@ fn warm_query(args: &[OsString]) -> Option<(&str, Verb, &str)> {
     } else {
         (Verb::Slice, flag.strip_prefix("--slice=")?)
     };
-    (!symbol.is_empty()).then_some((dir, verb, symbol))
+    // A `:` makes a `uses` selector a location or a file-scoped name, which the server
+    // reads differently; `slice` answers every form the same.
+    if symbol.is_empty() || (verb == Verb::Uses && symbol.contains(':')) {
+        return None;
+    }
+    Some((dir, verb, symbol))
+}
+
+/// Whether the repository's own git configuration makes one-shot write to stderr: a
+/// `filter.*` driver or a `core.fsmonitor` hook at `local` or `worktree` scope. The
+/// server's engine writes nothing there, so such a repository runs one-shot. A failure of
+/// git other than "no match" counts as yes.
+fn repo_config_speaks(dir: &Path) -> bool {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "config",
+            "--show-scope",
+            "--get-regexp",
+            r"^(filter\.|core\.fsmonitor$)",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.code() == Some(1) => false,
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .any(|l| l.starts_with("local\t") || l.starts_with("worktree\t")),
+        _ => true,
+    }
 }
 
 /// The server's answer with the directory put back as it was given, or `None` to run
@@ -84,6 +115,10 @@ fn warm(args: &[OsString], ctx: &Context) -> Option<String> {
     let canon = std::fs::canonicalize(&abs).ok()?;
     let canon = canon.to_str().filter(|c| plain(c))?;
     let text = crate::serve::ask(&abs, verb, symbol)?;
+    // Checked only once an answer arrived, so a cold query costs nothing more.
+    if repo_config_speaks(&abs) {
+        return None;
+    }
     restore_root(&text, canon, dir)
 }
 
@@ -110,14 +145,20 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         return ExitCode::from(2);
     }
     let ctx = Context::from_env();
-    if let Some(text) = warm(&args, &ctx) {
+    let st = lean_engine::resolve(&PIN, &ctx);
+    // Only with an engine one-shot would run: otherwise its refusal is the output.
+    if let Some(text) = (st.status == Status::Verified)
+        .then(|| warm(&args, &ctx))
+        .flatten()
+    {
+        // A closed stdout ends the process by SIGPIPE, as it ends the engine.
+        lean_serve::client::default_sigpipe();
         // The engine's own exit for a positive answer.
         return match std::io::stdout().write_all(text.as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(3),
         };
     }
-    let st = lean_engine::resolve(&PIN, &ctx);
     let Some(mut cmd) = lean_engine::engine_command(&st, &args) else {
         eprint!(
             "{}",
@@ -177,6 +218,9 @@ mod tests {
             &[".", "--affected=f"],
             &[".", "--whereis=f"],
             &[".", "--uses="],
+            &[".", "--uses=src/a.rs:1"],
+            &[".", "--uses=name:1"],
+            &[".", "--uses=t.ts:Store.get"],
             &["--uses=f"],
             &[".", "--uses=f", "--limit=3"],
             &["--uses=f", "--slice=g"],
@@ -184,6 +228,83 @@ mod tests {
         ] {
             assert_eq!(warm_query(&os(no)), None, "{no:?}");
         }
+    }
+
+    #[test]
+    fn slice_keeps_a_colon_selector_warm() {
+        assert_eq!(
+            warm_query(&os(&[".", "--slice=src/a.rs:10"])),
+            Some((".", Verb::Slice, "src/a.rs:10"))
+        );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "{args:?}");
+    }
+
+    #[test]
+    fn a_local_filter_driver_or_fsmonitor_runs_one_shot() {
+        let d = std::env::temp_dir().join(format!("alean-rwcfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        git(&d, &["init", "-q"]);
+        assert!(!repo_config_speaks(&d));
+        git(&d, &["config", "filter.lfs.clean", "cat"]);
+        assert!(repo_config_speaks(&d));
+        git(&d, &["config", "--unset", "filter.lfs.clean"]);
+        git(&d, &["config", "core.fsmonitor", "true"]);
+        assert!(repo_config_speaks(&d));
+        // Not a repository: git fails, so one-shot.
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(repo_config_speaks(&d.join("missing")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_closed_stdout_ends_a_warm_answer_by_sigpipe() {
+        // Run in a child so the test process keeps its own disposition.
+        if std::env::var_os("ALEAN_SIGPIPE_CHILD").is_some() {
+            lean_serve::client::default_sigpipe();
+            let mut out = std::io::stdout();
+            loop {
+                let _ = out.write_all(b"x");
+                let _ = out.flush();
+            }
+        }
+        use std::os::unix::process::ExitStatusExt;
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "rw::tests::a_closed_stdout_ends_a_warm_answer_by_sigpipe",
+                "--nocapture",
+            ])
+            .env("ALEAN_SIGPIPE_CHILD", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // Wait until the child writes, so the pipe closes while it writes the answer.
+        let mut out = c.stdout.take().unwrap();
+        let mut seen = Vec::new();
+        while !seen.ends_with(b"xx") {
+            let mut b = [0u8; 1];
+            assert_eq!(std::io::Read::read(&mut out, &mut b).unwrap(), 1);
+            seen.push(b[0]);
+        }
+        drop(out);
+        let st = c.wait().unwrap();
+        // SIGPIPE is 13 on Linux and macOS.
+        assert_eq!(st.signal(), Some(13));
     }
 
     #[test]

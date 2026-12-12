@@ -171,13 +171,18 @@ a new root stops the least recently used idle one. An engine above 512 MB of
 resident memory after any reply is stopped and its root declined for the rest of
 the server's life. The server exits after 5 minutes without a request; a killed
 server closes the pipe, which ends its engine. A socket path too long for a Unix
-socket means no server, and callers run one-shot. `facts` never asks the server. The engine starts without
-any `RIPWIRE_*` variable, since the server outlives the shell that started it.
+socket means no server, and callers run one-shot. `facts` never asks the server.
+The engine starts without any `RIPWIRE_*` variable, since the server outlives the
+shell that started it.
 
 `alean rw` asks the server only for `rw DIR --uses=SYMBOL` and `rw DIR
 --slice=SYMBOL`, when stdout is not a terminal, no `RIPWIRE_*` variable is set
 and `ALEAN_SERVER` is not `off`. Every other form, `--impact` included, runs
-one-shot. Only an `answer` is used, with the `root` attribute set back to the
+one-shot, and so does a `--uses=` symbol that contains `:` (a location or a
+file-scoped name). An answer is dropped and one-shot runs when the repository's
+own git configuration (`local` or `worktree` scope) sets a `filter.*` driver or
+`core.fsmonitor`, because one-shot then writes to stderr, or when git cannot
+tell. Only an `answer` is used, with the `root` attribute set back to the
 directory as given; `cold`, `declined`, a timeout of 2 s or no server runs
 one-shot, so stdout, stderr and exit code are the engine's own either way. A
 client that finds no server starts one detached and does not wait for it.

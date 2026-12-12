@@ -88,6 +88,15 @@ pub fn stop(paths: &Paths) -> Result<Reply, NoReply> {
     )
 }
 
+/// Put SIGPIPE back to its default action, so that writing to a closed stdout ends the
+/// process by the signal, as the engine run one-shot does. Rust ignores it at startup.
+pub fn default_sigpipe() {
+    // SAFETY: setting a signal disposition to SIG_DFL has no handler to race with.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 /// Start `<exe> serve` detached: its own process group, no terminal, stdio closed. The
 /// caller does not wait for it.
 pub fn start_detached(exe: &Path) -> io::Result<()> {
