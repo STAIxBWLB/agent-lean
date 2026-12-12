@@ -27,6 +27,7 @@ scripts/check.sh
 | `alean version` | Prints the version and exits 0. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A..B [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed. |
+| `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> \| pr-context <base> [--root DIR]` | Checked facts from one run of the verified engine, always as `lean.facts/v1` JSON. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
 | `alean rw <arguments>` | Runs the verified engine with the arguments unchanged and returns its exit code. |
@@ -68,6 +69,32 @@ manifests and a manifest that does not parse are listed as `unread`), and
 so a marker that only moved is neither. `--json` prints `lean.delta/v1`. The
 `quality` part is `unknown` with `not-computed` in this version. Exit 0 known,
 3 unknown, 2 usage error.
+
+### `alean facts`
+
+`alean facts at <file>:<line>` names the definitions enclosing one line,
+outermost first. `callers <symbol>` and `callees <symbol>` list the direct
+edges, sorted by path, line and name, with `defs` (definitions the name
+matched) and `floor` (the engine counts a lower bound). `pr-context <base>`
+lists every symbol changed since the merge base of `<base>` and HEAD, with
+`base` the merge base as a full hash. `--root DIR` names the repository; the
+file in `at` is relative to it.
+
+Each call runs the verified engine once, from the repository root, with a 30 s
+limit and an 8 MiB output limit; past either, the engine's whole process group
+is killed. Its stderr is drained and never shown. Every field read from the
+engine is checked (schema, echoed argument, counts against rows, paths relative
+and inside the root); a failed check is `engine-output-unexpected`, never a
+partial answer, and no engine text reaches the result. An answer the engine
+paged, capped or trimmed is `truncated`. `symbol-not-found` means the engine
+found no definition, not that none exists. The facts describe the files on
+disk; `head` is the commit checked out, not a promise that the tree is clean.
+
+Reasons: `engine-missing`, `not-a-git-work-tree`, `git-failed: <message>`,
+`symbol-not-found`, `truncated`, `engine-timeout`, `engine-output-too-large`,
+`engine-failed: exit <code>`, `engine-output-unexpected`. A symbol or base that
+is empty, starts with `-` or holds a control character is a usage error. Exit 0
+known, 3 unknown, 2 usage error.
 
 ### `alean engine status`
 

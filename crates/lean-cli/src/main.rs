@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 mod debt;
 mod delta;
 mod engine;
+mod facts;
 mod rw;
 
 /// The version printed by `alean version`.
@@ -29,6 +30,8 @@ enum Command {
     Delta(delta::DeltaArgs),
     /// The pinned ripwire engine.
     Engine(engine::EngineArgs),
+    /// Checked facts from one engine run: at, callers, callees, pr-context.
+    Facts(facts::FactsArgs),
     /// Run the verified ripwire engine with the arguments unchanged.
     Rw(rw::RwArgs),
 }
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
         Command::Debt(args) => debt::run(args),
         Command::Delta(args) => delta::run(args),
         Command::Engine(args) => engine::run(args),
+        Command::Facts(args) => facts::run(args),
         Command::Rw(args) => rw::run(args.args),
     }
 }
