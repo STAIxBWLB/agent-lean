@@ -16,8 +16,8 @@ pub struct Hit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leader {
-    /// `//`, `///`, `//!`
-    Line,
+    /// `//`, `///` or `//!`: each form is its own comment block.
+    Line(LineForm),
     /// `/*`, `/**`
     Block,
     /// a line-leading `*`
@@ -28,6 +28,14 @@ enum Leader {
     Dash,
     /// `<!--`
     Html,
+}
+
+/// The form of a `//` comment; a change of form ends a marker's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineForm {
+    Plain,
+    Doc,
+    InnerDoc,
 }
 
 /// Longest leader recognized right before the word (a run like `////` counts from its tail).
@@ -64,8 +72,13 @@ fn leader_at(line: &[u8], p: usize) -> Option<(usize, Leader)> {
         Some((run(2, b'*'), Leader::Block))
     } else if rest.starts_with(b"//") {
         let n = run(2, b'/');
-        let n = if rest.get(n) == Some(&b'!') { n + 1 } else { n };
-        Some((n, Leader::Line))
+        if rest.get(n) == Some(&b'!') {
+            Some((n + 1, Leader::Line(LineForm::InnerDoc)))
+        } else if n == 3 {
+            Some((n, Leader::Line(LineForm::Doc)))
+        } else {
+            Some((n, Leader::Line(LineForm::Plain)))
+        }
     } else if rest.starts_with(b"#") {
         Some((run(1, b'#'), Leader::Hash))
     } else if rest.starts_with(b"--") {
@@ -99,9 +112,13 @@ fn line_comments(line: &[u8]) -> Vec<Comment> {
     let mut out = Vec::new();
     let mut p = 0;
     while p < line.len() {
-        let at_boundary = p == 0 || is_ws(line[p - 1]);
+        // Only a boundary can open a comment; checking it first keeps long runs linear.
+        if p > 0 && !is_ws(line[p - 1]) {
+            p += 1;
+            continue;
+        }
         match leader_at(line, p) {
-            Some((n, kind)) if at_boundary && line.get(p + n).is_some_and(|&b| is_ws(b)) => {
+            Some((n, kind)) if line.get(p + n).is_some_and(|&b| is_ws(b)) => {
                 let close = closer(kind).and_then(|c| find_closer(line, c, p + n));
                 out.push((p, p + n, kind, close));
                 match close {
@@ -191,7 +208,7 @@ fn continuation(line: &[u8], kind: Leader, open: bool) -> Option<&[u8]> {
     } else {
         let (n, k) = leader_at(t, 0)?;
         let same = match kind {
-            Leader::Line => k == Leader::Line,
+            Leader::Line(form) => k == Leader::Line(form),
             Leader::Star => k == Leader::Star,
             Leader::Hash => k == Leader::Hash,
             Leader::Dash => k == Leader::Dash,
@@ -448,6 +465,14 @@ mod tests {
         let line = "ponytail: ".repeat(20_000);
         let hits = scan_text(line.as_bytes(), "ponytail", true);
         assert_eq!(hits.len(), 1);
+        for &run in b"-#/" {
+            let mut line = b"x ponytail: ".to_vec();
+            line.extend(std::iter::repeat_n(run, 200_000));
+            let start = std::time::Instant::now();
+            let hits = scan_text(&line, "ponytail", true);
+            assert_eq!(hits.len(), 1);
+            assert!(start.elapsed().as_secs() < 2, "run of {}", run as char);
+        }
     }
 
     #[test]
@@ -516,6 +541,28 @@ mod tests {
         );
         assert_eq!(hits[0].issues, vec!["#12"]);
         assert_eq!(hits[1].marker, None);
+    }
+
+    #[test]
+    fn line_comment_form_change_ends_the_text() {
+        let src = "// ponytail:\n/// Returns the cache, see #9\nfn f() {}\n";
+        let hit = &scan_text(src.as_bytes(), "ponytail", true)[0];
+        assert_eq!(hit.marker.as_deref(), Some(""));
+        assert!(hit.issues.is_empty());
+        let src = "/// ponytail: a\n/// b\n// c\n";
+        assert_eq!(
+            scan_text(src.as_bytes(), "ponytail", true)[0]
+                .marker
+                .as_deref(),
+            Some("a b")
+        );
+        let src = "//! ponytail: a\n/// b\n";
+        assert_eq!(
+            scan_text(src.as_bytes(), "ponytail", true)[0]
+                .marker
+                .as_deref(),
+            Some("a")
+        );
     }
 
     #[test]

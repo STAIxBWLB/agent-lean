@@ -94,6 +94,9 @@ pub struct Ledger {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub age_unknown: Vec<AgeUnknown>,
     pub totals: Totals,
+    /// Extra lines from git (for example the remedy it suggests), for stderr. Not in the contract.
+    #[serde(skip)]
+    pub notes: Vec<String>,
 }
 
 impl Ledger {
@@ -110,7 +113,16 @@ impl Ledger {
             mentions: Vec::new(),
             skipped: Vec::new(),
             age_unknown: Vec::new(),
+            notes: Vec::new(),
             totals: Totals::default(),
+        }
+    }
+
+    /// Unknown because git failed: git's reason line, its other lines kept as notes.
+    fn git_failed(root: String, marker: &str, stderr: &str) -> Self {
+        Ledger {
+            notes: git_notes(stderr),
+            ..Ledger::unknown(root, marker, &format!("git-failed: {}", git_reason(stderr)))
         }
     }
 
@@ -121,10 +133,6 @@ impl Ledger {
             ..Ledger::new(root, marker)
         }
     }
-}
-
-fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Option<Vec<u8>>> {
-    git_full(dir, args).map(|r| r.ok())
 }
 
 /// Run git; `Err(stderr)` when it exits non-zero.
@@ -139,9 +147,30 @@ fn git_full<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Result<V
     Ok(if out.status.success() {
         Ok(out.stdout)
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.lines().next().unwrap_or("").trim().to_string())
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     })
+}
+
+/// git's reason line: the `fatal:` (or `error:`) line, else the first non-empty line.
+fn git_reason(stderr: &str) -> String {
+    let lines = || stderr.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines()
+        .find(|l| l.starts_with("fatal:"))
+        .or_else(|| lines().find(|l| l.starts_with("error:")))
+        .or_else(|| lines().next())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// git's other lines, such as the remedy it suggests.
+fn git_notes(stderr: &str) -> Vec<String> {
+    let reason = git_reason(stderr);
+    stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != reason)
+        .map(str::to_string)
+        .collect()
 }
 
 fn trim_nl(mut v: Vec<u8>) -> Vec<u8> {
@@ -193,7 +222,7 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
             return Ledger::unknown(cwd_s, word, "not-a-git-work-tree");
         }
         // Any other failure (dubious ownership, a broken config) is stated with git's message.
-        Ok(Err(e)) => return Ledger::unknown(cwd_s, word, &format!("git-failed: {e}")),
+        Ok(Err(e)) => return Ledger::git_failed(cwd_s, word, &e),
         Ok(Ok(t)) => trim_nl(t),
     };
     if top.is_empty() {
@@ -201,13 +230,16 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     }
     let root = PathBuf::from(OsStr::from_bytes(&top));
     let mut ledger = Ledger::new(root.to_string_lossy().into_owned(), word);
-    ledger.head = git(&root, &["rev-parse", "-q", "--verify", "HEAD^{commit}"])
-        .ok()
-        .flatten()
-        .map(|h| String::from_utf8_lossy(&trim_nl(h)).into_owned());
+    ledger.head = match git_full(&root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
+        Ok(Ok(h)) => Some(String::from_utf8_lossy(&trim_nl(h)).into_owned()),
+        // Only an unborn branch has no commits; any other failure is stated, never guessed.
+        Ok(Err(_)) if unborn(&root) => None,
+        Ok(Err(e)) => return Ledger::git_failed(ledger.root, word, &e),
+        Err(e) => return Ledger::unknown(ledger.root, word, &format!("git-failed: {e}")),
+    };
     let list = match git_full(&root, &["ls-files", "-z"]) {
         Ok(Ok(list)) => list,
-        Ok(Err(e)) => return Ledger::unknown(ledger.root, word, &format!("git-failed: {e}")),
+        Ok(Err(e)) => return Ledger::git_failed(ledger.root, word, &e),
         Err(e) => return Ledger::unknown(ledger.root, word, &format!("git-failed: {e}")),
     };
     let mut files: Vec<&[u8]> = list.split(|&b| b == 0).filter(|p| !p.is_empty()).collect();
@@ -287,6 +319,15 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     ledger
 }
 
+/// HEAD names a branch whose ref does not exist yet: a repository without commits.
+fn unborn(root: &Path) -> bool {
+    let Ok(Ok(name)) = git_full(root, &["symbolic-ref", "-q", "HEAD"]) else {
+        return false;
+    };
+    let name = String::from_utf8_lossy(&trim_nl(name)).into_owned();
+    matches!(git_full(root, &["for-each-ref", "--format=x", &name]), Ok(Ok(o)) if o.is_empty())
+}
+
 /// Fill `age` from `git blame` and return the markers it could not date, with the reason.
 fn add_age(
     root: &Path,
@@ -299,10 +340,11 @@ fn add_age(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // blame marks a root commit as boundary too; only a shallow clone's boundary is a guess.
-    let shallow = git(root, &["rev-parse", "--is-shallow-repository"])
-        .ok()
-        .flatten()
-        .is_some_and(|o| o.starts_with(b"true"));
+    let shallow = match git_full(root, &["rev-parse", "--is-shallow-repository"]) {
+        Ok(Ok(o)) => Ok(o.starts_with(b"true")),
+        Ok(Err(e)) => Err(git_reason(&e)),
+        Err(e) => Err(e.to_string()),
+    };
     let mut unknown = Vec::new();
     let mut by_path: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, m) in markers.iter().enumerate() {
@@ -321,7 +363,22 @@ fn add_age(
             lines_of.iter().for_each(|&l| miss(l, "no-commits".into()));
             continue;
         }
-        let mut args: Vec<std::ffi::OsString> = vec!["blame".into(), "--porcelain".into()];
+        let shallow = match &shallow {
+            Ok(s) => *s,
+            Err(e) => {
+                lines_of
+                    .iter()
+                    .for_each(|&l| miss(l, format!("git-failed: {e}")));
+                continue;
+            }
+        };
+        // showRoot=true would drop the boundary line that marks a shallow clone's edge.
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "-c".into(),
+            "blame.showRoot=false".into(),
+            "blame".into(),
+            "--porcelain".into(),
+        ];
         for &i in &idxs {
             args.push(format!("-L{0},{0}", markers[i].line).into());
         }
@@ -331,7 +388,7 @@ fn add_age(
             Ok(Ok(out)) => out,
             failed => {
                 let e = match failed {
-                    Ok(Err(msg)) => msg,
+                    Ok(Err(msg)) => git_reason(&msg),
                     Err(io) => io.to_string(),
                     Ok(Ok(_)) => unreachable!(),
                 };
@@ -401,6 +458,21 @@ fn parse_blame(out: &str) -> Blame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_reason_takes_the_fatal_line() {
+        let e = "warning: x\nfatal: detected dubious ownership in repository at '/r'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /r";
+        assert_eq!(
+            git_reason(e),
+            "fatal: detected dubious ownership in repository at '/r'"
+        );
+        let notes = git_notes(e);
+        assert!(
+            notes.iter().any(|l| l.contains("safe.directory")),
+            "{notes:?}"
+        );
+        assert!(!notes.iter().any(|l| l.starts_with("fatal:")));
+    }
 
     #[test]
     fn blame_parse() {

@@ -265,3 +265,80 @@ fn localized_git_still_reports_not_a_work_tree() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["reason"], "not-a-git-work-tree");
 }
+
+#[test]
+fn doc_comment_after_an_empty_marker_is_not_its_text() {
+    let d = Dir::new("docform");
+    fs::write(
+        d.0.join("a.rs"),
+        "// ponytail:\n/// Returns the cache, see #9\nfn f() {}\n",
+    )
+    .unwrap();
+    git(&d.0, &["init", "-q"]);
+    git(&d.0, &["add", "."]);
+    let out = alean(&d.0, &["debt", "--json", "--fail-on", "empty"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["markers"][0]["text"], "");
+    assert_eq!(v["markers"][0]["issues"], serde_json::json!([]));
+}
+
+#[test]
+fn shallow_boundary_holds_with_show_root() {
+    let d = Dir::new("shallow");
+    let src = d.0.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.rs"), "// ponytail: old\n").unwrap();
+    git(&src, &["init", "-q"]);
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "one"]);
+    fs::write(src.join("b.rs"), "x\n").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "two"]);
+    let url = format!("file://{}", src.display());
+    git(&d.0, &["clone", "-q", "--depth", "1", &url, "clone"]);
+    let clone = d.0.join("clone");
+    git(&clone, &["config", "blame.showRoot", "true"]);
+    let out = alean(&clone, &["debt", "--json", "--age"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["markers"][0].get("age").is_none(), "{v}");
+    assert_eq!(v["age_unknown"][0]["reason"], "shallow-boundary");
+}
+
+#[test]
+fn head_naming_a_missing_commit_is_git_failed() {
+    let d = fixture("badhead");
+    let out = Command::new("git")
+        .args(["-C", d.0.to_str().unwrap(), "symbolic-ref", "HEAD"])
+        .output()
+        .unwrap();
+    let branch = String::from_utf8(out.stdout).unwrap();
+    fs::write(
+        d.0.join(".git").join(branch.trim()),
+        format!("{}\n", "1".repeat(40)),
+    )
+    .unwrap();
+    let out = alean(&d.0, &["debt", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "unknown");
+    assert!(
+        v["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("git-failed: fatal:"),
+        "{v}"
+    );
+}
+
+#[test]
+fn git_failure_reports_the_fatal_line() {
+    let d = fixture("badconfig");
+    fs::write(d.0.join(".git/config"), "[core\nbroken\n").unwrap();
+    let out = alean(&d.0, &["debt", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let reason = v["reason"].as_str().unwrap();
+    assert!(reason.starts_with("git-failed: fatal:"), "{reason}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
+}
