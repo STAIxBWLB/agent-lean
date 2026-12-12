@@ -124,6 +124,18 @@ pub enum Reason {
     NotFound,
 }
 
+impl Reason {
+    /// The word the contract uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reason::HashMismatch => "hash-mismatch",
+            Reason::InsideRepo => "inside-repo",
+            Reason::UnsupportedPlatform => "unsupported-platform",
+            Reason::NotFound => "not-found",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Rejected {
     pub path: String,
@@ -173,6 +185,21 @@ fn inside(given: &Path, real: &Path, root: &Path) -> bool {
         || given.starts_with(&real_root)
         || real.starts_with(root)
         || real.starts_with(&real_root)
+}
+
+/// Whether `engine install` would put the binary inside the current repository, where it
+/// would be rejected.
+pub fn installs_inside_repo(ctx: &Context) -> bool {
+    let (Some(data), Some(root)) = (&ctx.data_dir, repo_root(&ctx.cwd)) else {
+        return false;
+    };
+    let bin = data.join("bin");
+    // Not installed yet: the nearest existing directory tells where it would go.
+    let real = bin
+        .ancestors()
+        .find_map(|a| fs::canonicalize(a).ok())
+        .unwrap_or_else(|| bin.clone());
+    inside(&bin, &real, &root)
 }
 
 pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {

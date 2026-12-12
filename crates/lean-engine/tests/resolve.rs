@@ -225,3 +225,19 @@ fn unsupported_platform() {
         Reason::UnsupportedPlatform
     );
 }
+
+#[test]
+fn install_target_inside_the_repository_is_recognized_before_it_exists() {
+    let d = Dir::new("target");
+    let repo = d.0.join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let mut c = ctx(&d.0, &[], &repo);
+    c.data_dir = Some(d.0.join("data"));
+    assert!(!lean_engine::installs_inside_repo(&c));
+    c.data_dir = Some(repo.join("data"));
+    assert!(lean_engine::installs_inside_repo(&c));
+    // Through a symlink outside the repository that leads into it.
+    symlink(&repo, d.0.join("link")).unwrap();
+    c.data_dir = Some(d.0.join("link/data"));
+    assert!(lean_engine::installs_inside_repo(&c));
+}

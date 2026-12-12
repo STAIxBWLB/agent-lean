@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use lean_engine::{Context, EngineStatus, PIN, Reason, Status};
+use lean_engine::{Context, EngineStatus, PIN, Status};
 
 #[derive(Args)]
 pub struct EngineArgs {
@@ -24,15 +24,6 @@ enum EngineCommand {
     Install,
 }
 
-fn reason(r: Reason) -> &'static str {
-    match r {
-        Reason::HashMismatch => "hash-mismatch",
-        Reason::InsideRepo => "inside-repo",
-        Reason::UnsupportedPlatform => "unsupported-platform",
-        Reason::NotFound => "not-found",
-    }
-}
-
 fn text(st: &EngineStatus) -> String {
     let mut out = format!("ripwire {} for {}: ", st.pin.version, st.pin.platform);
     match (st.status, &st.path) {
@@ -41,7 +32,7 @@ fn text(st: &EngineStatus) -> String {
         _ => out.push_str("missing\n"),
     }
     for r in &st.rejected {
-        out.push_str(&format!("rejected {}  ({})\n", r.path, reason(r.reason)));
+        out.push_str(&format!("rejected {}  ({})\n", r.path, r.reason.as_str()));
     }
     out
 }

@@ -192,3 +192,15 @@ fn unsupported_platform_downloads_nothing() {
     assert!(matches!(err, InstallError::UnsupportedPlatform(_)));
     assert!(!data.exists());
 }
+
+#[test]
+fn an_unusable_data_directory_is_named_in_the_error() {
+    let d = Dir::new("unusable");
+    let a = archive(&d.0);
+    // A regular file where the data directory should be fails for every user, root included.
+    let data = d.0.join("data");
+    fs::write(&data, "not a directory").unwrap();
+    let t = table(hex(&fs::read(&a).unwrap()), hex(BIN));
+    let e = install(&t, &url(&a), &data, "test-os").unwrap_err();
+    assert!(e.to_string().contains(data.to_str().unwrap()), "{e}");
+}

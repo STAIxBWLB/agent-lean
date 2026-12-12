@@ -5,7 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::process::ExitCode;
 
 use clap::Args;
-use lean_engine::{Context, EngineStatus, PIN, Reason, Status};
+use lean_engine::{Context, EngineStatus, PIN, Status};
 
 #[derive(Args)]
 #[command(disable_help_flag = true)]
@@ -15,18 +15,9 @@ pub struct RwArgs {
     pub args: Vec<OsString>,
 }
 
-/// Run with `args` exactly as given after `rw`; `main` passes them without parsing.
-fn reason(r: Reason) -> &'static str {
-    match r {
-        Reason::HashMismatch => "hash-mismatch",
-        Reason::InsideRepo => "inside-repo",
-        Reason::UnsupportedPlatform => "unsupported-platform",
-        Reason::NotFound => "not-found",
-    }
-}
-
-/// Why no engine runs, and the next step that can help.
-fn missing_message(st: &EngineStatus) -> String {
+/// Why no engine runs, and the next step that can help. `installs_inside_repo`: an installed
+/// engine would be rejected too.
+fn missing_message(st: &EngineStatus, installs_inside_repo: bool) -> String {
     let mut out = format!(
         "alean: no verified ripwire {} for {}\n",
         st.pin.version, st.pin.platform
@@ -35,16 +26,15 @@ fn missing_message(st: &EngineStatus) -> String {
         out.push_str(&format!(
             "alean:   rejected {} ({})\n",
             r.path,
-            reason(r.reason)
+            r.reason.as_str()
         ));
     }
     if st.status == Status::Unsupported {
         out.push_str("alean: ripwire has no pinned release for this platform\n");
-    } else if st.rejected.iter().any(|r| r.reason == Reason::InsideRepo) {
-        // Installing again would be rejected the same way.
+    } else if installs_inside_repo {
         out.push_str(
-            "alean: a binary inside the current repository is never used; \
-             run alean from outside it, or keep the data directory outside it\n",
+            "alean: the data directory is inside the current repository, and a binary there \
+             is never used; run alean from outside it, or set XDG_DATA_HOME outside it\n",
         );
     } else {
         out.push_str("alean: install it with: alean engine install\n");
@@ -52,14 +42,19 @@ fn missing_message(st: &EngineStatus) -> String {
     out
 }
 
+/// Run with `args` exactly as given after `rw`; `main` passes them without parsing.
 pub fn run(args: Vec<OsString>) -> ExitCode {
     if let Some(flag) = lean_engine::refused_server_mode(&args) {
         eprintln!("alean: rw does not run ripwire's server modes ({flag})");
         return ExitCode::from(2);
     }
-    let st = lean_engine::resolve(&PIN, &Context::from_env());
+    let ctx = Context::from_env();
+    let st = lean_engine::resolve(&PIN, &ctx);
     let Some(mut cmd) = lean_engine::engine_command(&st, &args) else {
-        eprint!("{}", missing_message(&st));
+        eprint!(
+            "{}",
+            missing_message(&st, lean_engine::installs_inside_repo(&ctx))
+        );
         return ExitCode::from(3);
     };
     // exec replaces this process: output, exit code and signals are the engine's own.
@@ -71,7 +66,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lean_engine::{PinView, Rejected};
+    use lean_engine::{PinView, Reason, Rejected};
 
     fn st(status: Status, rejected: &[(&str, Reason)]) -> EngineStatus {
         EngineStatus {
@@ -95,29 +90,42 @@ mod tests {
     }
 
     #[test]
-    fn plain_missing_suggests_install() {
-        let m = missing_message(&st(
-            Status::Missing,
-            &[("/d/bin/ripwire", Reason::NotFound)],
-        ));
+    fn missing_engine_suggests_install_whatever_else_was_rejected() {
+        let m = missing_message(
+            &st(
+                Status::Missing,
+                &[
+                    ("/d/bin/ripwire", Reason::NotFound),
+                    ("/repo/tools/ripwire", Reason::InsideRepo),
+                ],
+            ),
+            false,
+        );
         assert!(m.contains("rejected /d/bin/ripwire (not-found)"), "{m}");
+        assert!(
+            m.contains("rejected /repo/tools/ripwire (inside-repo)"),
+            "{m}"
+        );
         assert!(m.contains("alean engine install"), "{m}");
     }
 
     #[test]
     fn unsupported_platform_does_not_suggest_install() {
-        let m = missing_message(&st(Status::Unsupported, &[]));
+        let m = missing_message(&st(Status::Unsupported, &[]), false);
         assert!(m.contains("no pinned release"), "{m}");
         assert!(!m.contains("engine install"), "{m}");
     }
 
     #[test]
-    fn inside_repo_does_not_suggest_install() {
-        let m = missing_message(&st(
-            Status::Missing,
-            &[("/home/u/.local/share/alean/bin/ripwire", Reason::InsideRepo)],
-        ));
-        assert!(m.contains("(inside-repo)"), "{m}");
+    fn data_directory_inside_the_repository_does_not_suggest_install() {
+        let m = missing_message(
+            &st(
+                Status::Missing,
+                &[("/repo/d/bin/ripwire", Reason::NotFound)],
+            ),
+            true,
+        );
+        assert!(m.contains("XDG_DATA_HOME"), "{m}");
         assert!(!m.contains("engine install"), "{m}");
     }
 }

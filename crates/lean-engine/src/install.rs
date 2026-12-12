@@ -35,6 +35,11 @@ pub enum InstallError {
     Io(String),
 }
 
+/// An I/O failure with what was being done and where.
+fn io<'a>(what: &'a str, path: &'a Path) -> impl FnOnce(std::io::Error) -> InstallError + 'a {
+    move |e| InstallError::Io(format!("could not {what} {}: {e}", path.display()))
+}
+
 impl fmt::Display for InstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -43,14 +48,18 @@ impl fmt::Display for InstallError {
             InstallError::ArchiveMismatch { expected, actual } => {
                 write!(
                     f,
-                    "archive sha256 {actual} does not match the pin {expected}"
+                    "archive sha256 {actual} does not match the pin {expected}; nothing was \
+                     installed. Run it again; if this repeats, check for a proxy that changes \
+                     downloads"
                 )
             }
             InstallError::Unpack(e) => write!(f, "unpacking failed: {e}"),
             InstallError::BinaryMismatch { expected, actual } => {
                 write!(
                     f,
-                    "binary sha256 {actual} does not match the pin {expected}"
+                    "binary sha256 {actual} does not match the pin {expected}, although the \
+                     archive matched; nothing was installed. The pins of this alean build \
+                     disagree: use another alean release"
                 )
             }
             InstallError::Io(e) => write!(f, "{e}"),
@@ -115,7 +124,12 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        let err = String::from_utf8_lossy(&out.stderr);
+        // A tool killed by a signal prints nothing.
+        Err(match err.trim() {
+            "" => format!("{tool} failed: {}", out.status),
+            e => e.to_string(),
+        })
     }
 }
 
@@ -131,7 +145,7 @@ pub fn install(
         .for_platform(platform)
         .ok_or_else(|| InstallError::UnsupportedPlatform(platform.to_string()))?;
     let created_data_dir = !data_dir.exists();
-    fs::create_dir_all(data_dir).map_err(|e| InstallError::Io(e.to_string()))?;
+    fs::create_dir_all(data_dir).map_err(io("create the data directory", data_dir))?;
     remove_stale_staging(data_dir);
     let mut staging = Staging {
         dir: data_dir.join(format!(".install-{}", std::process::id())),
@@ -140,7 +154,7 @@ pub fn install(
         done: false,
     };
     let _ = fs::remove_dir_all(&staging.dir);
-    fs::create_dir(&staging.dir).map_err(|e| InstallError::Io(e.to_string()))?;
+    fs::create_dir(&staging.dir).map_err(io("create", &staging.dir))?;
 
     // ponytail: download and unpack through the system curl and tar, so the binary carries
     // no TLS stack or archive code; the ceiling is a platform without them, and the upgrade
@@ -154,7 +168,7 @@ pub fn install(
         .arg(&archive)
         .arg(url))
     .map_err(InstallError::Download)?;
-    let actual = sha256_file(&archive).map_err(|e| InstallError::Io(e.to_string()))?;
+    let actual = sha256_file(&archive).map_err(io("read", &archive))?;
     if actual != pin.archive_sha256 {
         return Err(InstallError::ArchiveMismatch {
             expected: pin.archive_sha256.to_string(),
@@ -166,7 +180,7 @@ pub fn install(
     // skills, hook scripts) is ever written.
     let root = archive_root(table, platform);
     let unpack = staging.dir.join("unpack");
-    fs::create_dir(&unpack).map_err(|e| InstallError::Io(e.to_string()))?;
+    fs::create_dir(&unpack).map_err(io("create", &unpack))?;
     run(Command::new("tar")
         .arg("-xzf")
         .arg(&archive)
@@ -186,7 +200,7 @@ pub fn install(
             )));
         }
     }
-    let actual = sha256_file(&bin).map_err(|e| InstallError::Io(e.to_string()))?;
+    let actual = sha256_file(&bin).map_err(io("read", &bin))?;
     if actual != pin.binary_sha256 {
         return Err(InstallError::BinaryMismatch {
             expected: pin.binary_sha256.to_string(),
@@ -194,13 +208,15 @@ pub fn install(
         });
     }
 
-    let io = |e: std::io::Error| InstallError::Io(e.to_string());
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).map_err(io)?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))
+        .map_err(io("make executable", &bin))?;
     let target = installed_binary(data_dir);
-    fs::create_dir_all(target.parent().expect("bin directory")).map_err(io)?;
+    let bin_dir = target.parent().expect("bin directory");
+    fs::create_dir_all(bin_dir).map_err(io("create", bin_dir))?;
     // Same file system: each rename replaces the old file in one step.
-    fs::rename(&license, data_dir.join("LICENSE")).map_err(io)?;
-    fs::rename(&bin, &target).map_err(io)?;
+    let license_target = data_dir.join("LICENSE");
+    fs::rename(&license, &license_target).map_err(io("write", &license_target))?;
+    fs::rename(&bin, &target).map_err(io("write", &target))?;
     staging.done = true;
     if let Ok(meta) = fs::metadata(&target) {
         remember(Some(data_dir), &crate::identity(&meta), pin.binary_sha256);
