@@ -60,6 +60,8 @@ let s = \"ponytail: in a string\";
 // ponytail: first ponytail: second on one line
 let t = 1; // the word in prose ponytail: also later
 // todo-lean: another word
+/* ponytail: */ fn g() {}
+/* closed */ ponytail: after a closed comment
 ";
 
 const NOTES_MD: &str = "\
@@ -177,6 +179,16 @@ fn age_comes_from_blame() {
         assert_eq!(m["age"]["commit"], head, "{m}");
         assert!(m["age"]["days"].as_u64().unwrap() >= 300);
     }
+    fs::write(d.0.join("run.sh"), "# ponytail: uncommitted\n").unwrap();
+    let out = alean(&d.0, &["debt", "--json", "--age"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let m = v["markers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["path"] == "run.sh")
+        .unwrap();
+    assert!(m.get("age").is_none(), "{m}");
 }
 
 #[test]

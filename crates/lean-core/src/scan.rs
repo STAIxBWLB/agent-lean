@@ -28,6 +28,9 @@ enum Leader {
     Html,
 }
 
+/// Longest leader recognized right before the word (a run like `////` counts from its tail).
+const MAX_LEADER: usize = 16;
+
 fn is_ws(b: u8) -> bool {
     b == b' ' || b == b'\t'
 }
@@ -78,8 +81,8 @@ fn direct_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
     while end > 0 && is_ws(line[end - 1]) {
         end -= 1;
     }
-    // Try every start whose leader ends exactly at `end`.
-    (0..end).find_map(|p| match leader_at(&line[..end], p) {
+    // A leader ends right before the word, so only starts close to `end` can match.
+    (end.saturating_sub(MAX_LEADER)..end).find_map(|p| match leader_at(&line[..end], p) {
         Some((n, kind)) if p + n == end => Some((p, kind)),
         _ => None,
     })
@@ -188,6 +191,11 @@ fn continuation(line: &[u8], kind: Leader, open: bool) -> Option<&[u8]> {
         return None;
     }
     let body = trim(&t[n..]);
+    // A star line that closes the comment ends the text at the closer.
+    let body = match (k, find(body, b"*/", 0)) {
+        (Leader::Star, Some(i)) => trim(&body[..i]),
+        _ => body,
+    };
     (!body.is_empty()).then_some(body)
 }
 
@@ -267,7 +275,7 @@ pub fn scan_text(bytes: &[u8], word: &str, code: bool) -> Vec<Hit> {
                 text.push(' ');
             }
             text.push_str(&String::from_utf8_lossy(part));
-            if open && closer(kind).is_some_and(|c| find(lines[j], c, 0).is_some()) {
+            if closer(kind).is_some_and(|c| find(lines[j], c, 0).is_some()) {
                 break;
             }
             j += 1;
@@ -379,6 +387,20 @@ mod tests {
                 .as_deref(),
             Some("a b")
         );
+        let closing = "/**\n * ponytail: a\n * b */\nx";
+        assert_eq!(
+            scan_text(closing.as_bytes(), "ponytail", true)[0]
+                .marker
+                .as_deref(),
+            Some("a b")
+        );
+    }
+
+    #[test]
+    fn long_line_stays_linear() {
+        let line = "ponytail: ".repeat(20_000);
+        let hits = scan_text(line.as_bytes(), "ponytail", true);
+        assert_eq!(hits.len(), 1);
     }
 
     #[test]

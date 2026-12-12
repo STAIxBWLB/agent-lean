@@ -272,7 +272,9 @@ fn add_age(root: &Path, markers: &mut [Marker]) {
         };
         let (lines, times) = parse_blame(&String::from_utf8_lossy(&out));
         for &i in &idxs {
+            // An uncommitted line has the all-zero id: no commit, so no age.
             if let Some(commit) = lines.get(&markers[i].line)
+                && commit.bytes().any(|b| b != b'0')
                 && let Some(t) = times.get(commit)
             {
                 markers[i].age = Some(Age {
@@ -297,7 +299,8 @@ fn parse_blame(out: &str) -> (BlameLines, BlameTimes) {
         }
         let mut parts = l.split(' ');
         let first = parts.next().unwrap_or("");
-        if first.len() == 40 && first.bytes().all(|b| b.is_ascii_hexdigit()) {
+        // 40 digits for SHA-1 repositories, 64 for SHA-256.
+        if matches!(first.len(), 40 | 64) && first.bytes().all(|b| b.is_ascii_hexdigit()) {
             current = first.to_string();
             if let Some(final_line) = parts.nth(1).and_then(|n| n.parse().ok()) {
                 lines.insert(final_line, current.clone());
@@ -323,5 +326,8 @@ mod tests {
         assert_eq!(lines.get(&7), Some(&sha));
         assert_eq!(lines.get(&9), Some(&sha));
         assert_eq!(times.get(&sha), Some(&100));
+        let long = "b".repeat(64);
+        let (lines, _) = parse_blame(&format!("{long} 1 2 1\ncommitter-time 5\n"));
+        assert_eq!(lines.get(&2), Some(&long));
     }
 }
