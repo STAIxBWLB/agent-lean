@@ -167,7 +167,7 @@ pub struct EngineStatus {
 }
 
 /// Root of the git work tree containing `dir`, found without running git.
-fn repo_root(dir: &Path) -> Option<PathBuf> {
+pub fn repo_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| fs::symlink_metadata(d.join(".git")).is_ok())
         .map(Path::to_path_buf)
