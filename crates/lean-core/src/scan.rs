@@ -63,7 +63,13 @@ pub fn is_code_path(path: &str) -> bool {
 }
 
 /// The comment leader starting at `p`, with its length.
-fn leader_at(line: &[u8], p: usize) -> Option<(usize, Leader)> {
+/// Index of the first non-whitespace byte: the only place a line-leading `*` can stand.
+fn lead(line: &[u8]) -> usize {
+    line.iter().take_while(|&&b| is_ws(b)).count()
+}
+
+/// The comment leader starting at `p`; `lead` is [`lead`] of the line, computed once.
+fn leader_at(line: &[u8], p: usize, lead: usize) -> Option<(usize, Leader)> {
     let rest = &line[p..];
     let run = |from: usize, b: u8| from + rest[from..].iter().take_while(|&&c| c == b).count();
     if rest.starts_with(b"<!--") {
@@ -83,7 +89,7 @@ fn leader_at(line: &[u8], p: usize) -> Option<(usize, Leader)> {
         Some((run(1, b'#'), Leader::Hash))
     } else if rest.starts_with(b"--") {
         Some((run(2, b'-'), Leader::Dash))
-    } else if rest.starts_with(b"*") && line[..p].iter().all(|&b| is_ws(b)) {
+    } else if rest.starts_with(b"*") && p == lead {
         Some((run(1, b'*'), Leader::Star))
     } else {
         None
@@ -97,7 +103,8 @@ fn direct_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
         end -= 1;
     }
     // A leader ends right before the word, so only starts close to `end` can match.
-    (end.saturating_sub(MAX_LEADER)..end).find_map(|p| match leader_at(&line[..end], p) {
+    let first = lead(&line[..end]);
+    (end.saturating_sub(MAX_LEADER)..end).find_map(|p| match leader_at(&line[..end], p, first) {
         Some((n, kind)) if p + n == end => Some((p, kind)),
         _ => None,
     })
@@ -109,6 +116,7 @@ type Comment = (usize, usize, Leader, Option<usize>);
 /// Rule 2 (code files): comments that open at line start or after whitespace with a leader
 /// followed by whitespace. After a comment closes on the line, the search goes on behind it.
 fn line_comments(line: &[u8]) -> Vec<Comment> {
+    let first = lead(line);
     let mut out = Vec::new();
     let mut p = 0;
     while p < line.len() {
@@ -117,7 +125,7 @@ fn line_comments(line: &[u8]) -> Vec<Comment> {
             p += 1;
             continue;
         }
-        match leader_at(line, p) {
+        match leader_at(line, p, first) {
             Some((n, kind)) if line.get(p + n).is_some_and(|&b| is_ws(b)) => {
                 let close = closer(kind).and_then(|c| find_closer(line, c, p + n));
                 out.push((p, p + n, kind, close));
@@ -206,7 +214,7 @@ fn continuation(line: &[u8], kind: Leader, open: bool) -> Option<&[u8]> {
         };
         trim(t.strip_prefix(b"*").unwrap_or(t))
     } else {
-        let (n, k) = leader_at(t, 0)?;
+        let (n, k) = leader_at(t, 0, 0)?;
         let same = match kind {
             Leader::Line(form) => k == Leader::Line(form),
             Leader::Star => k == Leader::Star,
@@ -473,6 +481,14 @@ mod tests {
             assert_eq!(hits.len(), 1);
             assert!(start.elapsed().as_secs() < 2, "run of {}", run as char);
         }
+        // Spaces, then many `*x ` words: the line-leading `*` check must not rescan the prefix.
+        let n = 80_000;
+        let mut line = " ".repeat(n);
+        line.push_str(&"*x ".repeat(n));
+        line.push_str("ponytail: a");
+        let start = std::time::Instant::now();
+        assert_eq!(scan_text(line.as_bytes(), "ponytail", true).len(), 1);
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
     }
 
     #[test]

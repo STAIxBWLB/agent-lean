@@ -325,7 +325,12 @@ fn unborn(root: &Path) -> bool {
         return false;
     };
     let name = String::from_utf8_lossy(&trim_nl(name)).into_owned();
-    matches!(git_full(root, &["for-each-ref", "--format=x", &name]), Ok(Ok(o)) if o.is_empty())
+    // for-each-ref matches by prefix (`refs/heads/a` also lists `refs/heads/a/b`), so look
+    // for the exact name: the branch is unborn only when no line names it.
+    match git_full(root, &["for-each-ref", "--format=%(refname)", &name]) {
+        Ok(Ok(out)) => !String::from_utf8_lossy(&out).lines().any(|l| l == name),
+        _ => false,
+    }
 }
 
 /// Fill `age` from `git blame` and return the markers it could not date, with the reason.

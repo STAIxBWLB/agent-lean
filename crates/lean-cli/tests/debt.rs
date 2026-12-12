@@ -342,3 +342,40 @@ fn git_failure_reports_the_fatal_line() {
     assert!(reason.starts_with("git-failed: fatal:"), "{reason}");
     assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
 }
+
+#[test]
+fn unborn_branch_beside_a_longer_branch_path_has_no_commits() {
+    let d = fixture("unborn-prefix");
+    // A commit on foo/bar, then HEAD on the unborn branch foo.
+    git(&d.0, &["branch", "foo/bar"]);
+    git(&d.0, &["symbolic-ref", "HEAD", "refs/heads/foo"]);
+    let out = alean(&d.0, &["debt", "--json", "--age"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "known");
+    assert!(v["head"].is_null());
+    assert_eq!(v["age_unknown"][0]["reason"], "no-commits");
+}
+
+#[test]
+fn branch_ref_holding_garbage_is_git_failed() {
+    let d = fixture("garbage-ref");
+    let out = Command::new("git")
+        .args(["-C", d.0.to_str().unwrap(), "symbolic-ref", "HEAD"])
+        .output()
+        .unwrap();
+    let branch = String::from_utf8(out.stdout).unwrap();
+    fs::write(d.0.join(".git").join(branch.trim()), "not a commit id\n").unwrap();
+    let out = alean(&d.0, &["debt", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v["reason"].as_str().unwrap().starts_with("git-failed:"),
+        "{v}"
+    );
+}
