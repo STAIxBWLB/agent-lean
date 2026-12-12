@@ -1,0 +1,143 @@
+{
+  "v": 1,
+  "kind": "lean.debt",
+  "status": "known",
+  "root": "<root>",
+  "head": "<head>",
+  "marker": "ponytail",
+  "markers": [
+    {
+      "path": "notes.md",
+      "line": 5,
+      "text": "html comment in Markdown",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "page.html",
+      "line": 1,
+      "text": "html comment",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "q.sql",
+      "line": 1,
+      "text": "dash comment",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "run.sh",
+      "line": 2,
+      "text": "hash, acme/tool#3",
+      "issues": [
+        "acme/tool#3"
+      ],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 1,
+      "text": "line comment, see #12",
+      "issues": [
+        "#12"
+      ],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 2,
+      "text": "block comment",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 3,
+      "text": "doc comment",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 5,
+      "text": "star line continued on the star line",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 8,
+      "text": "a multi-line marker that goes on here and here",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 12,
+      "text": "",
+      "issues": [],
+      "empty": true
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 13,
+      "text": "later in a comment",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 16,
+      "text": "first ponytail: second on one line",
+      "issues": [],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 17,
+      "text": "also later",
+      "issues": [],
+      "empty": false
+    }
+  ],
+  "mentions": [
+    {
+      "path": "data.json",
+      "line": 1
+    },
+    {
+      "path": "notes.md",
+      "line": 3
+    },
+    {
+      "path": "notes.md",
+      "line": 4
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 14
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 15
+    }
+  ],
+  "skipped": [
+    {
+      "path": "big.txt",
+      "reason": "too-large"
+    },
+    {
+      "path": "blob.dat",
+      "reason": "binary"
+    }
+  ],
+  "totals": {
+    "markers": 13,
+    "mentions": 5,
+    "empty": 1,
+    "files": 6
+  }
+}
