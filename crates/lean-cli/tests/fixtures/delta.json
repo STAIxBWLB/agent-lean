@@ -1,0 +1,168 @@
+{
+  "v": 1,
+  "kind": "lean.delta",
+  "status": "known",
+  "root": "<root>",
+  "base": "<base>",
+  "head": "<head>",
+  "files": [
+    {
+      "path": "Cargo.toml",
+      "change": "modified",
+      "added": 4,
+      "removed": 2
+    },
+    {
+      "path": "go.mod",
+      "change": "modified",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "path": "img.bin",
+      "change": "modified",
+      "added": null,
+      "removed": null
+    },
+    {
+      "path": "py/pyproject.toml",
+      "change": "modified",
+      "added": 3,
+      "removed": 1
+    },
+    {
+      "path": "src/a.rs",
+      "change": "modified",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "path": "src/gone.rs",
+      "change": "deleted",
+      "added": 0,
+      "removed": 2
+    },
+    {
+      "path": "src/new.rs",
+      "change": "added",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "path": "src/new_name.rs",
+      "old_path": "src/old_name.rs",
+      "change": "renamed",
+      "added": 0,
+      "removed": 0
+    },
+    {
+      "path": "sub/Cargo.toml",
+      "change": "modified",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "path": "web/package.json",
+      "change": "modified",
+      "added": 1,
+      "removed": 1
+    }
+  ],
+  "dependencies": {
+    "added": [
+      {
+        "manifest": "Cargo.toml",
+        "name": "libc"
+      },
+      {
+        "manifest": "Cargo.toml",
+        "name": "new-crate"
+      },
+      {
+        "manifest": "py/pyproject.toml",
+        "name": "pytest"
+      },
+      {
+        "manifest": "web/package.json",
+        "name": "zod"
+      }
+    ],
+    "removed": [
+      {
+        "manifest": "Cargo.toml",
+        "name": "old-crate"
+      },
+      {
+        "manifest": "py/pyproject.toml",
+        "name": "old-lib"
+      },
+      {
+        "manifest": "web/package.json",
+        "name": "left-pad"
+      }
+    ],
+    "unread": [
+      {
+        "path": "go.mod",
+        "reason": "unsupported-manifest"
+      },
+      {
+        "path": "sub/Cargo.toml",
+        "reason": "parse-error"
+      }
+    ]
+  },
+  "markers": {
+    "word": "ponytail",
+    "added": [
+      {
+        "path": "src/a.rs",
+        "line": 4,
+        "text": "edited after"
+      },
+      {
+        "path": "src/a.rs",
+        "line": 6,
+        "text": "added here, see #4"
+      },
+      {
+        "path": "src/new.rs",
+        "line": 1,
+        "text": "in a new file"
+      }
+    ],
+    "removed": [
+      {
+        "path": "src/a.rs",
+        "line": 3,
+        "text": "removed one"
+      },
+      {
+        "path": "src/a.rs",
+        "line": 4,
+        "text": "edited before"
+      },
+      {
+        "path": "src/gone.rs",
+        "line": 1,
+        "text": "in a deleted file"
+      }
+    ],
+    "unread": [
+      {
+        "path": "img.bin",
+        "reason": "binary"
+      }
+    ]
+  },
+  "quality": {
+    "status": "unknown",
+    "reason": "not-computed"
+  },
+  "totals": {
+    "files": 10,
+    "added": 15,
+    "removed": 11,
+    "new_files": 1
+  }
+}

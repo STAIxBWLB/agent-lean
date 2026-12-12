@@ -26,6 +26,7 @@ scripts/check.sh
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
+| `alean delta A..B [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
 | `alean rw <arguments>` | Runs the verified engine with the arguments unchanged and returns its exit code. |
@@ -43,6 +44,30 @@ are skipped and listed with the reason.
 codes: 0 known, 3 unknown (for example outside a git work tree), 2 usage error,
 1 only with `--fail-on empty` when a marker has no text. `--age` adds the
 commit and age in days of each marker from `git blame`.
+
+### `alean delta`
+
+`alean delta A..B` reads only the two committed trees, with one `git rev-parse`,
+one `git diff --raw --numstat -z -M` and one `git cat-file --batch`. Neither the
+work tree nor the user's git configuration changes the result: the diff and the
+blob reads run in a scratch git directory that borrows only the repository's
+objects, so no configuration, gitattributes file, replace ref or promisor fetch
+applies. The `rev-parse` that resolves the range also runs without replace refs,
+a legacy graft file or lazy fetch. Every call runs with an empty protocol allow
+list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote. A manifest
+or code file that is a symlink or submodule on one side is listed as `unread`.
+An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
+(use `HEAD^{/text}`) are refused. Needs git 2.31 or later
+(`rev-parse --path-format`); every guard above holds from that version on.
+
+It reports the changed files with their line counts (`null` for a binary file),
+dependencies added and removed per manifest (`Cargo.toml`, `package.json`,
+`pyproject.toml`; a version change is not a new dependency; other known
+manifests and a manifest that does not parse are listed as `unread`), and
+`ponytail:` markers added and removed, compared as a multiset of text per file,
+so a marker that only moved is neither. `--json` prints `lean.delta/v1`. The
+`quality` part is `unknown` with `not-computed` in this version. Exit 0 known,
+3 unknown, 2 usage error.
 
 ### `alean engine status`
 

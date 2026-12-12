@@ -1,0 +1,455 @@
+//! `alean delta` on a fixture repository with two commits (acceptance criterion 3).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_alean");
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("alean-delta-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Dir(p.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn write(root: &Path, path: &str, content: &[u8]) {
+    let p = root.join(path);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, content).unwrap();
+}
+
+const RENAMED: &str = "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\n";
+
+/// Two commits that cover every case of criterion 3. Returns (dir, base, head).
+fn fixture(name: &str) -> (Dir, String, String) {
+    let d = Dir::new(name);
+    let r = &d.0;
+    git(r, &["init", "-q"]);
+    write(r, "Cargo.toml", b"[package]\nname = \"x\"\n[dependencies]\nserde = \"1\"\nold-crate = \"1\"\n[dev-dependencies]\ntempfile = \"3\"\n");
+    write(
+        r,
+        "web/package.json",
+        br#"{"dependencies":{"left-pad":"1.0.0","react":"18"},"devDependencies":{"jest":"29"}}"#,
+    );
+    write(
+        r,
+        "py/pyproject.toml",
+        b"[project]\nname = \"p\"\ndependencies = [\"requests>=2\", \"Old_Lib\"]\n",
+    );
+    write(r, "sub/Cargo.toml", b"[dependencies]\na = \"1\"\n");
+    write(r, "go.mod", b"module x\n");
+    write(r, "src/a.rs", b"// ponytail: stays\nfn a() {}\n// ponytail: removed one\n// ponytail: edited before\nfn b() {}\n// ponytail: moves\n");
+    write(
+        r,
+        "src/gone.rs",
+        b"// ponytail: in a deleted file\nfn gone() {}\n",
+    );
+    write(r, "src/old_name.rs", RENAMED.as_bytes());
+    write(r, "img.bin", b"\0\x01\x02old");
+    git(r, &["add", "."]);
+    git(r, &["commit", "-q", "-m", "base"]);
+    let base = git(r, &["rev-parse", "HEAD"]);
+
+    write(r, "Cargo.toml", b"[package]\nname = \"x\"\n[dependencies]\nserde = \"2\"\nnew-crate = \"1\"\n[dev-dependencies]\ntempfile = \"3\"\n[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n");
+    write(
+        r,
+        "web/package.json",
+        br#"{"dependencies":{"react":"19","zod":"3"},"devDependencies":{"jest":"29"}}"#,
+    );
+    write(r, "py/pyproject.toml", b"[project]\nname = \"p\"\ndependencies = [\"requests>=3\"]\n[dependency-groups]\ndev = [\"pytest\"]\n");
+    write(r, "sub/Cargo.toml", b"[dependencies\nbroken\n");
+    write(r, "go.mod", b"module x\nrequire y v1\n");
+    write(r, "src/a.rs", b"// ponytail: moves\n// ponytail: stays\nfn a() {}\n// ponytail: edited after\nfn b() {}\n// ponytail: added here, see #4\n");
+    fs::remove_file(r.join("src/gone.rs")).unwrap();
+    fs::rename(r.join("src/old_name.rs"), r.join("src/new_name.rs")).unwrap();
+    write(r, "src/new.rs", b"// ponytail: in a new file\n");
+    write(r, "img.bin", b"\0\x01\x02new");
+    git(r, &["add", "-A"]);
+    git(r, &["commit", "-q", "-m", "head"]);
+    let head = git(r, &["rev-parse", "HEAD"]);
+    (d, base, head)
+}
+
+fn alean(dir: &Path, args: &[&str]) -> Output {
+    alean_env(dir, args, &[])
+}
+
+fn alean_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
+    let mut c = Command::new(BIN);
+    c.args(args)
+        .current_dir(dir)
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().unwrap()
+}
+
+fn normalized(out: &Output, root: &Path, base: &str, head: &str) -> String {
+    String::from_utf8(out.stdout.clone())
+        .unwrap()
+        .replace(root.to_str().unwrap(), "<root>")
+        .replace(base, "<base>")
+        .replace(head, "<head>")
+}
+
+#[test]
+fn json_matches_the_expected_fixture() {
+    let (d, base, head) = fixture("json");
+    let range = format!("{base}..{head}");
+    let out = alean(&d.0, &["delta", &range, "--json"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let expected = include_str!("fixtures/delta.json");
+    assert_eq!(normalized(&out, &d.0, &base, &head), expected);
+}
+
+#[test]
+fn work_tree_and_user_config_do_not_change_the_result() {
+    let (d, base, head) = fixture("stable");
+    let range = format!("{base}..{head}");
+    let first = alean(&d.0, &["delta", &range, "--json"]);
+    // An uncommitted edit, an untracked file and configuration that would change git's output.
+    write(&d.0, "src/a.rs", b"// ponytail: uncommitted\n");
+    write(&d.0, "untracked.rs", b"// ponytail: untracked\n");
+    for (k, v) in [
+        ("diff.renames", "false"),
+        ("diff.external", "false"),
+        ("color.ui", "always"),
+        ("core.quotePath", "true"),
+        ("diff.noprefix", "true"),
+        ("diff.algorithm", "patience"),
+    ] {
+        git(&d.0, &["config", k, v]);
+    }
+    // Attributes that would mark every file binary, from each place git reads them, and a
+    // big-file threshold that would do the same.
+    write(&d.0, ".gitattributes", b"* -diff\n");
+    write(&d.0, ".git/info/attributes", b"* binary\n");
+    git(&d.0, &["config", "core.bigFileThreshold", "1"]);
+    let home = Dir::new("stable-home");
+    write(&home.0, "attributes", b"* -diff\n");
+    write(&home.0, "git/attributes", b"* -diff\n");
+    write(
+        &home.0,
+        "global",
+        format!(
+            "[core]\n\tattributesFile = {}\n\tbigFileThreshold = 1\n",
+            home.0.join("attributes").display()
+        )
+        .as_bytes(),
+    );
+    let global = home.0.join("global");
+    let env = [
+        ("GIT_CONFIG_GLOBAL", global.as_path()),
+        ("XDG_CONFIG_HOME", home.0.as_path()),
+    ];
+    let second = alean_env(&d.0, &["delta", &range, "--json"], &env);
+    assert_eq!(
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&second.stdout)
+    );
+}
+
+#[test]
+fn a_negated_side_or_a_suffix_name_is_reported_correctly() {
+    let (d, base, head) = fixture("negated");
+    let out = alean(&d.0, &["delta", &format!("{head}..^{base}"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], format!("unknown-revision: ^{base}"));
+    // The base name is a suffix of the missing head name.
+    git(&d.0, &["branch", "trunk", &head]);
+    let out = alean(&d.0, &["delta", "trunk..origin/trunk", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], "unknown-revision: origin/trunk");
+}
+
+#[test]
+fn an_empty_side_is_head() {
+    let (d, base, head) = fixture("empty-side");
+    let full = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);
+    let short = alean(&d.0, &["delta", &format!("{base}.."), "--json"]);
+    assert_eq!(full.stdout, short.stdout);
+    let none = alean(&d.0, &["delta", "..", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&none.stdout).unwrap();
+    assert_eq!(v["totals"]["files"], 0);
+    assert_eq!(v["base"], head.as_str());
+}
+
+#[test]
+fn exit_codes_and_reasons() {
+    let (d, base, _) = fixture("exit");
+    assert_eq!(alean(&d.0, &["delta", "a...b"]).status.code(), Some(2));
+    assert_eq!(alean(&d.0, &["delta", "HEAD"]).status.code(), Some(2));
+    let out = alean(&d.0, &["delta", &format!("{base}..nope"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "unknown");
+    assert_eq!(v["reason"], "unknown-revision: nope");
+    // A revision that looks like an option is a revision, not an option.
+    let out = alean(&d.0, &["delta", "--output=x..HEAD", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!d.0.join("x").exists());
+    let outside = Dir::new("outside");
+    let out = alean(&outside.0, &["delta", "a..b", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], "not-a-git-work-tree");
+}
+
+#[test]
+fn table_summarizes() {
+    let (d, base, head) = fixture("table");
+    let out = alean(&d.0, &["delta", &format!("{base}..{head}")]);
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(s.contains("R src/old_name.rs -> src/new_name.rs"), "{s}");
+    assert!(
+        s.contains("dependency added zod in web/package.json"),
+        "{s}"
+    );
+    assert!(
+        s.contains("manifest not read sub/Cargo.toml (parse-error)"),
+        "{s}"
+    );
+}
+
+/// A small repository with one commit holding `files`; returns its dir and the commit.
+fn one_commit(name: &str, files: &[(&str, &[u8])]) -> (Dir, String) {
+    let d = Dir::new(name);
+    git(&d.0, &["init", "-q"]);
+    for (p, c) in files {
+        write(&d.0, p, c);
+    }
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-qm", "one"]);
+    let id = git(&d.0, &["rev-parse", "HEAD"]);
+    (d, id)
+}
+
+fn commit_all(dir: &Path, msg: &str) -> String {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", msg]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn json(out: &Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_replace_ref_does_not_move_the_range() {
+    let (d, first) = one_commit("replace", &[("a.rs", b"fn a() {}\n")]);
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let second = commit_all(&d.0, "two");
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\nfn c() {}\n");
+    let third = commit_all(&d.0, "three");
+    let plain = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
+    assert_eq!(plain["base"], second.as_str());
+    // Graft HEAD onto the first commit: with replace refs, HEAD~1 would be `first`.
+    git(&d.0, &["replace", "--graft", &third, &first]);
+    let grafted = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
+    assert_eq!(grafted, plain);
+    // The legacy graft file does the same and is ignored too.
+    git(&d.0, &["replace", "-d", &third]);
+    write(
+        &d.0,
+        ".git/info/grafts",
+        format!("{third} {first}\n").as_bytes(),
+    );
+    let legacy = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
+    assert_eq!(legacy, plain);
+}
+
+#[test]
+fn a_partial_clone_does_not_fetch() {
+    let (origin, _) = one_commit("partial-origin", &[("a.rs", b"fn a() {}\n")]);
+    git(&origin.0, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &origin.0,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let clone = Dir::new("partial-clone");
+    let url = format!("file://{}", origin.0.display());
+    git(
+        &clone.0,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            &url,
+            "c",
+        ],
+    );
+    let c = clone.0.join("c");
+    // Even a repository that allows the file transport explicitly.
+    git(&c, &["config", "protocol.file.allow", "always"]);
+    // A commit that exists only on the promisor remote.
+    write(&origin.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let remote_only = commit_all(&origin.0, "two");
+    let out = alean(&c, &["delta", &format!("HEAD..{remote_only}"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        json(&out)["reason"],
+        format!("unknown-revision: {remote_only}")
+    );
+    let present = Command::new("git")
+        .arg("-C")
+        .arg(&c)
+        .args(["cat-file", "-e", &remote_only])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .status()
+        .unwrap();
+    assert!(!present.success(), "the commit was fetched");
+    // A git that ignores GIT_NO_LAZY_FETCH (before 2.45), simulated by a wrapper that drops
+    // it: the empty protocol allow list must still block the fetch.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+        let bin = Dir::new("partial-bin");
+        let shim = bin.0.join("git");
+        fs::write(
+            &shim,
+            format!("#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '{real}' \"$@\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.0.display(), std::env::var("PATH").unwrap());
+        let out = Command::new(BIN)
+            .args(["delta", &format!("HEAD..{remote_only}"), "--json"])
+            .current_dir(&c)
+            .env("PATH", path)
+            .env("GIT_CEILING_DIRECTORIES", &clone.0)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        let present = Command::new("git")
+            .arg("-C")
+            .arg(&c)
+            .args(["cat-file", "-e", &remote_only])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .status()
+            .unwrap();
+        assert!(
+            !present.success(),
+            "fetched when GIT_NO_LAZY_FETCH is ignored"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_manifest_is_unread() {
+    let (d, base) = one_commit(
+        "symlink",
+        &[
+            ("Cargo.toml", b"[dependencies]\nserde = \"1\"\n"),
+            ("real.toml", b"[dependencies]\nserde = \"1\"\n"),
+        ],
+    );
+    fs::remove_file(d.0.join("Cargo.toml")).unwrap();
+    std::os::unix::fs::symlink("real.toml", d.0.join("Cargo.toml")).unwrap();
+    let head = commit_all(&d.0, "link");
+    let v = json(&alean(
+        &d.0,
+        &["delta", &format!("{base}..{head}"), "--json"],
+    ));
+    assert_eq!(v["dependencies"]["removed"], serde_json::json!([]));
+    assert_eq!(
+        v["dependencies"]["unread"],
+        serde_json::json!([{ "path": "Cargo.toml", "reason": "symlink" }])
+    );
+}
+
+#[test]
+fn an_oversized_blob_is_too_large() {
+    let big = vec![b'a'; 9 * 1024 * 1024];
+    let (d, base) = one_commit("oversized", &[("big.rs", b"fn a() {}\n")]);
+    write(&d.0, "big.rs", &big);
+    let head = commit_all(&d.0, "big");
+    let out = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        json(&out)["markers"]["unread"],
+        serde_json::json!([{ "path": "big.rs", "reason": "too-large" }])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_code_file_that_becomes_a_symlink_has_unread_markers() {
+    let (d, base) = one_commit(
+        "symlink-code",
+        &[
+            ("a.rs", b"// ponytail: kept\nfn a() {}\n"),
+            ("b.rs", b"fn b() {}\n"),
+        ],
+    );
+    fs::remove_file(d.0.join("a.rs")).unwrap();
+    std::os::unix::fs::symlink("b.rs", d.0.join("a.rs")).unwrap();
+    let head = commit_all(&d.0, "link");
+    let v = json(&alean(
+        &d.0,
+        &["delta", &format!("{base}..{head}"), "--json"],
+    ));
+    assert_eq!(v["markers"]["removed"], serde_json::json!([]));
+    assert_eq!(
+        v["markers"]["unread"],
+        serde_json::json!([{ "path": "a.rs", "reason": "symlink" }])
+    );
+}
+
+#[test]
+fn no_graft_hint_and_no_message_search() {
+    let (d, _) = one_commit("hints", &[("a.rs", b"fn a() {}\n")]);
+    let out = alean(&d.0, &["delta", "HEAD..HEAD@{900}", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("graft"), "{err}");
+    let out = alean(&d.0, &["delta", "HEAD..:/one", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("HEAD^{/text}"));
+}

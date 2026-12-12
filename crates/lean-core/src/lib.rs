@@ -1,5 +1,6 @@
 //! Marker ledger: the marked shortcuts of a git work tree, as `lean.debt/v1` data.
 
+pub mod delta;
 pub mod scan;
 
 use std::collections::BTreeMap;
@@ -136,7 +137,10 @@ impl Ledger {
 }
 
 /// Run git; `Err(stderr)` when it exits non-zero.
-fn git_full<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Result<Vec<u8>, String>> {
+pub(crate) fn git_full<S: AsRef<OsStr>>(
+    dir: &Path,
+    args: &[S],
+) -> std::io::Result<Result<Vec<u8>, String>> {
     // Untranslated messages, so the not-a-repository check does not depend on the locale.
     let out = Command::new("git")
         .env("LC_ALL", "C")
@@ -152,7 +156,7 @@ fn git_full<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Result<V
 }
 
 /// git's reason line: the `fatal:` (or `error:`) line, else the first non-empty line.
-fn git_reason(stderr: &str) -> String {
+pub(crate) fn git_reason(stderr: &str) -> String {
     let lines = || stderr.lines().map(str::trim).filter(|l| !l.is_empty());
     lines()
         .find(|l| l.starts_with("fatal:"))
@@ -163,7 +167,7 @@ fn git_reason(stderr: &str) -> String {
 }
 
 /// git's other lines, such as the remedy it suggests.
-fn git_notes(stderr: &str) -> Vec<String> {
+pub(crate) fn git_notes(stderr: &str) -> Vec<String> {
     let reason = git_reason(stderr);
     stderr
         .lines()

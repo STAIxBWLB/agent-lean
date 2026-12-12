@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod debt;
+mod delta;
 mod engine;
 mod rw;
 
@@ -24,6 +25,8 @@ enum Command {
     Version,
     /// List the marked shortcuts of the current git work tree.
     Debt(debt::DebtArgs),
+    /// Facts about a committed range A..B: files, dependencies, markers.
+    Delta(delta::DeltaArgs),
     /// The pinned ripwire engine.
     Engine(engine::EngineArgs),
     /// Run the verified ripwire engine with the arguments unchanged.
@@ -46,6 +49,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Debt(args) => debt::run(args),
+        Command::Delta(args) => delta::run(args),
         Command::Engine(args) => engine::run(args),
         Command::Rw(args) => rw::run(args.args),
     }
