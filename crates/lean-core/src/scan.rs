@@ -78,7 +78,8 @@ fn leader_at(line: &[u8], p: usize, lead: usize) -> Option<(usize, Leader)> {
         Some((run(2, b'*'), Leader::Block))
     } else if rest.starts_with(b"//") {
         let n = run(2, b'/');
-        if rest.get(n) == Some(&b'!') {
+        // Only `//!` is an inner doc comment; in `///!` the `!` is text of a `///` comment.
+        if n == 2 && rest.get(n) == Some(&b'!') {
             Some((n + 1, Leader::Line(LineForm::InnerDoc)))
         } else if n == 3 {
             Some((n, Leader::Line(LineForm::Doc)))
@@ -97,13 +98,13 @@ fn leader_at(line: &[u8], p: usize, lead: usize) -> Option<(usize, Leader)> {
 }
 
 /// Rule 1: `<word>:` follows a leader with only whitespace between.
-fn direct_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
+fn direct_leader(line: &[u8], idx: usize, line_lead: usize) -> Option<(usize, Leader)> {
     let mut end = idx;
     while end > 0 && is_ws(line[end - 1]) {
         end -= 1;
     }
     // A leader ends right before the word, so only starts close to `end` can match.
-    let first = lead(&line[..end]);
+    let first = line_lead.min(end);
     (end.saturating_sub(MAX_LEADER)..end).find_map(|p| match leader_at(&line[..end], p, first) {
         Some((n, kind)) if p + n == end => Some((p, kind)),
         _ => None,
@@ -258,16 +259,18 @@ fn classify(line: &[u8], needle: &[u8], code: bool) -> Option<Option<Found>> {
     let mut from = 0;
     let mut any = false;
     let mut comments = None;
+    let mut line_lead = None;
     while let Some(idx) = find(line, needle, from) {
         any = true;
-        let kind = direct_leader(line, idx).or_else(|| {
-            if code && idx > 0 {
-                let c = comments.get_or_insert_with(|| line_comments(line));
-                earlier_leader(line, idx, c)
-            } else {
-                None
-            }
-        });
+        let kind =
+            direct_leader(line, idx, *line_lead.get_or_insert_with(|| lead(line))).or_else(|| {
+                if code && idx > 0 {
+                    let c = comments.get_or_insert_with(|| line_comments(line));
+                    earlier_leader(line, idx, c)
+                } else {
+                    None
+                }
+            });
         if let Some((pos, kind)) = kind {
             return Some(Some((idx, pos, kind)));
         }
@@ -489,6 +492,12 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(scan_text(line.as_bytes(), "ponytail", true).len(), 1);
         assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+        // Spaces, then many non-marker occurrences: the leading blanks are counted once.
+        let mut line = " ".repeat(n);
+        line.push_str(&"x ponytail:".repeat(n));
+        let start = std::time::Instant::now();
+        assert_eq!(scan_text(line.as_bytes(), "ponytail", false).len(), 1);
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -572,7 +581,7 @@ mod tests {
                 .as_deref(),
             Some("a b")
         );
-        let src = "//! ponytail: a\n/// b\n";
+        let src = "//! ponytail: a\n///! b\n";
         assert_eq!(
             scan_text(src.as_bytes(), "ponytail", true)[0]
                 .marker
