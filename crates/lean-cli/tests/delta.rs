@@ -250,3 +250,153 @@ fn table_summarizes() {
         "{s}"
     );
 }
+
+/// A small repository with one commit holding `files`; returns its dir and the commit.
+fn one_commit(name: &str, files: &[(&str, &[u8])]) -> (Dir, String) {
+    let d = Dir::new(name);
+    git(&d.0, &["init", "-q"]);
+    for (p, c) in files {
+        write(&d.0, p, c);
+    }
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-qm", "one"]);
+    let id = git(&d.0, &["rev-parse", "HEAD"]);
+    (d, id)
+}
+
+fn commit_all(dir: &Path, msg: &str) -> String {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", msg]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn json(out: &Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_replace_ref_does_not_move_the_range() {
+    let (d, first) = one_commit("replace", &[("a.rs", b"fn a() {}\n")]);
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let second = commit_all(&d.0, "two");
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\nfn c() {}\n");
+    let third = commit_all(&d.0, "three");
+    let plain = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
+    assert_eq!(plain["base"], second.as_str());
+    // Graft HEAD onto the first commit: with replace refs, HEAD~1 would be `first`.
+    git(&d.0, &["replace", "--graft", &third, &first]);
+    let grafted = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
+    assert_eq!(grafted, plain);
+    // The legacy graft file does the same and is ignored too.
+    git(&d.0, &["replace", "-d", &third]);
+    write(
+        &d.0,
+        ".git/info/grafts",
+        format!("{third} {first}\n").as_bytes(),
+    );
+    let legacy = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
+    assert_eq!(legacy, plain);
+}
+
+#[test]
+fn a_partial_clone_does_not_fetch() {
+    let (origin, _) = one_commit("partial-origin", &[("a.rs", b"fn a() {}\n")]);
+    git(&origin.0, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &origin.0,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let clone = Dir::new("partial-clone");
+    let url = format!("file://{}", origin.0.display());
+    git(
+        &clone.0,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            &url,
+            "c",
+        ],
+    );
+    let c = clone.0.join("c");
+    // A commit that exists only on the promisor remote.
+    write(&origin.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let remote_only = commit_all(&origin.0, "two");
+    let out = alean(&c, &["delta", &format!("HEAD..{remote_only}"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        json(&out)["reason"],
+        format!("unknown-revision: {remote_only}")
+    );
+    let present = Command::new("git")
+        .arg("-C")
+        .arg(&c)
+        .args(["cat-file", "-e", &remote_only])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .status()
+        .unwrap();
+    assert!(!present.success(), "the commit was fetched");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_manifest_is_unread() {
+    let (d, base) = one_commit(
+        "symlink",
+        &[
+            ("Cargo.toml", b"[dependencies]\nserde = \"1\"\n"),
+            ("real.toml", b"[dependencies]\nserde = \"1\"\n"),
+        ],
+    );
+    fs::remove_file(d.0.join("Cargo.toml")).unwrap();
+    std::os::unix::fs::symlink("real.toml", d.0.join("Cargo.toml")).unwrap();
+    let head = commit_all(&d.0, "link");
+    let v = json(&alean(
+        &d.0,
+        &["delta", &format!("{base}..{head}"), "--json"],
+    ));
+    assert_eq!(v["dependencies"]["removed"], serde_json::json!([]));
+    assert_eq!(
+        v["dependencies"]["unread"],
+        serde_json::json!([{ "path": "Cargo.toml", "reason": "symlink" }])
+    );
+}
+
+#[test]
+fn an_oversized_blob_is_too_large() {
+    let big = vec![b'a'; 9 * 1024 * 1024];
+    let (d, base) = one_commit("oversized", &[("big.rs", b"fn a() {}\n")]);
+    write(&d.0, "big.rs", &big);
+    let head = commit_all(&d.0, "big");
+    let out = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        json(&out)["markers"]["unread"],
+        serde_json::json!([{ "path": "big.rs", "reason": "too-large" }])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_code_file_that_becomes_a_symlink_has_unread_markers() {
+    let (d, base) = one_commit(
+        "symlink-code",
+        &[
+            ("a.rs", b"// ponytail: kept\nfn a() {}\n"),
+            ("b.rs", b"fn b() {}\n"),
+        ],
+    );
+    fs::remove_file(d.0.join("a.rs")).unwrap();
+    std::os::unix::fs::symlink("b.rs", d.0.join("a.rs")).unwrap();
+    let head = commit_all(&d.0, "link");
+    let v = json(&alean(
+        &d.0,
+        &["delta", &format!("{base}..{head}"), "--json"],
+    ));
+    assert_eq!(v["markers"]["removed"], serde_json::json!([]));
+    assert_eq!(
+        v["markers"]["unread"],
+        serde_json::json!([{ "path": "a.rs", "reason": "symlink" }])
+    );
+}

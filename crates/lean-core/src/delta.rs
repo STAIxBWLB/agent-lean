@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 
 use crate::scan::{is_code_path, scan_text};
-use crate::{MAX_FILE_BYTES, git_full, git_notes, git_reason};
+use crate::{MAX_FILE_BYTES, git_notes, git_reason};
 
 /// The marker word `delta` compares.
 pub const WORD: &str = "ponytail";
@@ -278,6 +278,7 @@ impl Isolated {
             .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_GRAFT_FILE", NULL_DEVICE)
             .env("GIT_NO_LAZY_FETCH", "1")
             .current_dir(&self.dir)
             .args(GIT_CONFIG)
@@ -315,10 +316,25 @@ fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
-    let mut all: Vec<&str> = GIT_CONFIG.to_vec();
-    all.extend_from_slice(args);
-    git_full(dir, &all)
+/// The rev-parse call, in the user's repository: no lazy fetch from a promisor remote and no
+/// replace refs, so a revision resolves from the local, committed history only.
+fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
+    let out = Command::new("git")
+        .env("LC_ALL", "C")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", NULL_DEVICE)
+        .env_remove("GIT_REPLACE_REF_BASE")
+        .arg("-C")
+        .arg(dir)
+        .args(GIT_CONFIG)
+        .args(args)
+        .output()?;
+    Ok(if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    })
 }
 
 /// One entry of `git diff --raw`.
@@ -340,8 +356,21 @@ fn is_blob_mode(mode: &str) -> bool {
 /// Lines added and removed; `None` for a binary file.
 type Counts = (Option<u64>, Option<u64>);
 
-/// A manifest path with its old and new content.
-type ManifestSides<'a> = Vec<(&'a str, Option<&'a Vec<u8>>, Option<&'a Vec<u8>>)>;
+/// One side of a changed entry.
+#[derive(Clone, Copy)]
+enum Side<'a> {
+    /// The entry does not exist on this side.
+    Absent,
+    Content(&'a [u8]),
+    /// The entry exists but its content is not read: `symlink`, `submodule` or `too-large`.
+    Unread(&'static str),
+}
+
+/// A manifest path with its old and new side.
+type ManifestSides<'a> = Vec<(&'a str, Side<'a>, Side<'a>)>;
+
+/// Blob content by object id; `None` for a blob over `MAX_FILE_BYTES`, which is not kept.
+type Blobs = BTreeMap<String, Option<Vec<u8>>>;
 
 /// Parse the `-z` output of `diff --raw --numstat`: raw records, then numstat records.
 fn parse_diff(out: &[u8]) -> Result<(Vec<Raw>, Vec<Counts>), String> {
@@ -404,7 +433,7 @@ fn parse_diff(out: &[u8]) -> Result<(Vec<Raw>, Vec<Counts>), String> {
 
 /// Read blobs by object id through one `git cat-file --batch`. The request is written from
 /// its own thread so neither pipe can fill while the other waits.
-fn read_blobs(git: &Isolated, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+fn read_blobs(git: &Isolated, ids: &BTreeSet<String>) -> Result<Blobs, String> {
     let mut out = BTreeMap::new();
     if ids.is_empty() {
         return Ok(out);
@@ -445,13 +474,30 @@ fn read_blobs(git: &Isolated, ids: &BTreeSet<String>) -> Result<BTreeMap<String,
             failure = Some("bad cat-file size".to_string());
             break;
         };
+        if size as u64 > MAX_FILE_BYTES {
+            // Drain it without keeping it: only its size matters.
+            let want = size as u64 + 1;
+            match std::io::copy(&mut (&mut reader).take(want), &mut std::io::sink()) {
+                Ok(n) if n == want => {}
+                Ok(_) => {
+                    failure = Some("cat-file ended early".to_string());
+                    break;
+                }
+                Err(e) => {
+                    failure = Some(e.to_string());
+                    break;
+                }
+            }
+            out.insert(id.clone(), None);
+            continue;
+        }
         let mut buf = vec![0u8; size + 1];
         if let Err(e) = reader.read_exact(&mut buf) {
             failure = Some(e.to_string());
             break;
         }
         buf.pop();
-        out.insert(id.clone(), buf);
+        out.insert(id.clone(), Some(buf));
     }
     // Every failure above breaks out to here. Close our end of stdout first, so git exits
     // and a writer blocked on a full stdin returns.
@@ -667,7 +713,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
     let base_rev = format!("{}^{{commit}}", range.base);
     let head_rev = format!("{}^{{commit}}", range.head);
     // `--end-of-options` keeps a revision that starts with `-` from reading as an option.
-    let parsed = match git_in(
+    let parsed = match rev_parse(
         cwd,
         &[
             "rev-parse",
@@ -757,11 +803,36 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         Ok(b) => b,
         Err(e) => return d.git_failed(&e),
     };
-    let side = |mode: &str, id: &str| -> Option<&Vec<u8>> {
-        (is_blob_mode(mode) && !zero(id))
-            .then(|| blobs.get(id))
-            .flatten()
+    let side = |mode: &str, id: &str| -> Side {
+        if zero(id) {
+            Side::Absent
+        } else if is_blob_mode(mode) {
+            match blobs.get(id) {
+                Some(Some(b)) => Side::Content(b),
+                Some(None) => Side::Unread("too-large"),
+                None => Side::Unread("missing"),
+            }
+        } else if mode == "160000" {
+            Side::Unread("submodule")
+        } else {
+            Side::Unread("symlink")
+        }
     };
+    // Markers read code only: a symlink or submodule side holds none.
+    // A side that exists but is not read (a symlink, a submodule, an oversized blob) makes the
+    // file's markers unread, so a file that becomes a symlink does not lose its markers
+    // silently. An entry with no content on either side holds no markers and is skipped.
+    fn marker_side(s: Side<'_>) -> Result<Option<&[u8]>, &'static str> {
+        match s {
+            Side::Absent => Ok(None),
+            Side::Content(b) => match unreadable(b) {
+                Some(r) => Err(r),
+                None => Ok(Some(b)),
+            },
+            Side::Unread(r) => Err(r),
+        }
+    }
+    let has_content = |s: &Side| matches!(s, Side::Content(_) | Side::Unread("too-large"));
 
     for (r, (added, removed)) in raws.iter().zip(&nums) {
         let change = match r.status {
@@ -790,17 +861,19 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         let new = side(&r.new_mode, &r.new_id);
 
         // Markers: the multiset of marker texts per file.
-        let bad = [old, new].into_iter().flatten().find_map(|b| unreadable(b));
-        if let Some(reason) = bad {
-            d.markers.unread.push(Unread {
+        let scan = has_content(&old) || has_content(&new);
+        match (marker_side(old), marker_side(new)) {
+            _ if !scan => {}
+            (Err(reason), _) | (_, Err(reason)) => d.markers.unread.push(Unread {
                 path: r.path.clone(),
                 reason: reason.into(),
-            });
-        } else {
-            let before = old.map(|b| markers_of(b, old_path)).unwrap_or_default();
-            let after = new.map(|b| markers_of(b, &r.path)).unwrap_or_default();
-            d.markers.added.extend(excess(&after, &before, &r.path));
-            d.markers.removed.extend(excess(&before, &after, old_path));
+            }),
+            (Ok(old), Ok(new)) => {
+                let before = old.map(|b| markers_of(b, old_path)).unwrap_or_default();
+                let after = new.map(|b| markers_of(b, &r.path)).unwrap_or_default();
+                d.markers.added.extend(excess(&after, &before, &r.path));
+                d.markers.removed.extend(excess(&before, &after, old_path));
+            }
         }
 
         // Dependencies, compared per manifest path. Known manifests that are not read are
@@ -817,18 +890,19 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         if old_path == r.path {
             sides.push((&r.path, old, new));
         } else {
-            sides.push((old_path, old, None));
-            sides.push((&r.path, None, new));
+            sides.push((old_path, old, Side::Absent));
+            sides.push((&r.path, Side::Absent, new));
         }
         for (path, before, after) in sides {
             let name = base_name(path);
             if !supported_manifest(name) {
                 continue;
             }
-            let read = |b: Option<&Vec<u8>>| -> Result<BTreeSet<String>, &'static str> {
+            let read = |b: Side| -> Result<BTreeSet<String>, &'static str> {
                 match b {
-                    None => Ok(BTreeSet::new()),
-                    Some(b) => {
+                    Side::Absent => Ok(BTreeSet::new()),
+                    Side::Unread(r) => Err(r),
+                    Side::Content(b) => {
                         if let Some(r) = unreadable(b) {
                             return Err(r);
                         }
