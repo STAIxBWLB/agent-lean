@@ -61,10 +61,8 @@ fn warm_query(args: &[OsString]) -> Option<(&str, Verb, &str)> {
     }
     let (verb, symbol) = if let Some(s) = flag.strip_prefix("--uses=") {
         (Verb::Uses, s)
-    } else if let Some(s) = flag.strip_prefix("--slice=") {
-        (Verb::Slice, s)
     } else {
-        return None;
+        (Verb::Slice, flag.strip_prefix("--slice=")?)
     };
     (!symbol.is_empty()).then_some((dir, verb, symbol))
 }

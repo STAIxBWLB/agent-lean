@@ -270,13 +270,7 @@ fn verbs_reach_only_the_four_fixed_tools() {
     assert!(!tools.is_empty());
     for t in &tools {
         assert!(
-            [
-                "uses",
-                "slice",
-                "find_referencing_symbols",
-                "find_symbol"
-            ]
-            .contains(&t.as_str()),
+            ["uses", "slice", "find_referencing_symbols", "find_symbol"].contains(&t.as_str()),
             "{t}"
         );
     }

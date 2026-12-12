@@ -444,7 +444,11 @@ pub fn parse_server(query: &Query, root: &Path, text: &str) -> Result<Answer, Re
         None => {}
         Some(Value::Array(t)) => {
             for d in t {
-                groups.insert(d.get("ix").and_then(Value::as_u64).ok_or(Refusal::Unexpected)?);
+                groups.insert(
+                    d.get("ix")
+                        .and_then(Value::as_u64)
+                        .ok_or(Refusal::Unexpected)?,
+                );
             }
         }
         Some(_) => return Err(Refusal::Unexpected),
@@ -469,7 +473,10 @@ pub fn parse_server(query: &Query, root: &Path, text: &str) -> Result<Answer, Re
     for r in rows {
         let field = |k: &str| r.get(k).and_then(Value::as_str).ok_or(Refusal::Unexpected);
         let path = field("file")?;
-        let line = r.get("line").and_then(Value::as_u64).ok_or(Refusal::Unexpected)?;
+        let line = r
+            .get("line")
+            .and_then(Value::as_u64)
+            .ok_or(Refusal::Unexpected)?;
         if line == 0 || !inside_relative(path) {
             return Err(Refusal::Unexpected);
         }
