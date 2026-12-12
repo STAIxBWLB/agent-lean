@@ -390,6 +390,121 @@ fn parse_edges(tag: &str, symbol: &str, exit: i32, stdout: &[u8]) -> Result<Answ
     })
 }
 
+/// Check and read the warm server's answer to `callers` or `callees`, the engine's JSON
+/// text from `find_referencing_symbols` (its `calledBy` rows) or `find_symbol` (its `calls`
+/// rows), into the same [`Answer`] that [`parse`] gives for the one-shot XML. `root` is the
+/// canonical root the server was asked for, which the answer echoes. Anything else, a
+/// paged or capped answer included, is a refusal, and the caller runs one-shot.
+pub fn parse_server(query: &Query, root: &Path, text: &str) -> Result<Answer, Refusal> {
+    use serde_json::Value;
+    let (symbol, rows_key) = match query {
+        Query::Callers(s) => (s, "calledBy"),
+        Query::Callees(s) => (s, "calls"),
+        _ => return Err(Refusal::Unexpected),
+    };
+    let v: Value = serde_json::from_str(text).map_err(|_| Refusal::Unexpected)?;
+    let o = v.as_object().ok_or(Refusal::Unexpected)?;
+    let get_u = |k: &str| o.get(k).and_then(Value::as_u64).ok_or(Refusal::Unexpected);
+    let get_b = |k: &str| match o.get(k) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(Refusal::Unexpected),
+    };
+    if o.get("root").and_then(Value::as_str) != root.to_str() {
+        return Err(Refusal::Unexpected);
+    }
+    // The echoed definition carries the leaf name of the selector asked.
+    let name = o
+        .get("symbol")
+        .and_then(|s| s.get("name"))
+        .and_then(Value::as_str)
+        .ok_or(Refusal::Unexpected)?;
+    let leaf_ok = symbol == name
+        || symbol.strip_suffix(name).is_some_and(|head| {
+            !name.is_empty()
+                && head
+                    .chars()
+                    .last()
+                    .is_some_and(|c| !(c.is_alphanumeric() || c == '_'))
+        });
+    if !leaf_ok {
+        return Err(Refusal::Unexpected);
+    }
+    // find_symbol counts its callees; find_referencing_symbols has no `count_of`.
+    let count_of = o.get("count_of").and_then(Value::as_str);
+    if count_of != (rows_key == "calls").then_some("calls") {
+        return Err(Refusal::Unexpected);
+    }
+    if get_b("capped")? || get_b("has_more")? {
+        return Err(Refusal::Truncated);
+    }
+    let defs = get_u("defs")?;
+    let mut groups = std::collections::BTreeSet::new();
+    match o.get("def_table") {
+        None => {}
+        Some(Value::Array(t)) => {
+            for d in t {
+                groups.insert(d.get("ix").and_then(Value::as_u64).ok_or(Refusal::Unexpected)?);
+            }
+        }
+        Some(_) => return Err(Refusal::Unexpected),
+    }
+    let listed = groups.len() as u64;
+    let groups_ok = match o.get("defs_listed") {
+        Some(n) => n.as_u64() == Some(listed) && listed <= defs,
+        None => listed == defs || (listed == 0 && defs == 1),
+    };
+    if defs == 0 || !groups_ok || groups.iter().any(|ix| *ix == 0 || *ix > defs) {
+        return Err(Refusal::Unexpected);
+    }
+    let rows: &[Value] = match o.get(rows_key) {
+        None => &[],
+        Some(Value::Array(a)) => a,
+        Some(_) => return Err(Refusal::Unexpected),
+    };
+    if get_u("count")? != rows.len() as u64 {
+        return Err(Refusal::Unexpected);
+    }
+    let mut symbols = Vec::new();
+    for r in rows {
+        let field = |k: &str| r.get(k).and_then(Value::as_str).ok_or(Refusal::Unexpected);
+        let path = field("file")?;
+        let line = r.get("line").and_then(Value::as_u64).ok_or(Refusal::Unexpected)?;
+        if line == 0 || !inside_relative(path) {
+            return Err(Refusal::Unexpected);
+        }
+        let by_name = match r.get("via") {
+            None => false,
+            Some(Value::String(v)) => v == "name",
+            Some(_) => return Err(Refusal::Unexpected),
+        } || match r.get("of_def") {
+            None => false,
+            Some(Value::Array(ds)) => {
+                let mut by = false;
+                for d in ds {
+                    by |= d.as_str().ok_or(Refusal::Unexpected)?.ends_with("~n");
+                }
+                by
+            }
+            Some(_) => return Err(Refusal::Unexpected),
+        };
+        symbols.push(Symbol {
+            path: path.to_string(),
+            line,
+            name: field("name")?.to_string(),
+            kind: field("kind")?.to_string(),
+            end_line: None,
+            ambiguous: by_name || defs > 1,
+        });
+    }
+    sort_rows(&mut symbols);
+    Ok(Answer {
+        symbols,
+        defs: Some(defs),
+        floor: Some(get_b("counts_floor")?),
+    })
+}
+
 fn parse_pr_context(base: &str, exit: i32, stdout: &[u8]) -> Result<Answer, Refusal> {
     if exit != 0 {
         return Err(Refusal::Unexpected);
@@ -496,6 +611,21 @@ fn is_hex_id(s: &str) -> bool {
 /// Answer `query` for the repository containing `dir`, with the engine `table` pins and
 /// `ctx` finds, within `limits`.
 pub fn facts(dir: &Path, query: &Query, table: &PinTable, ctx: &Context, limits: Limits) -> Facts {
+    facts_via(dir, query, table, ctx, limits, |_| None)
+}
+
+/// [`facts`], asking `warm` first for `callers` and `callees`. `warm` gets the canonical
+/// root and returns the warm server's answer text, or `None`. Only a text that passes
+/// [`parse_server`] is used; anything else runs the engine one-shot, so both paths give
+/// the same `lean.facts/v1`.
+pub fn facts_via(
+    dir: &Path,
+    query: &Query,
+    table: &PinTable,
+    ctx: &Context,
+    limits: Limits,
+    warm: impl FnOnce(&Path) -> Option<String>,
+) -> Facts {
     let shown_dir = dir.to_string_lossy().into_owned();
     let empty = Facts::new(query, shown_dir);
     let root = match git(dir, &["rev-parse", "--show-toplevel"]) {
@@ -570,6 +700,18 @@ pub fn facts(dir: &Path, query: &Query, table: &PinTable, ctx: &Context, limits:
         return f.unknown("engine-missing");
     };
     f.engine = Some(table.version.to_string());
+    if matches!(engine_query, Query::Callers(_) | Query::Callees(_)) {
+        let answer = std::fs::canonicalize(&root_path).ok().and_then(|canon| {
+            warm(&canon).and_then(|text| parse_server(&engine_query, &canon, &text).ok())
+        });
+        if let Some(a) = answer {
+            f.status = Status::Known;
+            f.symbols = Some(a.symbols);
+            f.defs = a.defs;
+            f.floor = a.floor;
+            return f;
+        }
+    }
     cmd.current_dir(&root_path);
     let (code, stdout, stderr) = match capture(cmd, limits) {
         Outcome::Exited {

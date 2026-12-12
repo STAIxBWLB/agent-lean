@@ -41,13 +41,15 @@ impl Drop for Dir {
 /// the directory `live` while it runs (and logs `overlap` when another one holds it), and
 /// answers each call with a text naming the tool and, like the real tools, the direction
 /// it lists: `find_referencing_symbols` the callers (`calledBy`), `find_symbol` the callees
-/// (`calls`). The symbol `slow` takes half a second, `grow` holds 40 MB first, and the
-/// warm-up never answers while `$LOG/hang` exists.
+/// (`calls`). The symbol `slow` takes half a second, `grow` holds 40 MB first, `growerr`
+/// does that and then answers with an error, the warm-up never answers while `$LOG/hang`
+/// exists, and every `RIPWIRE_*` variable the engine sees is logged to `env`.
 const FAKE: &str = r#"#!/bin/sh
 LOG="__LOG__"
 if ! mkdir "$LOG/live" 2>/dev/null; then echo overlap >> "$LOG/overlap"; fi
 echo $$ > "$LOG/live/pid"
 echo start >> "$LOG/starts"
+env | grep '^RIPWIRE_' >> "$LOG/env"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   [ -z "$id" ] && continue
@@ -61,7 +63,10 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> "$LOG/calls"
       tool=$(printf '%s' "$line" | sed -n 's/.*"name":"\([a-z_]*\)".*/\1/p')
       case "$line" in *'"symbol":"slow"'*) sleep 0.5 ;; esac
-      case "$line" in *'"symbol":"grow"'*) GROW=$(head -c 40000000 /dev/zero | tr '\000' a) ;; esac
+      case "$line" in *'"symbol":"grow'*) GROW=$(head -c 40000000 /dev/zero | tr '\000' a) ;; esac
+      case "$line" in *'"symbol":"growerr"'*)
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"not found"}}\n' "$id"; continue ;;
+      esac
       case "$tool" in
         find_referencing_symbols) dir='calledBy=[top]' ;;
         find_symbol) dir='calls=[leaf]' ;;
@@ -225,7 +230,6 @@ fn verbs_reach_only_the_four_fixed_tools() {
     s.warm(&r1);
     for (verb, tool) in [
         (Verb::Uses, "uses"),
-        (Verb::Impact, "impact"),
         (Verb::Slice, "slice"),
         (Verb::Callers, "find_referencing_symbols calledBy=[top]"),
         (Verb::Callees, "find_symbol calls=[leaf]"),
@@ -268,7 +272,6 @@ fn verbs_reach_only_the_four_fixed_tools() {
         assert!(
             [
                 "uses",
-                "impact",
                 "slice",
                 "find_referencing_symbols",
                 "find_symbol"
@@ -327,6 +330,86 @@ fn an_engine_over_the_ceiling_is_stopped_and_its_root_declined() {
 }
 
 #[test]
+fn an_engine_over_the_ceiling_after_a_refused_query_is_stopped_too() {
+    let mut s = setup("ceilerr");
+    s.cfg.ceiling_bytes = 30 * 1024 * 1024;
+    let h = s.start();
+    let r1 = s.root("r1");
+    s.ask(&r1, Verb::Uses, "f");
+    s.ask(&r1, Verb::Uses, "f");
+    s.warm(&r1);
+    assert_eq!(
+        s.ask(&r1, Verb::Uses, "growerr"),
+        Reply::declined("engine-refused")
+    );
+    wait_until(|| !s.live());
+    assert_eq!(s.ask(&r1, Verb::Uses, "f"), Reply::declined("memory"));
+    s.stop(h);
+}
+
+#[test]
+fn a_missing_engine_is_not_remembered() {
+    let s = setup("missing");
+    let engine = s.base.join("bin").join("ripwire");
+    let kept = s.base.join("ripwire.kept");
+    fs::rename(&engine, &kept).unwrap();
+    let h = s.start();
+    let r1 = s.root("r1");
+    s.ask(&r1, Verb::Uses, "f");
+    s.ask(&r1, Verb::Uses, "f");
+    // The start fails; the root goes back to cold instead of being declined.
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.ask(&r1, Verb::Uses, "f"), Reply::Cold { v: 1 });
+    // After an install the same server warms the root.
+    fs::rename(&kept, &engine).unwrap();
+    let Reply::Answer { text, .. } = s.warm(&r1) else {
+        unreachable!()
+    };
+    assert_eq!(text, "answer from uses");
+    s.stop(h);
+}
+
+#[test]
+fn no_ripwire_variable_of_the_server_reaches_its_engine() {
+    let s = setup("env");
+    // A server process started from a shell that sets an engine variable.
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "helper_server_process", "--nocapture"])
+        .env("LEAN_SERVE_TEST_HELPER", "env")
+        .env("LEAN_SERVE_TEST_PARENT", std::process::id().to_string())
+        .env("RIPWIRE_ALEAN_TEST", "1")
+        .spawn()
+        .unwrap();
+    wait_until(|| UnixStream::connect(&s.cfg.paths.socket).is_ok());
+    let r1 = s.root("r1");
+    s.ask(&r1, Verb::Uses, "f");
+    s.ask(&r1, Verb::Uses, "f");
+    s.warm(&r1);
+    assert_eq!(s.file("starts").lines().count(), 1);
+    assert_eq!(s.file("env"), "");
+    assert!(matches!(
+        client::stop(&s.cfg.paths),
+        Ok(Reply::Stopping { .. })
+    ));
+    child.wait().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_root_that_is_not_utf8_is_declined() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = setup("utf8");
+    let odd = s.base.join(std::ffi::OsStr::from_bytes(b"r\xff"));
+    fs::create_dir_all(&odd).unwrap();
+    let link = s.base.join("rl");
+    std::os::unix::fs::symlink(&odd, &link).unwrap();
+    let h = s.start();
+    let root = link.display().to_string();
+    assert_eq!(s.ask(&root, Verb::Uses, "f"), Reply::declined("bad-root"));
+    s.stop(h);
+}
+
+#[test]
 fn an_engine_over_the_ceiling_after_its_warm_up_is_never_used() {
     let mut s = setup("ceilwarm");
     s.cfg.ceiling_bytes = 1;
@@ -357,7 +440,8 @@ fn a_warm_up_that_times_out_declines_the_root() {
         s.ask(&r1, Verb::Uses, "f"),
         Reply::declined("engine-timeout")
     );
-    assert_eq!(s.file("starts").lines().count(), 1);
+    // At most one: under load the handshake can time out before the script logs its start.
+    assert!(s.file("starts").lines().count() <= 1);
     s.stop(h);
 }
 

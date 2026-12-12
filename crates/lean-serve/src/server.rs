@@ -34,7 +34,7 @@ pub struct Config {
     /// Where the engine is searched; `cwd` is replaced by each root.
     pub ctx: Context,
     pub max_engines: usize,
-    /// An engine whose resident memory goes above this after an answer is stopped and
+    /// An engine whose resident memory goes above this after a reply is stopped and
     /// its root declined for the rest of the server's life.
     pub ceiling_bytes: u64,
     pub idle_exit: Duration,
@@ -291,7 +291,8 @@ fn handle(sh: &Arc<Shared>, l: &[u8]) -> Reply {
     let Ok(root) = fs::canonicalize(root) else {
         return Reply::declined("bad-root");
     };
-    if !root.is_dir() {
+    // The engine is given the root as a JSON string, which cannot carry other bytes.
+    if root.to_str().is_none() || !root.is_dir() {
         return Reply::declined("bad-root");
     }
     query(sh, root, &req)
@@ -360,9 +361,10 @@ fn query(sh: &Arc<Shared>, root: PathBuf, req: &Request) -> Reply {
         }
     };
     let called = engine.call(req.verb.tool(), &root, &req.symbol, sh.cfg.engine_timeout);
-    let over = matches!(called, Called::Answer(_))
-        && mem::rss(engine.pid()).is_some_and(|r| r > sh.cfg.ceiling_bytes);
     let broken = matches!(called, Called::Broken(_));
+    // Every reply that leaves the engine running is followed by a memory reading: a
+    // refused or oversized query can grow the engine as much as an answer.
+    let over = !broken && mem::rss(engine.pid()).is_some_and(|r| r > sh.cfg.ceiling_bytes);
     let retiring = {
         let mut st = sh.state.lock().unwrap();
         if over {
@@ -477,9 +479,11 @@ fn begin_start(sh: &Arc<Shared>, st: &mut State, root: PathBuf) {
                 if still_ours {
                     st.engines.remove(&root);
                 }
-                // A root whose engine cannot start, index in time or stay under the
+                // A root whose engine fails to start, index in time or stay under the
                 // ceiling is not tried again for the rest of the server's life.
-                if why != "shutting-down" {
+                // A missing engine is not remembered: `alean engine install` makes a
+                // running server usable.
+                if why != "shutting-down" && why != "engine-missing" {
                     st.declined.insert(root, why);
                 }
             }

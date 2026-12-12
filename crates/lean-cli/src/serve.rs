@@ -1,11 +1,12 @@
 //! `alean serve`, `alean serve status [--json]`, `alean serve stop`.
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use lean_engine::{Context, PIN, current_platform, data_dir};
 use lean_serve::{
-    Config, Ended, Paths, Reply,
+    Config, Ended, Paths, Reply, Request, Verb,
     client::{self, NoReply},
     server,
 };
@@ -33,6 +34,36 @@ enum ServeCommand {
 pub fn paths() -> Option<Paths> {
     let pin = PIN.for_platform(&current_platform())?;
     Paths::new(&data_dir()?, crate::VERSION, pin.binary_sha256)
+}
+
+/// Whether a caller may ask the server: `ALEAN_SERVER` is not `off` and no `RIPWIRE_*`
+/// variable is set (the server's engine would not see it).
+pub fn allowed() -> bool {
+    std::env::var_os("ALEAN_SERVER").is_none_or(|v| v != "off")
+        && !std::env::vars_os().any(|(k, _)| k.as_encoded_bytes().starts_with(b"RIPWIRE_"))
+}
+
+/// Ask the server for `verb` on `symbol` in `root` (absolute). The engine's text for an
+/// `answer`, else `None` and the caller runs one-shot. With no server, one is started
+/// detached; this query does not wait for it.
+pub fn ask(root: &Path, verb: Verb, symbol: &str) -> Option<String> {
+    let paths = paths()?;
+    let req = Request {
+        v: lean_serve::proto::VERSION,
+        root: root.to_str()?.to_string(),
+        verb,
+        symbol: symbol.to_string(),
+    };
+    match client::ask(&paths, &req, client::ANSWER_WAIT) {
+        Ok(Reply::Answer { text, .. }) => Some(text),
+        Err(NoReply::NoServer) => {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = client::start_detached(&exe);
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 pub fn run(args: ServeArgs) -> ExitCode {

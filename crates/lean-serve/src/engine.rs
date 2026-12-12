@@ -61,6 +61,13 @@ impl Engine {
             OsString::from("--mcp-legend=inline"),
         ];
         let mut cmd: Command = engine_command(&st, &args).ok_or("engine-missing")?;
+        // The server outlives the shell that started it: none of that shell's engine
+        // settings may change what a later query sees.
+        for (k, _) in std::env::vars_os() {
+            if k.as_encoded_bytes().starts_with(b"RIPWIRE_") {
+                cmd.env_remove(k);
+            }
+        }
         cmd.current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
