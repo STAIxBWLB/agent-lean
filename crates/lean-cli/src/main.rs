@@ -9,7 +9,6 @@ mod delta;
 mod engine;
 mod facts;
 mod rw;
-mod serve;
 
 /// The version printed by `alean version`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,8 +34,6 @@ enum Command {
     Facts(facts::FactsArgs),
     /// Run the verified ripwire engine with the arguments unchanged.
     Rw(rw::RwArgs),
-    /// The warm engine server: run it, list its engines, or stop it.
-    Serve(serve::ServeArgs),
 }
 
 fn version_line() -> String {
@@ -59,7 +56,6 @@ fn main() -> ExitCode {
         Command::Engine(args) => engine::run(args),
         Command::Facts(args) => facts::run(args),
         Command::Rw(args) => rw::run(args.args),
-        Command::Serve(args) => serve::run(args),
     }
 }
 

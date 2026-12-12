@@ -364,7 +364,7 @@ pub fn resolve(table: &PinTable, ctx: &Context) -> EngineStatus {
     st
 }
 
-/// Server modes belong to the warm server (L2); `rw` refuses them in any spelling
+/// `alean` runs the engine one-shot only; `rw` refuses these modes in any spelling
 /// (`--mcp` or `--mcp=value`) before a `--` that ends the options.
 pub fn refused_server_mode(args: &[OsString]) -> Option<&'static str> {
     for arg in args {
