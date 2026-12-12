@@ -6,7 +6,7 @@
 #     None set: keep the linker's ad-hoc signature; prints signed=false.
 #     Only some set: fail.
 #   scripts/sign-macos-release.sh --verify-archive <archive>
-#     Check the alean in a release archive: Developer ID of APPLE_TEAM_ID and notarized.
+#     Check the alean in a release archive: Developer ID of APPLE_TEAM_ID and a notarization ticket.
 set -euo pipefail
 
 names=(APPLE_TEAM_ID APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD
@@ -39,15 +39,18 @@ if [[ "${1:-}" == --verify-archive ]]; then
   tar -xOzf "$archive" alean >"$work/alean"
   chmod 755 "$work/alean"
   verify_binary "$work/alean"
-  assessment=
+  # A standalone executable has no stapled ticket, and spctl's install assessment is for
+  # installer packages: ask codesign to check the notarization ticket online instead.
+  requirement="=notarized and anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+  result=
   for attempt in 1 2 3; do
-    if assessment="$(spctl --assess --type install --verbose=2 "$work/alean" 2>&1)" &&
-      grep -Fx 'source=Notarized Developer ID' <<<"$assessment" >/dev/null; then
+    if result="$(codesign --verify --strict --check-notarization -R "$requirement" \
+      "$work/alean" 2>&1)"; then
       exit 0
     fi
     if [[ "$attempt" != 3 ]]; then sleep 10; fi
   done
-  printf '%s\n' "$assessment" >&2
+  printf '%s\n' "$result" >&2
   exit 1
 fi
 
