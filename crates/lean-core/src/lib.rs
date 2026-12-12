@@ -129,7 +129,13 @@ fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Option<Vec<u8
 
 /// Run git; `Err(stderr)` when it exits non-zero.
 fn git_full<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Result<Vec<u8>, String>> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    // Untranslated messages, so the not-a-repository check does not depend on the locale.
+    let out = Command::new("git")
+        .env("LC_ALL", "C")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()?;
     Ok(if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -199,8 +205,10 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
         .ok()
         .flatten()
         .map(|h| String::from_utf8_lossy(&trim_nl(h)).into_owned());
-    let Ok(Some(list)) = git(&root, &["ls-files", "-z"]) else {
-        return Ledger::unknown(ledger.root, word, "git-ls-files-failed");
+    let list = match git_full(&root, &["ls-files", "-z"]) {
+        Ok(Ok(list)) => list,
+        Ok(Err(e)) => return Ledger::unknown(ledger.root, word, &format!("git-failed: {e}")),
+        Err(e) => return Ledger::unknown(ledger.root, word, &format!("git-failed: {e}")),
     };
     let mut files: Vec<&[u8]> = list.split(|&b| b == 0).filter(|p| !p.is_empty()).collect();
     files.dedup(); // unmerged paths appear once per stage
@@ -321,14 +329,15 @@ fn add_age(
         args.push(OsStr::from_bytes(&raw[&path]).to_os_string());
         let out = match git_full(root, &args) {
             Ok(Ok(out)) => out,
-            Ok(Err(e)) => {
-                idxs.iter()
-                    .for_each(|&i| miss(i, format!("blame-failed: {e}")));
-                continue;
-            }
-            Err(e) => {
-                idxs.iter()
-                    .for_each(|&i| miss(i, format!("blame-failed: {e}")));
+            failed => {
+                let e = match failed {
+                    Ok(Err(msg)) => msg,
+                    Err(io) => io.to_string(),
+                    Ok(Ok(_)) => unreachable!(),
+                };
+                lines_of
+                    .iter()
+                    .for_each(|&l| miss(l, format!("blame-failed: {e}")));
                 continue;
             }
         };

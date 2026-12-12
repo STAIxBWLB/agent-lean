@@ -221,3 +221,47 @@ fn version_runs_the_binary() {
         format!("alean {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[test]
+fn blame_failure_names_the_marker_lines() {
+    let d = Dir::new("blamefail");
+    fs::write(
+        d.0.join("a.rs"),
+        "x\ny\n// ponytail: one\nz\n// ponytail: two\n",
+    )
+    .unwrap();
+    git(&d.0, &["init", "-q"]);
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-q", "-m", "a"]);
+    git(&d.0, &["config", "blame.ignoreRevsFile", "/nonexistent"]);
+    let out = alean(&d.0, &["debt", "--json", "--age"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let unknown = v["age_unknown"].as_array().unwrap();
+    let lines: Vec<u64> = unknown
+        .iter()
+        .map(|a| a["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, vec![3, 5]);
+    assert!(
+        unknown
+            .iter()
+            .all(|a| a["reason"].as_str().unwrap().starts_with("blame-failed"))
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no age for a.rs:3"));
+}
+
+#[test]
+fn localized_git_still_reports_not_a_work_tree() {
+    let outside = Dir::new("locale");
+    let out = Command::new(BIN)
+        .args(["debt", "--json"])
+        .current_dir(&outside.0)
+        .env("GIT_CEILING_DIRECTORIES", outside.0.parent().unwrap())
+        .env("LC_ALL", "de_DE.UTF-8")
+        .env("LANG", "de_DE.UTF-8")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], "not-a-git-work-tree");
+}
