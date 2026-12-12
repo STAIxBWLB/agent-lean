@@ -6,6 +6,7 @@
 pub mod capture;
 pub mod facts;
 pub mod install;
+pub mod quality;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;

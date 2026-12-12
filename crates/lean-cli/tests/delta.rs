@@ -107,11 +107,25 @@ fn alean(dir: &Path, args: &[&str]) -> Output {
     alean_env(dir, args, &[])
 }
 
+/// A PATH holding only git's directory, so no `ripwire` on the person's PATH is found.
+fn git_only_path() -> PathBuf {
+    let out = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(out.stdout).unwrap();
+    Path::new(git.trim()).parent().unwrap().to_path_buf()
+}
+
 fn alean_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
     let mut c = Command::new(BIN);
     c.args(args)
         .current_dir(dir)
-        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap());
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
+        // The person's engine and cache never take part: an empty data and cache directory.
+        .env("XDG_DATA_HOME", dir.join(".alean-test-data"))
+        .env("XDG_CACHE_HOME", dir.join(".alean-test-cache"))
+        .env("PATH", git_only_path());
     for (k, v) in env {
         c.env(k, v);
     }
@@ -452,4 +466,171 @@ fn no_graft_hint_and_no_message_search() {
     let out = alean(&d.0, &["delta", "HEAD..:/one", "--json"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("HEAD^{/text}"));
+}
+
+#[test]
+fn a_partial_clone_with_missing_blobs_names_the_next_step() {
+    let (origin, _) = one_commit("blobless-origin", &[("a.rs", b"fn a() {}\n")]);
+    write(&origin.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    commit_all(&origin.0, "two");
+    git(&origin.0, &["config", "uploadpack.allowFilter", "true"]);
+    let clone = Dir::new("blobless-clone");
+    let url = format!("file://{}", origin.0.display());
+    git(
+        &clone.0,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            &url,
+            "c",
+        ],
+    );
+    let c = clone.0.join("c");
+    let out = alean(&c, &["delta", "HEAD~1..HEAD", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(
+        json(&out)["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("git-failed: "),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("partial clone"), "{err}");
+    assert!(err.contains("diff --numstat"), "{err}");
+}
+
+#[test]
+fn an_ambiguous_short_id_shows_git_s_candidates() {
+    let (d, _) = one_commit("ambiguous", &[("a.rs", b"fn a() {}\n")]);
+    // Enough objects that two share a four-digit prefix.
+    let mut paths = Vec::new();
+    for i in 0..600 {
+        let p = d.0.join(format!("blob{i}"));
+        fs::write(&p, format!("{i}\n")).unwrap();
+        paths.push(p.display().to_string());
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&d.0)
+        .args(["hash-object", "-w"])
+        .args(&paths)
+        .output()
+        .unwrap();
+    let ids = String::from_utf8(out.stdout).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let prefix = ids
+        .lines()
+        .map(|l| l[..4].to_string())
+        .find(|p| !seen.insert(p.clone()))
+        .expect("two objects share a prefix");
+    let out = alean(&d.0, &["delta", &format!("{prefix}..HEAD"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(json(&out)["reason"], format!("unknown-revision: {prefix}"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("is ambiguous"), "{err}");
+}
+
+#[test]
+fn alternate_object_directories_from_the_environment_are_used() {
+    let (src, base) = one_commit("alt-src", &[("a.rs", b"fn a() {}\n")]);
+    write(&src.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let head = commit_all(&src.0, "two");
+    let (user, _) = one_commit("alt-user", &[("x.rs", b"fn x() {}\n")]);
+    // A relative entry, as seen from the directory alean runs in.
+    let rel = format!(
+        "../{}/.git/objects",
+        src.0.file_name().unwrap().to_str().unwrap()
+    );
+    let out = Command::new(BIN)
+        .args(["delta", &format!("{base}..{head}"), "--json"])
+        .current_dir(&user.0)
+        .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &rel)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(json(&out)["totals"]["added"], 1);
+}
+
+#[test]
+fn relative_alternates_are_resolved_from_the_work_tree_top() {
+    let (src, base) = one_commit("alt-src2", &[("a.rs", b"fn a() {}\n")]);
+    write(&src.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let head = commit_all(&src.0, "two");
+    let (user, _) = one_commit("alt-user2", &[("sub/x.rs", b"fn x() {}\n")]);
+    // Relative to the top of the work tree, as git reads it, while alean runs in `sub`.
+    let rel = format!(
+        "../{}/.git/objects",
+        src.0.file_name().unwrap().to_str().unwrap()
+    );
+    let out = Command::new(BIN)
+        .args(["delta", &format!("{base}..{head}"), "--json"])
+        .current_dir(user.0.join("sub"))
+        .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &rel)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn quality_without_an_engine() {
+    let (d, base, head) = fixture("quality");
+    let range = format!("{base}..{head}");
+    // Without --quality: not computed, and the command succeeds.
+    let out = alean(&d.0, &["delta", &range, "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json(&out)["quality"]["reason"], "not-computed");
+    // With --quality and no engine: unknown, exit 3, the rest of the delta still printed.
+    let out = alean(&d.0, &["delta", &range, "--json", "--quality"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v = json(&out);
+    assert_eq!(v["status"], "known");
+    assert_eq!(v["quality"]["status"], "unknown");
+    assert_eq!(v["quality"]["reason"], "engine-missing");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("quality: engine-missing"));
+    let table = alean(&d.0, &["delta", &range, "--quality"]);
+    assert!(String::from_utf8_lossy(&table.stdout).contains("quality: unknown (engine-missing)"));
+}
+
+#[test]
+fn quoted_alternates_with_a_colon_are_left_to_git() {
+    let (src, base) = one_commit("alt:quoted", &[("a.rs", b"fn a() {}\n")]);
+    write(&src.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let head = commit_all(&src.0, "two");
+    let (user, _) = one_commit("alt-user3", &[("sub/x.rs", b"fn x() {}\n")]);
+    let name = src.0.file_name().unwrap().to_str().unwrap();
+    let abs = format!("\"{}/.git/objects\"", src.0.display());
+    // Relative to the top of the work tree, while alean runs in `sub`.
+    let rel = format!("\"../{name}/.git/objects\"");
+    for entry in [abs, rel] {
+        let out = Command::new(BIN)
+            .args(["delta", &format!("{base}..{head}"), "--json"])
+            .current_dir(user.0.join("sub"))
+            .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &entry)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{entry}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(json(&out)["totals"]["added"], 1, "{entry}");
+    }
 }

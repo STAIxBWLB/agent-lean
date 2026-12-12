@@ -26,7 +26,7 @@ scripts/check.sh
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
-| `alean delta A..B [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed. |
+| `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and the engine's quality report. |
 | `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> \| pr-context <base> [--root DIR]` | Checked facts from one run of the verified engine, always as `lean.facts/v1` JSON. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
@@ -63,12 +63,33 @@ An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
 
 It reports the changed files with their line counts (`null` for a binary file),
 dependencies added and removed per manifest (`Cargo.toml`, `package.json`,
-`pyproject.toml`; a version change is not a new dependency; other known
+`pyproject.toml`, where only `project.dependencies`, `project.optional-dependencies`
+and `dependency-groups` are read, so `tool.poetry` or `tool.uv` tables are not
+seen; a version change is not a new dependency; other known
 manifests and a manifest that does not parse are listed as `unread`), and
 `ponytail:` markers added and removed, compared as a multiset of text per file,
-so a marker that only moved is neither. `--json` prints `lean.delta/v1`. The
-`quality` part is `unknown` with `not-computed` in this version. Exit 0 known,
-3 unknown, 2 usage error.
+so a marker that only moved is neither. `--json` prints `lean.delta/v1`.
+
+`--quality` runs the verified engine once as `--quality-delta=<base>..<head>`
+with the two full hashes (never the form without a range, which can rewrite a
+baseline file in the work tree), within 30 s and 8 MiB, and adds its report:
+`regressions`, `gating`, `minor` and one row per finding the change made worse
+(`kind`, `symbol`, `path`, `line`, `was`, `now`, `severity`, `origin`). Engine
+exit codes 0 and 2 are both a report; the report is checked (schema, both
+hashes, counts against rows, paths inside the root) or the part is `unknown`.
+A report the engine marks as narrowed (kinds skipped, changed-files ingest, a
+memory stop, unread history, ack facts skipped) is `unknown` with
+`engine-partial: <why>` and is never cached. The cache is read without the
+engine; the engine is resolved only to compute.
+A report is cached in `$XDG_CACHE_HOME/alean/delta` (or `~/.cache/alean/delta`),
+one file per key over base, head, the engine's sha256, the contract version and
+the content of `.ripwire_quality_acks` (or its absence); entries are checked
+when read, written under a temporary name and renamed, mode 0600, at most 512.
+A timed-out or failed run is never cached, and a cache that cannot be written
+does not fail the command. Without `--quality` the cached report is shown, or
+`unknown` with `not-computed`; `cached` is the only field that differs between
+two runs on one range. Exit 0 known, 3 unknown (also when `--quality` was given
+and its part is unknown), 2 usage error.
 
 ### `alean facts`
 

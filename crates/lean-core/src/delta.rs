@@ -224,17 +224,25 @@ impl Delta {
 struct Isolated {
     dir: PathBuf,
     objects: PathBuf,
+    /// The top of the work tree: the calls run there, so git itself resolves a relative
+    /// (or quoted) entry of the inherited `GIT_ALTERNATE_OBJECT_DIRECTORIES`, which only
+    /// locates objects. A bare `GIT_DIR` reads no attributes from the work tree.
+    root: PathBuf,
 }
 
 impl Isolated {
-    fn new(objects: &Path, format: &str) -> Result<Self, String> {
+    fn new(objects: &Path, format: &str, root: &Path) -> Result<Self, String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
+        // Absolute, since the calls run from the root: a relative TMPDIR would move it.
+        let tmp = std::path::absolute(std::env::temp_dir())
+            .map_err(|e| format!("scratch git dir: {e}"))?;
+        let objects = std::path::absolute(objects).map_err(|e| format!("objects dir: {e}"))?;
+        let dir = tmp.join(format!(
             "alean-delta-{}-{nanos}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
@@ -242,7 +250,8 @@ impl Isolated {
         std::fs::create_dir(&dir).map_err(|e| format!("scratch git dir: {e}"))?;
         let iso = Isolated {
             dir,
-            objects: objects.to_path_buf(),
+            objects,
+            root: root.to_path_buf(),
         };
         let config = if format == "sha1" {
             "[core]\n\trepositoryformatversion = 0\n\tbare = true\n".to_string()
@@ -269,7 +278,6 @@ impl Isolated {
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
             "GIT_COMMON_DIR",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             "GIT_NAMESPACE",
             "GIT_REPLACE_REF_BASE",
             "GIT_EXTERNAL_DIFF",
@@ -291,7 +299,7 @@ impl Isolated {
             .env("GIT_GRAFT_FILE", NULL_DEVICE)
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "")
-            .current_dir(&self.dir)
+            .current_dir(&self.root)
             .args(GIT_CONFIG)
             .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
             .args(["-c", "core.bigFileThreshold=512m"]);
@@ -322,6 +330,14 @@ impl Drop for Isolated {
 const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
+
+/// Whether the object store belongs to a partial clone: it holds promisor packs.
+fn is_partial_clone(objects: &Path) -> bool {
+    std::fs::read_dir(objects.join("pack")).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| e.path().extension().is_some_and(|x| x == "promisor"))
+    })
+}
 
 fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -720,6 +736,19 @@ fn excess(a: &[(usize, String)], b: &[(usize, String)], path: &str) -> Vec<Marke
     out
 }
 
+/// A failed read in a partial clone: name the cause and the next step, since `delta`
+/// never fetches.
+fn partial_hint(mut d: Delta, objects: &str, base: &str, head: &str) -> Delta {
+    if is_partial_clone(Path::new(objects)) {
+        d.notes.push(format!(
+            "this is a partial clone and objects of the range are not local; alean does not \
+             fetch. Fetch them first, for example: git -C '{}' diff --numstat {base} {head} >/dev/null",
+            d.root.replace('\'', "'\\''")
+        ));
+    }
+    d
+}
+
 /// Build `lean.delta/v1` for `range` in the repository containing `cwd`.
 pub fn delta(cwd: &Path, range: &Range) -> Delta {
     let cwd_s = cwd.to_string_lossy().into_owned();
@@ -754,7 +783,11 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             } else {
                 &range.head
             };
-            return empty.unknown(format!("unknown-revision: {which}"));
+            // git's other lines name the cause, such as an ambiguous short id and its
+            // candidates.
+            let mut u = empty.unknown(format!("unknown-revision: {which}"));
+            u.notes = git_notes(&e);
+            return u;
         }
         Ok(Err(e)) => return empty.git_failed(&e),
         Ok(Ok(out)) => out,
@@ -771,7 +804,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         }
     }
     let mut d = Delta::new(root.to_string(), base.to_string(), head.to_string());
-    let git = match Isolated::new(Path::new(objects), format) {
+    let git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
         Ok(g) => g,
         Err(e) => return d.unknown(format!("git-failed: {e}")),
     };
@@ -793,7 +826,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         head,
         "--",
     ]) {
-        Err(e) => return d.git_failed(&e),
+        Err(e) => return partial_hint(d.git_failed(&e), objects, base, head),
         Ok(out) => out,
     };
     let (raws, nums) = match parse_diff(&diff) {
@@ -815,7 +848,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
     }
     let blobs = match read_blobs(&git, &ids) {
         Ok(b) => b,
-        Err(e) => return d.git_failed(&e),
+        Err(e) => return partial_hint(d.git_failed(&e), objects, base, head),
     };
     let side = |mode: &str, id: &str| -> Side {
         if zero(id) {
