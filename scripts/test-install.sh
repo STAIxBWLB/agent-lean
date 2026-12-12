@@ -28,12 +28,15 @@ case "\$1" in
     root=\$(pwd -P)
     while [ "\$root" != / ]; do
       if [ -e "\$root/.git" ]; then
-        case "\$e" in
-          "\$root"/*)
-            echo "ripwire 0.7.1 for test: missing"
-            echo "rejected \$e (inside-repo)"
-            exit 0 ;;
-        esac
+        real=\$(cd "\$(dirname "\$e")" && pwd -P)/\$(basename "\$e")
+        for candidate in "\$e" "\$real"; do
+          case "\$candidate" in
+            "\$root"/* | "\$(pwd)"/*)
+              echo "ripwire 0.7.1 for test: missing"
+              echo "rejected \$e (inside-repo)"
+              exit 3 ;;
+          esac
+        done
       fi
       root=\$(dirname "\$root")
     done
@@ -84,6 +87,9 @@ make_archive() {
 
 data=$work/xdg/alean
 install_() { XDG_DATA_HOME=$work/xdg "$shell" "$installer" "$@" >"$work/out" 2>&1; }
+install_closed_stdout() {
+  XDG_DATA_HOME=$work/xdg "$shell" "$installer" "$@" >&- 2>"$work/out"
+}
 snapshot_at() {
   dir=$1
   (cd "$dir" && for f in bin/alean bin/ripwire LICENSE LICENSE-alean; do
@@ -172,6 +178,15 @@ if install_ "$work/dist/good2.tar.gz" && grep -q 'build 2' "$data/bin/alean" &&
   check "update over an old installation" ok
 else check "update over an old installation" no; fi
 
+# A failed success report must still roll an update back.
+make_archive good3 3
+before_report=$(snapshot)
+if install_closed_stdout "$work/dist/good3.tar.gz"; then
+  check "closed stdout: refused" no
+elif [ "$(snapshot)" = "$before_report" ] && no_staging; then
+  check "closed stdout restores old installation" ok
+else check "closed stdout restores old installation" no; fi
+
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
 if (cd "$work/cwd" && HOME=$work/home XDG_DATA_HOME=rel "$shell" "$installer" \
@@ -182,8 +197,10 @@ else check "relative XDG_DATA_HOME ignored" no; fi
 
 # An installation path inside the caller's repository would be rejected by alean at runtime.
 repo=$work/repo-local
+mkdir -p "$repo/.git"
+repo=$(cd "$repo" && pwd -P)
 repo_data=$repo/xdg/alean
-mkdir -p "$repo/.git" "$repo_data/bin"
+mkdir -p "$repo_data/bin"
 printf 'old alean\n' >"$repo_data/bin/alean"
 printf 'old engine\n' >"$repo_data/bin/ripwire"
 printf 'old ripwire license\n' >"$repo_data/LICENSE"
@@ -193,9 +210,31 @@ make_archive repo-local 3
 if (cd "$repo" && XDG_DATA_HOME="$repo/xdg" "$shell" "$installer" \
   "$work/dist/repo-local.tar.gz" >"$work/out" 2>&1); then
   check "repository-local data directory: refused" no
-elif [ "$(snapshot_at "$repo_data")" = "$before_repo" ] && no_staging_at "$repo_data"; then
+elif [ "$(snapshot_at "$repo_data")" = "$before_repo" ] && no_staging_at "$repo_data" &&
+  grep -q 'set XDG_DATA_HOME outside it' "$work/out"; then
   check "repository-local data directory" ok
 else check "repository-local data directory" no; fi
+
+# A symlinked XDG path inside a repository is rejected even when its destination is outside.
+repo_alias=$work/repo-alias
+outside=$work/outside-data
+alias_data=$outside/alean
+mkdir -p "$repo_alias/.git" "$outside" "$alias_data/bin"
+repo_alias=$(cd "$repo_alias" && pwd -P)
+ln -s "$outside" "$repo_alias/xdg"
+printf 'old alean\n' >"$alias_data/bin/alean"
+printf 'old engine\n' >"$alias_data/bin/ripwire"
+printf 'old ripwire license\n' >"$alias_data/LICENSE"
+printf 'old alean license\n' >"$alias_data/LICENSE-alean"
+before_alias=$(snapshot_at "$alias_data")
+make_archive symlink-local 4
+if (cd "$repo_alias" && XDG_DATA_HOME="$repo_alias/xdg" "$shell" "$installer" \
+  "$work/dist/symlink-local.tar.gz" >"$work/out" 2>&1); then
+  check "repository-local symlinked data directory: refused" no
+elif [ "$(snapshot_at "$alias_data")" = "$before_alias" ] &&
+  no_staging_at "$repo_alias/xdg/alean" && grep -q 'set XDG_DATA_HOME outside it' "$work/out"; then
+  check "repository-local symlinked data directory" ok
+else check "repository-local symlinked data directory" no; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails install test(s) failed" >&2; exit 1; }
 echo "install tests passed (alean $version, $shell)"

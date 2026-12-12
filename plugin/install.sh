@@ -22,10 +22,10 @@ esac
 
 # The same rule as data_dir() in lean-engine: a relative XDG_DATA_HOME is ignored.
 case ${XDG_DATA_HOME:-} in
-  /*) data=$XDG_DATA_HOME/alean ;;
+  /*) data_given=$XDG_DATA_HOME/alean ;;
   *)
     case ${HOME:-} in
-      /*) data=$HOME/.local/share/alean ;;
+      /*) data_given=$HOME/.local/share/alean ;;
       *) die "cannot find the data directory: set HOME or XDG_DATA_HOME to an absolute path" ;;
     esac
     ;;
@@ -39,8 +39,10 @@ sha256() {
   fi
 }
 
+data=$data_given
 mkdir -p "$data"
 data=$(cd "$data" && pwd -P)
+caller_pwd=$(pwd -P)
 
 # Remove staging directories left by an install that was killed.
 for old in "$data"/.bundle-*; do
@@ -136,8 +138,10 @@ run_staged() {
   (cd / && env -i HOME="$stage/cand" PATH=/usr/bin:/bin XDG_DATA_HOME="$stage/cand" \
     "$cand/bin/alean" "$@")
 }
-run_from_data() {
-  (cd "$data" && env -i HOME="$stage/cand" PATH=/usr/bin:/bin XDG_DATA_HOME="$stage/cand" \
+caller_cand=$data_given/.bundle-$$/cand/alean
+run_from_caller() {
+  (cd "$caller_pwd" && env -i HOME="$stage/cand" PATH=/usr/bin:/bin \
+    XDG_DATA_HOME="$data_given/.bundle-$$/cand" \
     "$cand/bin/alean" "$@")
 }
 got=$(run_staged version 2>&1) || die "the new alean does not run: $got"
@@ -159,10 +163,17 @@ case $got in
   ripwire*) ;;
   *) die "the bundled engine returned unexpected output: $got" ;;
 esac
-got=$(run_from_data engine status 2>&1) || die "the new alean failed from its data directory: $got"
+if got=$(run_from_caller engine status 2>&1); then
+  caller_status=0
+else
+  caller_status=$?
+fi
 case $got in
   *"(inside-repo)"*) die "the data directory is inside the current repository; set XDG_DATA_HOME outside it" ;;
-  *": verified at $cand/bin/ripwire") ;;
+esac
+[ "$caller_status" -eq 0 ] || die "the new alean failed from the caller's directory: $got"
+case $got in
+  *": verified at $caller_cand/bin/ripwire") ;;
   *) die "the staged engine is not usable from its data directory: $got" ;;
 esac
 rm -rf "$stage/cand"
@@ -187,7 +198,6 @@ placing=$pairs
 for pair in $pairs; do
   mv -f "$stage/unpack/${pair%%:*}" "$data/${pair#*:}"
 done
+printf 'alean install: installed alean %s:\n%s\n%s\n%s\n%s\n' \
+  "$VERSION" "$data/bin/alean" "$data/bin/ripwire" "$data/LICENSE" "$data/LICENSE-alean"
 done_ok=1
-
-say "installed alean $VERSION:"
-printf '%s\n' "$data/bin/alean" "$data/bin/ripwire" "$data/LICENSE" "$data/LICENSE-alean"
