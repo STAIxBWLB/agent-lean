@@ -1,0 +1,374 @@
+//! The `quality` part of `lean.delta/v1`: the engine's quality report for a committed
+//! range, checked, mapped and cached.
+//!
+//! The engine runs only as `--quality-delta=<base>..<head>` with two full commit hashes,
+//! through the bounded run of [`crate::capture`]. The form without a range can rewrite a
+//! baseline file in the work tree and is never built here.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::capture::{Limits, Outcome, capture};
+use crate::{Context, PinTable, Status as EngineState, engine_command, resolve};
+
+/// The version of the cached quality part; part of the cache key.
+pub const CONTRACT: &str = "lean.delta.quality/v1";
+/// The file the engine applies to its report; its content is part of the cache key.
+pub const ACKS_FILE: &str = ".ripwire_quality_acks";
+/// Most cache entries kept; the oldest are removed above it.
+pub const MAX_ENTRIES: usize = 512;
+
+/// One finding the change made worse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    pub kind: String,
+    pub symbol: String,
+    pub path: Option<String>,
+    pub line: Option<u64>,
+    pub was: Option<String>,
+    pub now: Option<String>,
+    /// `major` or `minor`.
+    pub severity: String,
+    /// `preexisting-worse`, `new-symbol` or `moved`.
+    pub origin: String,
+}
+
+/// The engine's report, mapped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub engine: String,
+    pub regressions: u64,
+    pub gating: u64,
+    pub minor: u64,
+    pub rows: Vec<Row>,
+}
+
+/// The `quality` part: known with the report, or unknown with a reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Quality {
+    Known {
+        status: &'static str,
+        cached: bool,
+        #[serde(flatten)]
+        report: Report,
+    },
+    Unknown {
+        status: &'static str,
+        reason: String,
+    },
+}
+
+impl Quality {
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        Quality::Unknown {
+            status: "unknown",
+            reason: reason.into(),
+        }
+    }
+
+    fn known(report: Report, cached: bool) -> Self {
+        Quality::Known {
+            status: "known",
+            cached,
+            report,
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        matches!(self, Quality::Known { .. })
+    }
+}
+
+/// Where the cache lives and how the engine is found and bounded.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// `None`: no cache (no usable directory).
+    pub cache_dir: Option<PathBuf>,
+    /// Run the engine on a miss; otherwise a miss is `not-computed`.
+    pub compute: bool,
+    pub limits: Limits,
+}
+
+/// `$XDG_CACHE_HOME/alean/delta` (absolute values only) or `~/.cache/alean/delta`.
+pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(x) = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+        && x.is_absolute()
+    {
+        return Some(x.join("alean").join("delta"));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    home.is_absolute()
+        .then(|| home.join(".cache").join("alean").join("delta"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn is_hex_id(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The fields a cache entry is keyed by and carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeyFields {
+    contract: String,
+    base: String,
+    head: String,
+    engine: String,
+    /// sha256 of the acks file, or `absent`.
+    acks: String,
+}
+
+impl KeyFields {
+    fn key(&self) -> String {
+        let text = format!(
+            "{}\n{}\n{}\n{}\n{}\n",
+            self.contract, self.base, self.head, self.engine, self.acks
+        );
+        hex(&Sha256::digest(text.as_bytes()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Entry {
+    key: String,
+    fields: KeyFields,
+    report: Report,
+}
+
+fn acks_hash(root: &Path) -> Result<String, String> {
+    match fs::read(root.join(ACKS_FILE)) {
+        Ok(b) => Ok(hex(&Sha256::digest(&b))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("absent".into()),
+        Err(e) => Err(format!("acks-unreadable: {}", e.kind())),
+    }
+}
+
+/// A cached report for `fields`, checked; anything else is a miss.
+fn read_cache(dir: &Path, fields: &KeyFields) -> Option<Report> {
+    let key = fields.key();
+    let text = fs::read(dir.join(format!("{key}.json"))).ok()?;
+    let e: Entry = serde_json::from_slice(&text).ok()?;
+    (e.key == key && e.fields == *fields && e.report.engine == fields.engine).then_some(e.report)
+}
+
+/// Store a report. Failures are ignored: a cache that cannot be written never fails delta.
+fn write_cache(dir: &Path, fields: &KeyFields, report: &Report) {
+    let _ = try_write_cache(dir, fields, report);
+}
+
+fn try_write_cache(dir: &Path, fields: &KeyFields, report: &Report) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    let key = fields.key();
+    let entry = Entry {
+        key: key.clone(),
+        fields: fields.clone(),
+        report: report.clone(),
+    };
+    let body = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
+    let tmp = dir.join(format!(".{key}.{}.tmp", std::process::id()));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let written = f.write_all(&body).and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = written.and_then(|()| fs::rename(&tmp, dir.join(format!("{key}.json")))) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    prune(dir);
+    Ok(())
+}
+
+/// Keep at most [`MAX_ENTRIES`] entries: the oldest by modification time go first.
+fn prune(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if entries.len() <= MAX_ENTRIES {
+        return;
+    }
+    entries.sort();
+    let extra = entries.len() - MAX_ENTRIES;
+    for (_, p) in entries.into_iter().take(extra) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+fn inside_relative(p: &str) -> bool {
+    !p.is_empty()
+        && Path::new(p)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Check and map the engine's report for `base..head`. `None`: the report failed a check.
+pub fn parse_report(stdout: &[u8], base: &str, head: &str, engine: &str) -> Option<Report> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let r = doc.root_element();
+    if r.tag_name().name() != "quality-delta"
+        || r.attribute("schema") != Some("ripwire.quality-delta/v1")
+        || r.attribute("base_ref") != Some(base)
+        || r.attribute("target_ref") != Some(head)
+    {
+        return None;
+    }
+    let num = |k: &str| -> Option<u64> { r.attribute(k)?.parse().ok() };
+    let (regressions, gating, minor) = (num("regressions")?, num("gating")?, num("minor")?);
+    let mut rows = Vec::new();
+    let (mut seen_gating, mut seen_minor) = (0u64, 0u64);
+    for c in r.children().filter(|c| c.is_element()) {
+        match c.tag_name().name() {
+            "r" => {}
+            // Acked and stale-ack rows never count.
+            "sa" => continue,
+            _ => return None,
+        }
+        let symbol = c.attribute("sym").or_else(|| c.attribute("members"))?;
+        let (path, line) = match c.attribute("p") {
+            Some(p) => {
+                let (path, line) = p.rsplit_once(':')?;
+                let line: u64 = line.parse().ok().filter(|l| *l > 0)?;
+                if !inside_relative(path) {
+                    return None;
+                }
+                (Some(path.to_string()), Some(line))
+            }
+            None => (None, None),
+        };
+        let severity = match c.attribute("sev") {
+            None => "major",
+            Some("minor") => "minor",
+            Some(_) => return None,
+        };
+        let origin = match c.attribute("origin") {
+            None => "preexisting-worse",
+            Some(o @ ("new-symbol" | "moved")) => o,
+            Some(_) => return None,
+        };
+        match c.attribute("gating") {
+            None | Some("0") => {}
+            Some("1") => seen_gating += 1,
+            Some(_) => return None,
+        }
+        if severity == "minor" {
+            seen_minor += 1;
+        }
+        rows.push(Row {
+            kind: c.attribute("kind")?.to_string(),
+            symbol: symbol.to_string(),
+            path,
+            line,
+            was: c.attribute("was").map(str::to_string),
+            now: c.attribute("now").map(str::to_string),
+            severity: severity.to_string(),
+            origin: origin.to_string(),
+        });
+    }
+    if rows.len() as u64 != regressions || seen_gating != gating || seen_minor != minor {
+        return None;
+    }
+    rows.sort_by(|a, b| {
+        (&a.path, a.line, &a.kind, &a.symbol).cmp(&(&b.path, b.line, &b.kind, &b.symbol))
+    });
+    Some(Report {
+        engine: engine.to_string(),
+        regressions,
+        gating,
+        minor,
+        rows,
+    })
+}
+
+/// The quality part for `base..head` (full hashes) in the repository at `root`: a checked
+/// cached report, or, with `opts.compute`, a new engine run that is then cached.
+pub fn quality(
+    root: &Path,
+    base: &str,
+    head: &str,
+    table: &PinTable,
+    ctx: &Context,
+    opts: &Options,
+) -> Quality {
+    if !is_hex_id(base) || !is_hex_id(head) {
+        return Quality::unknown("not-computed");
+    }
+    let ctx = Context {
+        cwd: root.to_path_buf(),
+        ..ctx.clone()
+    };
+    let st = resolve(table, &ctx);
+    let engine = match (st.status, table.for_platform(&ctx.platform)) {
+        (EngineState::Verified, Some(pin)) => pin.binary_sha256.to_string(),
+        _ => {
+            return Quality::unknown(if opts.compute {
+                "engine-missing"
+            } else {
+                "not-computed"
+            });
+        }
+    };
+    let acks = match acks_hash(root) {
+        Ok(a) => a,
+        Err(e) => return Quality::unknown(e),
+    };
+    let fields = KeyFields {
+        contract: CONTRACT.into(),
+        base: base.into(),
+        head: head.into(),
+        engine: engine.clone(),
+        acks,
+    };
+    if let Some(dir) = &opts.cache_dir
+        && let Some(report) = read_cache(dir, &fields)
+    {
+        return Quality::known(report, true);
+    }
+    if !opts.compute {
+        return Quality::unknown("not-computed");
+    }
+    let args = [
+        std::ffi::OsString::from("."),
+        format!("--quality-delta={base}..{head}").into(),
+    ];
+    let Some(mut cmd) = engine_command(&st, &args) else {
+        return Quality::unknown("engine-missing");
+    };
+    cmd.current_dir(root);
+    let stdout = match capture(cmd, opts.limits) {
+        // 0: nothing gates; 2: something gates. Both are a report.
+        Outcome::Exited {
+            code: Some(0 | 2),
+            stdout,
+            ..
+        } => stdout,
+        Outcome::Exited { code: Some(c), .. } => {
+            return Quality::unknown(format!("engine-failed: exit {c}"));
+        }
+        Outcome::Exited { code: None, .. } => return Quality::unknown("engine-failed: signal"),
+        Outcome::Timeout => return Quality::unknown("engine-timeout"),
+        Outcome::TooLarge => return Quality::unknown("engine-output-too-large"),
+        Outcome::SpawnFailed(_) => return Quality::unknown("engine-failed: not started"),
+    };
+    let Some(report) = parse_report(&stdout, base, head, &engine) else {
+        return Quality::unknown("engine-output-unexpected");
+    };
+    if let Some(dir) = &opts.cache_dir {
+        write_cache(dir, &fields, &report);
+    }
+    Quality::known(report, false)
+}

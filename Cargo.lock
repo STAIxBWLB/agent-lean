@@ -141,6 +141,7 @@ dependencies = [
  "clap",
  "lean-core",
  "lean-engine",
+ "serde",
  "serde_json",
 ]
 
@@ -159,6 +160,7 @@ version = "0.1.0"
 dependencies = [
  "roxmltree",
  "serde",
+ "serde_json",
  "sha2",
 ]
 

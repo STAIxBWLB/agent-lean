@@ -5,6 +5,10 @@ use std::process::ExitCode;
 
 use clap::Args;
 use lean_core::delta::{Change, Delta, Range, Status, parse_range};
+use lean_engine::capture::FACTS_LIMITS;
+use lean_engine::quality::{Options, Quality, cache_dir, quality};
+use lean_engine::{Context, PIN};
+use serde::Serialize;
 
 #[derive(Args)]
 pub struct DeltaArgs {
@@ -14,6 +18,10 @@ pub struct DeltaArgs {
     /// Print the lean.delta/v1 JSON contract instead of a table.
     #[arg(long)]
     json: bool,
+    /// Compute the engine's quality report (and cache it); without it a cached report is
+    /// shown, or `unknown` with `not-computed`.
+    #[arg(long)]
+    quality: bool,
 }
 
 fn letter(c: Change) -> char {
@@ -28,6 +36,72 @@ fn letter(c: Change) -> char {
 
 fn count(n: Option<u64>) -> String {
     n.map_or_else(|| "-".to_string(), |n| n.to_string())
+}
+
+/// `lean.delta/v1` with the quality part from the engine, fields in contract order.
+#[derive(Serialize)]
+struct ContractFields<'a> {
+    v: u32,
+    kind: &'a str,
+    status: &'a Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: &'a Option<String>,
+    root: &'a str,
+    base: &'a str,
+    head: &'a str,
+    files: &'a [lean_core::delta::FileChange],
+    dependencies: &'a lean_core::delta::Dependencies,
+    markers: &'a lean_core::delta::Markers,
+    quality: &'a Quality,
+    totals: &'a lean_core::delta::Totals,
+}
+
+fn contract<'a>(d: &'a Delta, quality: &'a Quality) -> ContractFields<'a> {
+    ContractFields {
+        v: d.v,
+        kind: d.kind,
+        status: &d.status,
+        reason: &d.reason,
+        root: &d.root,
+        base: &d.base,
+        head: &d.head,
+        files: &d.files,
+        dependencies: &d.dependencies,
+        markers: &d.markers,
+        quality,
+        totals: &d.totals,
+    }
+}
+
+fn quality_line(q: &Quality) -> String {
+    match q {
+        Quality::Known { cached, report, .. } => {
+            let mut out = format!(
+                "quality: {} regressions ({} gating, {} minor){}\n",
+                report.regressions,
+                report.gating,
+                report.minor,
+                if *cached { ", cached" } else { "" }
+            );
+            for r in &report.rows {
+                let at = match (&r.path, r.line) {
+                    (Some(p), Some(l)) => format!(" {p}:{l}"),
+                    _ => String::new(),
+                };
+                out.push_str(&format!(
+                    "  {} {} {}{}  {} -> {}\n",
+                    r.severity,
+                    r.kind,
+                    r.symbol,
+                    at,
+                    r.was.as_deref().unwrap_or("-"),
+                    r.now.as_deref().unwrap_or("-")
+                ));
+            }
+            out
+        }
+        Quality::Unknown { reason, .. } => format!("quality: unknown ({reason})\n"),
+    }
 }
 
 fn table(d: &Delta) -> String {
@@ -102,10 +176,31 @@ pub fn run(args: DeltaArgs) -> ExitCode {
             eprintln!("alean: {note}");
         }
     }
+    let q = if d.status == Status::Known {
+        let opts = Options {
+            cache_dir: cache_dir(),
+            compute: args.quality,
+            limits: FACTS_LIMITS,
+        };
+        quality(
+            std::path::Path::new(&d.root),
+            &d.base,
+            &d.head,
+            &PIN,
+            &Context::from_env(),
+            &opts,
+        )
+    } else {
+        Quality::unknown("not-computed")
+    };
     let out = if args.json {
-        let mut s = serde_json::to_string_pretty(&d).expect("delta serializes");
+        let mut s = serde_json::to_string_pretty(&contract(&d, &q)).expect("delta serializes");
         s.push('\n');
         s
+    } else if d.status == Status::Known {
+        let mut t = table(&d);
+        t.push_str(&quality_line(&q));
+        t
     } else {
         table(&d)
     };
@@ -120,6 +215,13 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         return ExitCode::from(3);
     }
     match d.status {
+        // An unknown quality part fails the command only when it was asked for.
+        Status::Known if args.quality && !q.is_known() => {
+            if let Quality::Unknown { reason, .. } = &q {
+                eprintln!("alean: quality: {reason}");
+            }
+            ExitCode::from(3)
+        }
         Status::Known => ExitCode::SUCCESS,
         Status::Unknown => ExitCode::from(3),
     }

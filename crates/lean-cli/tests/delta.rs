@@ -107,11 +107,25 @@ fn alean(dir: &Path, args: &[&str]) -> Output {
     alean_env(dir, args, &[])
 }
 
+/// A PATH holding only git's directory, so no `ripwire` on the person's PATH is found.
+fn git_only_path() -> PathBuf {
+    let out = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(out.stdout).unwrap();
+    Path::new(git.trim()).parent().unwrap().to_path_buf()
+}
+
 fn alean_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
     let mut c = Command::new(BIN);
     c.args(args)
         .current_dir(dir)
-        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap());
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
+        // The person's engine and cache never take part: an empty data and cache directory.
+        .env("XDG_DATA_HOME", dir.join(".alean-test-data"))
+        .env("XDG_CACHE_HOME", dir.join(".alean-test-cache"))
+        .env("PATH", git_only_path());
     for (k, v) in env {
         c.env(k, v);
     }
@@ -545,4 +559,24 @@ fn alternate_object_directories_from_the_environment_are_used() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert_eq!(json(&out)["totals"]["added"], 1);
+}
+
+#[test]
+fn quality_without_an_engine() {
+    let (d, base, head) = fixture("quality");
+    let range = format!("{base}..{head}");
+    // Without --quality: not computed, and the command succeeds.
+    let out = alean(&d.0, &["delta", &range, "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json(&out)["quality"]["reason"], "not-computed");
+    // With --quality and no engine: unknown, exit 3, the rest of the delta still printed.
+    let out = alean(&d.0, &["delta", &range, "--json", "--quality"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v = json(&out);
+    assert_eq!(v["status"], "known");
+    assert_eq!(v["quality"]["status"], "unknown");
+    assert_eq!(v["quality"]["reason"], "engine-missing");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("quality: engine-missing"));
+    let table = alean(&d.0, &["delta", &range, "--quality"]);
+    assert!(String::from_utf8_lossy(&table.stdout).contains("quality: unknown (engine-missing)"));
 }

@@ -1,0 +1,299 @@
+//! `delta --quality` with fake engines and a test-only pin table (criterion 4): exit codes,
+//! limits, a malformed report, and the cache.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use lean_engine::capture::{FACTS_LIMITS, Limits};
+use lean_engine::quality::{Options, Quality, quality};
+use lean_engine::{Context, PinTable, PlatformPin};
+use sha2::{Digest, Sha256};
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const HEAD: &str = "2222222222222222222222222222222222222222";
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("alean-quality-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Dir(p.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn report(rows: &str, attrs: &str) -> String {
+    format!(
+        "<!-- legend --><quality-delta schema=\"ripwire.quality-delta/v1\" base_ref=\"{BASE}\" \
+         target_ref=\"{HEAD}\" {attrs}>{rows}</quality-delta>"
+    )
+}
+
+const ROWS: &str = "<r kind=\"complexity\" sym=\"f\" was=\"20\" now=\"21\" bar=\"15\" sev=\"minor\" p=\"src/a.rs:3\"/>\
+    <r kind=\"duplication\" members=\"a | b\" p=\"src/b.rs:9\" gating=\"1\"/>\
+    <r kind=\"coupling\" sym=\"src/c.rs\" was=\"1\" now=\"2\" sev=\"minor\" origin=\"new-symbol\" at=\"file\"/>\
+    <sa kind=\"duplication\" key=\"0\" why=\"finding-gone\"/>";
+
+fn good() -> String {
+    report(ROWS, "regressions=\"3\" gating=\"1\" minor=\"2\"")
+}
+
+/// A fake engine that counts its runs in `runs` and prints `out` with exit `code`.
+struct Setup {
+    tmp: Dir,
+    root: PathBuf,
+    table: PinTable,
+    ctx: Context,
+    runs: PathBuf,
+}
+
+fn setup(name: &str, out: &str, code: i32) -> Setup {
+    setup_script(
+        name,
+        &format!("cat <<'ALEAN_EOF'\n{out}\nALEAN_EOF\nexit {code}\n"),
+    )
+}
+
+fn setup_script(name: &str, body: &str) -> Setup {
+    let tmp = Dir::new(name);
+    let root = tmp.0.join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let runs = tmp.0.join("runs");
+    let script = format!("#!/bin/sh\necho run >> '{}'\n{body}", runs.display());
+    let bin = tmp.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("ripwire"), &script).unwrap();
+    fs::set_permissions(bin.join("ripwire"), fs::Permissions::from_mode(0o755)).unwrap();
+    let sha: String = Sha256::digest(script.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let table = PinTable {
+        version: "9.9.9",
+        platforms: Box::leak(Box::new([PlatformPin {
+            platform: "test-os",
+            archive_sha256: "unused",
+            binary_sha256: Box::leak(sha.into_boxed_str()),
+        }])),
+    };
+    let ctx = Context {
+        data_dir: Some(tmp.0.join("data")),
+        path_var: Some(bin.into_os_string()),
+        cwd: root.clone(),
+        platform: "test-os".into(),
+    };
+    Setup {
+        tmp,
+        root,
+        table,
+        ctx,
+        runs,
+    }
+}
+
+impl Setup {
+    fn opts(&self, compute: bool) -> Options {
+        Options {
+            cache_dir: Some(self.tmp.0.join("cache")),
+            compute,
+            limits: FACTS_LIMITS,
+        }
+    }
+
+    fn run(&self, compute: bool) -> Quality {
+        quality(
+            &self.root,
+            BASE,
+            HEAD,
+            &self.table,
+            &self.ctx,
+            &self.opts(compute),
+        )
+    }
+
+    fn runs(&self) -> usize {
+        fs::read_to_string(&self.runs).map_or(0, |s| s.lines().count())
+    }
+}
+
+fn reason(q: &Quality) -> String {
+    match q {
+        Quality::Unknown { reason, .. } => reason.clone(),
+        Quality::Known { .. } => "known".into(),
+    }
+}
+
+fn cached(q: &Quality) -> Option<bool> {
+    match q {
+        Quality::Known { cached, .. } => Some(*cached),
+        Quality::Unknown { .. } => None,
+    }
+}
+
+#[test]
+fn exit_0_and_2_are_both_a_report() {
+    for code in [0, 2] {
+        let s = setup(&format!("exit-{code}"), &good(), code);
+        let q = s.run(true);
+        let Quality::Known { report, cached, .. } = &q else {
+            panic!("{q:?}");
+        };
+        assert!(!cached);
+        assert_eq!((report.regressions, report.gating, report.minor), (3, 1, 2));
+        assert_eq!(report.rows.len(), 3);
+        let dup = report
+            .rows
+            .iter()
+            .find(|r| r.kind == "duplication")
+            .unwrap();
+        assert_eq!(
+            (dup.symbol.as_str(), dup.severity.as_str()),
+            ("a | b", "major")
+        );
+        assert_eq!(dup.origin, "preexisting-worse");
+        let file = report.rows.iter().find(|r| r.kind == "coupling").unwrap();
+        assert_eq!(
+            (file.path.as_deref(), file.origin.as_str()),
+            (None, "new-symbol")
+        );
+        assert_eq!(report.engine.len(), 64);
+    }
+}
+
+#[test]
+fn other_outcomes_are_unknown_and_not_cached() {
+    let s = setup("exit-1", &good(), 1);
+    assert_eq!(reason(&s.run(true)), "engine-failed: exit 1");
+    let slow = setup_script("timeout", "sleep 5\n");
+    let opts = Options {
+        limits: Limits {
+            time: Duration::from_millis(300),
+            ..FACTS_LIMITS
+        },
+        ..slow.opts(true)
+    };
+    let q = quality(&slow.root, BASE, HEAD, &slow.table, &slow.ctx, &opts);
+    assert_eq!(reason(&q), "engine-timeout");
+    // Nothing was cached: a cached read finds no entry.
+    assert_eq!(reason(&slow.run(false)), "not-computed");
+
+    for (name, out) in [
+        ("malformed", "not xml".to_string()),
+        ("wrong-range", good().replace(HEAD, BASE)),
+        (
+            "wrong-count",
+            report(ROWS, "regressions=\"4\" gating=\"1\" minor=\"2\""),
+        ),
+        (
+            "wrong-gating",
+            report(ROWS, "regressions=\"3\" gating=\"0\" minor=\"2\""),
+        ),
+        ("outside", good().replace("src/a.rs:3", "../a.rs:3")),
+        (
+            "schema",
+            good().replace("quality-delta/v1", "quality-delta/v2"),
+        ),
+    ] {
+        let s = setup(name, &out, 0);
+        assert_eq!(reason(&s.run(true)), "engine-output-unexpected", "{name}");
+        assert_eq!(reason(&s.run(false)), "not-computed", "{name}");
+    }
+}
+
+#[test]
+fn a_cached_report_is_used_without_starting_the_engine() {
+    let s = setup("hit", &good(), 2);
+    assert_eq!(reason(&s.run(false)), "not-computed");
+    assert_eq!(s.runs(), 0);
+    assert_eq!(cached(&s.run(true)), Some(false));
+    assert_eq!(s.runs(), 1);
+    // Without and with --quality, the second answer comes from the cache.
+    assert_eq!(cached(&s.run(false)), Some(true));
+    assert_eq!(cached(&s.run(true)), Some(true));
+    assert_eq!(s.runs(), 1);
+    // The entry is private to the user.
+    let dir = s.tmp.0.join("cache");
+    let entry = fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
+    assert_eq!(
+        fs::metadata(&entry).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn a_changed_acks_file_another_engine_or_a_damaged_entry_is_a_miss() {
+    let s = setup("miss", &good(), 0);
+    s.run(true);
+    assert_eq!(cached(&s.run(false)), Some(true));
+
+    // The acks file the engine applies changes the key.
+    fs::write(s.root.join(".ripwire_quality_acks"), "x\n").unwrap();
+    assert_eq!(reason(&s.run(false)), "not-computed");
+    fs::remove_file(s.root.join(".ripwire_quality_acks")).unwrap();
+    assert_eq!(cached(&s.run(false)), Some(true));
+
+    // Another engine hash: the same cache directory under a different pin.
+    let other = setup("miss-other", &good().replace("bar=\"15\"", "bar=\"16\""), 0);
+    let opts = s.opts(false);
+    let q = quality(&s.root, BASE, HEAD, &other.table, &other.ctx, &opts);
+    assert_eq!(reason(&q), "not-computed");
+
+    // A damaged entry.
+    let dir = s.tmp.0.join("cache");
+    for e in fs::read_dir(&dir).unwrap().flatten() {
+        fs::write(e.path(), b"{\"key\":").unwrap();
+    }
+    assert_eq!(reason(&s.run(false)), "not-computed");
+    // An entry whose fields do not match its key.
+    s.run(true);
+    for e in fs::read_dir(&dir).unwrap().flatten() {
+        let t = fs::read_to_string(e.path())
+            .unwrap()
+            .replace(BASE, "3333333333333333333333333333333333333333");
+        fs::write(e.path(), t).unwrap();
+    }
+    assert_eq!(reason(&s.run(false)), "not-computed");
+}
+
+#[test]
+fn a_cache_that_cannot_be_written_does_not_fail() {
+    let s = setup("readonly", &good(), 0);
+    let blocker = s.tmp.0.join("not-a-dir");
+    fs::write(&blocker, "").unwrap();
+    let opts = Options {
+        cache_dir: Some(blocker.join("cache")),
+        ..s.opts(true)
+    };
+    let q = quality(&s.root, BASE, HEAD, &s.table, &s.ctx, &opts);
+    assert_eq!(cached(&q), Some(false));
+}
+
+#[test]
+fn without_a_verified_engine() {
+    let s = setup("no-engine", &good(), 0);
+    let none = PinTable {
+        version: "9.9.9",
+        platforms: &[],
+    };
+    let q = quality(&s.root, BASE, HEAD, &none, &s.ctx, &s.opts(true));
+    assert_eq!(reason(&q), "engine-missing");
+    let q = quality(&s.root, BASE, HEAD, &none, &s.ctx, &s.opts(false));
+    assert_eq!(reason(&q), "not-computed");
+}
+
+#[test]
+fn the_engine_only_ever_gets_a_full_range() {
+    let s = setup("args", &good(), 0);
+    let q = quality(&s.root, "HEAD", HEAD, &s.table, &s.ctx, &s.opts(true));
+    assert_eq!(reason(&q), "not-computed");
+    assert_eq!(s.runs(), 0);
+}
