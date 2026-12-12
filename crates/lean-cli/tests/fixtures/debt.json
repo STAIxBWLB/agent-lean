@@ -107,6 +107,29 @@
       "text": "",
       "issues": [],
       "empty": true
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 21,
+      "text": "ceiling the `ponytail:` word is a mention inside the text upgrade in #34",
+      "issues": [
+        "#34"
+      ],
+      "empty": false
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 25,
+      "text": "",
+      "issues": [],
+      "empty": true
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 27,
+      "text": "no eviction",
+      "issues": [],
+      "empty": false
     }
   ],
   "mentions": [
@@ -133,6 +156,10 @@
     {
       "path": "src/leaders.rs",
       "line": 20
+    },
+    {
+      "path": "src/leaders.rs",
+      "line": 22
     }
   ],
   "skipped": [
@@ -146,9 +173,9 @@
     }
   ],
   "totals": {
-    "markers": 14,
-    "mentions": 6,
-    "empty": 2,
+    "markers": 17,
+    "mentions": 7,
+    "empty": 3,
     "files": 6
   }
 }

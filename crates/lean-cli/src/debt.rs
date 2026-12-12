@@ -50,6 +50,9 @@ fn table(ledger: &Ledger) -> String {
             .unwrap_or_default();
         out.push_str(&format!("{}:{}  {}{}\n", m.path, m.line, text, age));
     }
+    for a in &ledger.age_unknown {
+        out.push_str(&format!("no age {}:{}  ({})\n", a.path, a.line, a.reason));
+    }
     for s in &ledger.skipped {
         out.push_str(&format!("skipped {}  ({})\n", s.path, s.reason));
     }
@@ -74,6 +77,16 @@ pub fn run(args: DebtArgs) -> ExitCode {
             age: args.age,
         },
     );
+    if let Some(reason) = &ledger.reason {
+        eprintln!("alean: {reason}");
+    }
+    for a in ledger
+        .age_unknown
+        .iter()
+        .filter(|a| a.reason.starts_with("blame-failed"))
+    {
+        eprintln!("alean: no age for {}:{}: {}", a.path, a.line, a.reason);
+    }
     let out = if args.json {
         let mut s = serde_json::to_string_pretty(&ledger).expect("ledger serializes");
         s.push('\n');
@@ -81,7 +94,17 @@ pub fn run(args: DebtArgs) -> ExitCode {
     } else {
         table(&ledger)
     };
-    let _ = std::io::stdout().lock().write_all(out.as_bytes());
+    let mut stdout = std::io::stdout().lock();
+    if let Err(e) = stdout
+        .write_all(out.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        // The caller did not get the whole ledger: say so and do not report success.
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("alean: writing the ledger failed: {e}");
+        }
+        return ExitCode::from(3);
+    }
     match ledger.status {
         Status::Unknown => ExitCode::from(3),
         Status::Known if matches!(args.fail_on, Some(FailOn::Empty)) && ledger.totals.empty > 0 => {

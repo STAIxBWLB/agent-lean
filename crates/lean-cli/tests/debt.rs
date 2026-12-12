@@ -62,6 +62,13 @@ let t = 1; // the word in prose ponytail: also later
 // todo-lean: another word
 /* ponytail: */ fn g() {}
 /* closed */ ponytail: after a closed comment
+// ponytail: ceiling
+// the `ponytail:` word is a mention inside the text
+// upgrade in #34
+/**
+ * ponytail:
+ **/
+let x: /* T */ u8 = 1; // cached. ponytail: no eviction
 ";
 
 const NOTES_MD: &str = "\
@@ -189,6 +196,10 @@ fn age_comes_from_blame() {
         .find(|m| m["path"] == "run.sh")
         .unwrap();
     assert!(m.get("age").is_none(), "{m}");
+    let unknown = v["age_unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1);
+    assert_eq!(unknown[0]["path"], "run.sh");
+    assert_eq!(unknown[0]["reason"], "uncommitted");
 }
 
 #[test]

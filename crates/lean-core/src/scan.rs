@@ -10,6 +10,8 @@ pub struct Hit {
     pub line: usize,
     /// `Some(text)` for a marker, `None` for a mention.
     pub marker: Option<String>,
+    /// Issue references in the marker text.
+    pub issues: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,31 +90,51 @@ fn direct_leader(line: &[u8], idx: usize) -> Option<(usize, Leader)> {
     })
 }
 
-/// Rule 2 (code files): the first leader at line start or after whitespace and followed by
-/// whitespace opens a comment; returns its start, the leader end and where it closes on the line.
-fn line_comment(line: &[u8]) -> Option<(usize, usize, Leader, Option<usize>)> {
-    (0..line.len()).find_map(|p| {
-        if p > 0 && !is_ws(line[p - 1]) {
-            return None;
-        }
+/// A comment on one line: start, leader end, kind, and where it closes on the line.
+type Comment = (usize, usize, Leader, Option<usize>);
+
+/// Rule 2 (code files): comments that open at line start or after whitespace with a leader
+/// followed by whitespace. After a comment closes on the line, the search goes on behind it.
+fn line_comments(line: &[u8]) -> Vec<Comment> {
+    let mut out = Vec::new();
+    let mut p = 0;
+    while p < line.len() {
+        let at_boundary = p == 0 || is_ws(line[p - 1]);
         match leader_at(line, p) {
-            Some((n, kind)) if line.get(p + n).is_some_and(|&b| is_ws(b)) => {
-                let close = closer(kind).and_then(|c| find(line, c, p + n));
-                Some((p, p + n, kind, close))
+            Some((n, kind)) if at_boundary && line.get(p + n).is_some_and(|&b| is_ws(b)) => {
+                let close = closer(kind).and_then(|c| find_closer(line, c, p + n));
+                out.push((p, p + n, kind, close));
+                match close {
+                    Some(c) => p = c + closer(kind).map_or(0, <[u8]>::len),
+                    None => break,
+                }
             }
-            _ => None,
+            _ => p += 1,
         }
-    })
+    }
+    out
 }
 
-/// Whether `<word>:` at `idx` lies in that comment, preceded by whitespace.
-fn earlier_leader(
-    line: &[u8],
-    idx: usize,
-    comment: Option<(usize, usize, Leader, Option<usize>)>,
-) -> Option<(usize, Leader)> {
-    let (p, end, kind, close) = comment?;
-    (idx > end && is_ws(line[idx - 1]) && close.is_none_or(|c| c >= idx)).then_some((p, kind))
+/// Whether `<word>:` at `idx` lies in one of those comments, preceded by whitespace.
+fn earlier_leader(line: &[u8], idx: usize, comments: &[Comment]) -> Option<(usize, Leader)> {
+    if !is_ws(line[idx - 1]) {
+        return None;
+    }
+    comments
+        .iter()
+        .find(|&&(_, end, _, close)| idx > end && close.is_none_or(|c| c >= idx))
+        .map(|&(p, _, kind, _)| (p, kind))
+}
+
+/// Start of a closer at or after `from`; for `*/` the whole star run (`**/`) counts.
+fn find_closer(hay: &[u8], close: &[u8], from: usize) -> Option<usize> {
+    let mut i = find(hay, close, from)?;
+    if close == b"*/" {
+        while i > from && hay[i - 1] == b'*' {
+            i -= 1;
+        }
+    }
+    Some(i)
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -147,15 +169,6 @@ fn trim(mut s: &[u8]) -> &[u8] {
     s
 }
 
-fn strip_closer(s: &[u8]) -> &[u8] {
-    let s = trim(s);
-    let s = s
-        .strip_suffix(b"*/")
-        .or_else(|| s.strip_suffix(b"-->"))
-        .unwrap_or(s);
-    trim(s)
-}
-
 fn closer(kind: Leader) -> Option<&'static [u8]> {
     match kind {
         Leader::Block | Leader::Star => Some(b"*/"),
@@ -167,37 +180,36 @@ fn closer(kind: Leader) -> Option<&'static [u8]> {
 /// Text of one continuation line, or `None` when the comment block ends.
 fn continuation(line: &[u8], kind: Leader, open: bool) -> Option<&[u8]> {
     let t = trim(line);
-    if open {
+    let body = if open {
         let close = closer(kind).unwrap_or(b"*/");
-        if find(t, close, 0) == Some(0) {
-            return None;
-        }
-        let t = t.strip_prefix(b"*").map(trim).unwrap_or(t);
-        let t = match find(t, close, 0) {
-            Some(i) => trim(&t[..i]),
+        let t = match find_closer(t, close, 0) {
+            Some(0) => return None,
+            Some(i) => &t[..i],
             None => t,
         };
-        return (!t.is_empty()).then_some(t);
-    }
-    if t.starts_with(b"*/") {
-        return None;
-    }
-    let (n, k) = leader_at(t, 0)?;
-    let same = match kind {
-        Leader::Line => k == Leader::Line,
-        Leader::Star => k == Leader::Star,
-        Leader::Hash => k == Leader::Hash,
-        Leader::Dash => k == Leader::Dash,
-        _ => false,
-    };
-    if !same {
-        return None;
-    }
-    let body = trim(&t[n..]);
-    // A star line that closes the comment ends the text at the closer.
-    let body = match (k, find(body, b"*/", 0)) {
-        (Leader::Star, Some(i)) => trim(&body[..i]),
-        _ => body,
+        trim(t.strip_prefix(b"*").unwrap_or(t))
+    } else {
+        let (n, k) = leader_at(t, 0)?;
+        let same = match kind {
+            Leader::Line => k == Leader::Line,
+            Leader::Star => k == Leader::Star,
+            Leader::Hash => k == Leader::Hash,
+            Leader::Dash => k == Leader::Dash,
+            _ => false,
+        };
+        if !same {
+            return None;
+        }
+        if k == Leader::Star {
+            // ` */` or ` **/` ends the block; ` * b */` keeps `b`.
+            match find_closer(t, b"*/", 0) {
+                Some(0) => return None,
+                Some(i) => trim(&t[n.min(i)..i]),
+                None => trim(&t[n..]),
+            }
+        } else {
+            trim(&t[n..])
+        }
     };
     (!body.is_empty()).then_some(body)
 }
@@ -214,6 +226,31 @@ fn cap(mut text: String) -> String {
     text
 }
 
+/// Where the marker on a line starts: the word, the leader position and its kind.
+type Found = (usize, usize, Leader);
+
+fn classify(line: &[u8], needle: &[u8], code: bool) -> Option<Option<Found>> {
+    let mut from = 0;
+    let mut any = false;
+    let mut comments = None;
+    while let Some(idx) = find(line, needle, from) {
+        any = true;
+        let kind = direct_leader(line, idx).or_else(|| {
+            if code && idx > 0 {
+                let c = comments.get_or_insert_with(|| line_comments(line));
+                earlier_leader(line, idx, c)
+            } else {
+                None
+            }
+        });
+        if let Some((pos, kind)) = kind {
+            return Some(Some((idx, pos, kind)));
+        }
+        from = idx + 1;
+    }
+    any.then_some(None)
+}
+
 /// Classify every line of `bytes` that contains `<word>:`.
 pub fn scan_text(bytes: &[u8], word: &str, code: bool) -> Vec<Hit> {
     let mut needle = word.as_bytes().to_vec();
@@ -225,53 +262,36 @@ pub fn scan_text(bytes: &[u8], word: &str, code: bool) -> Vec<Hit> {
         .split(|&b| b == b'\n')
         .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
         .collect();
-    let has = |l: &[u8]| find(l, &needle, 0).is_some();
+    let classes: Vec<Option<Option<Found>>> =
+        lines.iter().map(|l| classify(l, &needle, code)).collect();
     let mut hits = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let mut from = 0;
-        let mut found = None;
-        let mut any = false;
-        let mut comment = None;
-        while let Some(idx) = find(line, &needle, from) {
-            any = true;
-            let kind = direct_leader(line, idx).or_else(|| {
-                if code {
-                    let c = *comment.get_or_insert_with(|| line_comment(line));
-                    earlier_leader(line, idx, c)
-                } else {
-                    None
-                }
-            });
-            if let Some((pos, kind)) = kind {
-                found = Some((idx, pos, kind));
-                break;
-            }
-            from = idx + 1;
-        }
-        if !any {
+        let Some(class) = classes[i] else {
             continue;
-        }
-        let Some((idx, pos, kind)) = found else {
+        };
+        let Some((idx, pos, kind)) = class else {
             hits.push(Hit {
                 line: i + 1,
                 marker: None,
+                issues: Vec::new(),
             });
             continue;
         };
         let rest = &line[idx + needle.len()..];
         // The text ends at a closer on the same line; such a comment has no continuation.
-        let closed_at = closer(kind).and_then(|c| find(rest, c, 0));
+        let closed_at = closer(kind).and_then(|c| find_closer(rest, c, 0));
         let rest = closed_at.map_or(rest, |i| &rest[..i]);
         let open = closed_at.is_none() && matches!(kind, Leader::Block | Leader::Html);
-        let mut text = String::from_utf8_lossy(strip_closer(rest)).into_owned();
+        let mut text = String::from_utf8_lossy(trim(rest)).into_owned();
         // A comment after code on the same line has no continuation lines.
         let leading = line[..pos].iter().all(|&b| is_ws(b));
         let mut j = i + 1;
+        // Only a following marker ends the text; a mention is part of it.
         while closed_at.is_none()
             && (leading || open)
             && text.len() < TEXT_LIMIT
             && j < lines.len()
-            && !has(lines[j])
+            && !matches!(classes[j], Some(Some(_)))
         {
             let Some(part) = continuation(lines[j], kind, open) else {
                 break;
@@ -285,12 +305,26 @@ pub fn scan_text(bytes: &[u8], word: &str, code: bool) -> Vec<Hit> {
             }
             j += 1;
         }
+        // References come from the whole text, so a cut never shortens a number.
+        let full = issue_refs(&text);
+        let text = cap(text);
+        let issues = issue_refs(&text)
+            .into_iter()
+            .filter(|r| full.contains(r))
+            .collect();
         hits.push(Hit {
             line: i + 1,
-            marker: Some(cap(text)),
+            marker: Some(text),
+            issues,
         });
     }
     hits
+}
+
+fn owner_repo_valid(s: &str) -> bool {
+    let mut parts = s.split('/');
+    matches!((parts.next(), parts.next(), parts.next()),
+        (Some(o), Some(r), None) if !o.is_empty() && !r.is_empty())
 }
 
 /// Issue references in marker text: `#N` and `owner/repo#N`, in order, without repeats.
@@ -316,6 +350,14 @@ pub fn issue_refs(text: &str) -> Vec<String> {
         while start > 0 && name(b[start - 1]) {
             start -= 1;
         }
+        let owner_repo = &text[start..i];
+        // `12/#13` or `20-#24`: a separator before `#` still leaves a plain `#N`.
+        let plain = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        let start = if plain && !owner_repo_valid(owner_repo) {
+            i
+        } else {
+            start
+        };
         let owner_repo = &text[start..i];
         let valid = owner_repo.is_empty() || {
             let mut parts = owner_repo.split('/');
@@ -422,11 +464,73 @@ mod tests {
         }
     }
 
+    /// Leader kinds crossed with closers, empty and non-empty text, same-line and next-line closing.
+    #[test]
+    fn closer_table() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("/* ponytail: */", Some("")),
+            ("/* ponytail: **/", Some("")),
+            ("/* ponytail: a */ code();", Some("a")),
+            ("/* ponytail: a **/", Some("a")),
+            ("{/* ponytail: */}", Some("")),
+            ("/** ponytail:\n **/", Some("")),
+            ("/** ponytail: a\n * b **/", Some("a b")),
+            ("/** ponytail: a\n */", Some("a")),
+            ("/**\n * ponytail:\n **/", Some("")),
+            ("/**\n * ponytail:\n */", Some("")),
+            ("/**\n * ponytail: a\n * b **/\nx", Some("a b")),
+            ("/**\n * ponytail: a */\n * stray", Some("a")),
+            ("<!-- ponytail: -->", Some("")),
+            ("<!-- ponytail: a --> tail", Some("a")),
+            ("<!-- ponytail: a\n b -->", Some("a b")),
+            ("<!-- ponytail:\n-->", Some("")),
+            ("// ponytail:", Some("")),
+            ("// ponytail: a\n// b", Some("a b")),
+            ("# ponytail:\n# b", Some("b")),
+            ("-- ponytail: a\n-- b", Some("a b")),
+            (
+                "f(a, /* b */ c); // note. ponytail: ceiling",
+                Some("ceiling"),
+            ),
+            (
+                "let x: /* T */ u8 = 1; // cached. ponytail: no eviction",
+                Some("no eviction"),
+            ),
+            ("/* a */ ponytail: b", None),
+            ("x /* a */ y /* b */ ponytail: c", None),
+        ];
+        for (src, want) in cases {
+            let hits = scan_text(src.as_bytes(), "ponytail", true);
+            assert_eq!(hits[0].marker.as_deref(), *want, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn mention_inside_text_does_not_end_it() {
+        let src = "// ponytail: ceiling\n// the `ponytail:` word\n// upgrade in #12\n";
+        let hits = scan_text(src.as_bytes(), "ponytail", true);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(
+            hits[0].marker.as_deref(),
+            Some("ceiling the `ponytail:` word upgrade in #12")
+        );
+        assert_eq!(hits[0].issues, vec!["#12"]);
+        assert_eq!(hits[1].marker, None);
+    }
+
     #[test]
     fn issues() {
         assert_eq!(
             issue_refs("see #12, acme/tool#3 and x#4 and #5a, #12"),
             vec!["#12", "acme/tool#3"]
         );
+        assert_eq!(
+            issue_refs("#12/#13 and #20-#24"),
+            vec!["#12", "#13", "#20", "#24"]
+        );
+        let long = format!("{} #1234", "x".repeat(TEXT_LIMIT - 4));
+        let src = format!("// ponytail: {long}");
+        let hit = &scan_text(src.as_bytes(), "ponytail", true)[0];
+        assert!(hit.issues.is_empty(), "{:?}", hit.issues);
     }
 }

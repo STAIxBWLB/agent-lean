@@ -59,6 +59,14 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// A marker `--age` could not date, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgeUnknown {
+    pub path: String,
+    pub line: usize,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Totals {
     pub markers: usize,
@@ -82,6 +90,9 @@ pub struct Ledger {
     pub markers: Vec<Marker>,
     pub mentions: Vec<Mention>,
     pub skipped: Vec<Skipped>,
+    /// With `--age`: markers without an age, with the reason. Absent otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub age_unknown: Vec<AgeUnknown>,
     pub totals: Totals,
 }
 
@@ -98,6 +109,7 @@ impl Ledger {
             markers: Vec::new(),
             mentions: Vec::new(),
             skipped: Vec::new(),
+            age_unknown: Vec::new(),
             totals: Totals::default(),
         }
     }
@@ -111,9 +123,19 @@ impl Ledger {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> std::io::Result<Option<Vec<u8>>> {
+fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Option<Vec<u8>>> {
+    git_full(dir, args).map(|r| r.ok())
+}
+
+/// Run git; `Err(stderr)` when it exits non-zero.
+fn git_full<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> std::io::Result<Result<Vec<u8>, String>> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
-    Ok(out.status.success().then_some(out.stdout))
+    Ok(if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err.lines().next().unwrap_or("").trim().to_string())
+    })
 }
 
 fn trim_nl(mut v: Vec<u8>) -> Vec<u8> {
@@ -157,10 +179,16 @@ fn scan_file(root: &Path, rel: &[u8], path: &str, word: &str) -> FileResult {
 pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     let word = opts.marker.as_str();
     let cwd_s = cwd.to_string_lossy().into_owned();
-    let top = match git(cwd, &["rev-parse", "--show-toplevel"]) {
+    let top = match git_full(cwd, &["rev-parse", "--show-toplevel"]) {
         Err(_) => return Ledger::unknown(cwd_s, word, "git-not-found"),
-        Ok(None) => return Ledger::unknown(cwd_s, word, "not-a-git-work-tree"),
-        Ok(Some(t)) => trim_nl(t),
+        Ok(Err(e))
+            if e.contains("not a git repository") || e.contains("must be run in a work tree") =>
+        {
+            return Ledger::unknown(cwd_s, word, "not-a-git-work-tree");
+        }
+        // Any other failure (dubious ownership, a broken config) is stated with git's message.
+        Ok(Err(e)) => return Ledger::unknown(cwd_s, word, &format!("git-failed: {e}")),
+        Ok(Ok(t)) => trim_nl(t),
     };
     if top.is_empty() {
         return Ledger::unknown(cwd_s, word, "not-a-git-work-tree");
@@ -182,7 +210,7 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
         .unwrap_or(1)
         .min(8);
     let chunk = files.len().div_ceil(threads).max(1);
-    let results: Vec<(String, FileResult)> = std::thread::scope(|s| {
+    let results: Vec<(String, &[u8], FileResult)> = std::thread::scope(|s| {
         let handles: Vec<_> = files
             .chunks(chunk)
             .map(|part| {
@@ -193,7 +221,7 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
                             let path = String::from_utf8_lossy(rel).into_owned();
                             match scan_file(root, rel, &path, word) {
                                 FileResult::Hits(h) if h.is_empty() => None,
-                                r => Some((path, r)),
+                                r => Some((path, *rel, r)),
                             }
                         })
                         .collect::<Vec<_>>()
@@ -206,7 +234,8 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
             .collect()
     });
 
-    for (path, result) in results {
+    let mut raw: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (path, rel, result) in results {
         match result {
             FileResult::Skip(reason) => ledger.skipped.push(Skipped {
                 path,
@@ -214,12 +243,13 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
             }),
             FileResult::Hits(hits) => {
                 ledger.totals.files += 1;
+                raw.insert(path.clone(), rel.to_vec());
                 for hit in hits {
                     match hit.marker {
                         Some(text) => ledger.markers.push(Marker {
                             path: path.clone(),
                             line: hit.line,
-                            issues: scan::issue_refs(&text),
+                            issues: hit.issues,
                             empty: text.is_empty(),
                             text,
                             age: None,
@@ -243,55 +273,98 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     ledger.totals.markers = ledger.markers.len();
     ledger.totals.mentions = ledger.mentions.len();
     ledger.totals.empty = ledger.markers.iter().filter(|m| m.empty).count();
-    if opts.age && ledger.head.is_some() {
-        add_age(&root, &mut ledger.markers);
+    if opts.age {
+        ledger.age_unknown = add_age(&root, &raw, &mut ledger.markers, ledger.head.is_some());
     }
     ledger
 }
 
-/// Fill `age` from `git blame` for every marker whose line it can attribute.
-fn add_age(root: &Path, markers: &mut [Marker]) {
+/// Fill `age` from `git blame` and return the markers it could not date, with the reason.
+fn add_age(
+    root: &Path,
+    raw: &BTreeMap<String, Vec<u8>>,
+    markers: &mut [Marker],
+    has_head: bool,
+) -> Vec<AgeUnknown> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    // blame marks a root commit as boundary too; only a shallow clone's boundary is a guess.
+    let shallow = git(root, &["rev-parse", "--is-shallow-repository"])
+        .ok()
+        .flatten()
+        .is_some_and(|o| o.starts_with(b"true"));
+    let mut unknown = Vec::new();
     let mut by_path: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, m) in markers.iter().enumerate() {
         by_path.entry(m.path.clone()).or_default().push(i);
     }
     for (path, idxs) in by_path {
-        let mut args = vec!["blame".to_string(), "--porcelain".to_string()];
-        for &i in &idxs {
-            args.push(format!("-L{0},{0}", markers[i].line));
-        }
-        args.push("--".to_string());
-        args.push(path);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let Ok(Some(out)) = git(root, &refs) else {
-            continue;
+        let lines_of: Vec<usize> = idxs.iter().map(|&i| markers[i].line).collect();
+        let mut miss = |line: usize, reason: String| {
+            unknown.push(AgeUnknown {
+                path: path.clone(),
+                line,
+                reason,
+            })
         };
-        let (lines, times) = parse_blame(&String::from_utf8_lossy(&out));
+        if !has_head {
+            lines_of.iter().for_each(|&l| miss(l, "no-commits".into()));
+            continue;
+        }
+        let mut args: Vec<std::ffi::OsString> = vec!["blame".into(), "--porcelain".into()];
         for &i in &idxs {
-            // An uncommitted line has the all-zero id: no commit, so no age.
-            if let Some(commit) = lines.get(&markers[i].line)
-                && commit.bytes().any(|b| b != b'0')
-                && let Some(t) = times.get(commit)
-            {
+            args.push(format!("-L{0},{0}", markers[i].line).into());
+        }
+        args.push("--".into());
+        args.push(OsStr::from_bytes(&raw[&path]).to_os_string());
+        let out = match git_full(root, &args) {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                idxs.iter()
+                    .for_each(|&i| miss(i, format!("blame-failed: {e}")));
+                continue;
+            }
+            Err(e) => {
+                idxs.iter()
+                    .for_each(|&i| miss(i, format!("blame-failed: {e}")));
+                continue;
+            }
+        };
+        let blame = parse_blame(&String::from_utf8_lossy(&out));
+        for &i in &idxs {
+            let Some(commit) = blame.lines.get(&markers[i].line) else {
+                miss(markers[i].line, "not-attributed".into());
+                continue;
+            };
+            if commit.bytes().all(|b| b == b'0') {
+                miss(markers[i].line, "uncommitted".into());
+            } else if shallow && blame.boundary.contains(commit) {
+                // In a shallow clone the boundary commit is not where the line began.
+                miss(markers[i].line, "shallow-boundary".into());
+            } else if let Some(t) = blame.times.get(commit) {
                 markers[i].age = Some(Age {
                     commit: commit.clone(),
                     days: now.saturating_sub(*t) / 86_400,
                 });
+            } else {
+                miss(markers[i].line, "not-attributed".into());
             }
         }
     }
+    unknown
 }
 
-type BlameLines = BTreeMap<usize, String>;
-type BlameTimes = BTreeMap<String, u64>;
+#[derive(Default)]
+struct Blame {
+    lines: BTreeMap<usize, String>,
+    times: BTreeMap<String, u64>,
+    boundary: std::collections::BTreeSet<String>,
+}
 
-fn parse_blame(out: &str) -> (BlameLines, BlameTimes) {
-    let mut lines = BTreeMap::new();
-    let mut times = BTreeMap::new();
+fn parse_blame(out: &str) -> Blame {
+    let mut b = Blame::default();
     let mut current = String::new();
     for l in out.lines() {
         if l.starts_with('\t') {
@@ -303,15 +376,17 @@ fn parse_blame(out: &str) -> (BlameLines, BlameTimes) {
         if matches!(first.len(), 40 | 64) && first.bytes().all(|b| b.is_ascii_hexdigit()) {
             current = first.to_string();
             if let Some(final_line) = parts.nth(1).and_then(|n| n.parse().ok()) {
-                lines.insert(final_line, current.clone());
+                b.lines.insert(final_line, current.clone());
             }
+        } else if first == "boundary" {
+            b.boundary.insert(current.clone());
         } else if first == "committer-time"
             && let Some(t) = parts.next().and_then(|t| t.parse().ok())
         {
-            times.insert(current.clone(), t);
+            b.times.insert(current.clone(), t);
         }
     }
-    (lines, times)
+    b
 }
 
 #[cfg(test)]
@@ -322,12 +397,14 @@ mod tests {
     fn blame_parse() {
         let sha = "a".repeat(40);
         let out = format!("{sha} 3 7 1\nauthor x\ncommitter-time 100\n\tline\n{sha} 4 9\n\tl\n");
-        let (lines, times) = parse_blame(&out);
-        assert_eq!(lines.get(&7), Some(&sha));
-        assert_eq!(lines.get(&9), Some(&sha));
-        assert_eq!(times.get(&sha), Some(&100));
+        let b = parse_blame(&out);
+        assert_eq!(b.lines.get(&7), Some(&sha));
+        assert_eq!(b.lines.get(&9), Some(&sha));
+        assert_eq!(b.times.get(&sha), Some(&100));
+        assert!(b.boundary.is_empty());
         let long = "b".repeat(64);
-        let (lines, _) = parse_blame(&format!("{long} 1 2 1\ncommitter-time 5\n"));
-        assert_eq!(lines.get(&2), Some(&long));
+        let b = parse_blame(&format!("{long} 1 2 1\ncommitter-time 5\nboundary\n"));
+        assert_eq!(b.lines.get(&2), Some(&long));
+        assert!(b.boundary.contains(&long));
     }
 }
