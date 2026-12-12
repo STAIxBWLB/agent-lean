@@ -98,6 +98,21 @@ fn repo_config_speaks(dir: &Path) -> bool {
     }
 }
 
+/// Check the repository guard before invoking `ask`: when no server exists, `ask` starts
+/// one detached, so a guarded repository must never start or warm that server.
+fn ask_if_repo_config_allows(
+    root: &Path,
+    verb: Verb,
+    symbol: &str,
+    ask: impl FnOnce(&Path, Verb, &str) -> Option<String>,
+) -> Option<String> {
+    if repo_config_speaks(root) {
+        None
+    } else {
+        ask(root, verb, symbol)
+    }
+}
+
 /// The server's answer with the directory put back as it was given, or `None` to run
 /// one-shot. Asked only when every condition of the contract holds: two arguments, a
 /// directory and `--uses=` or `--slice=`; stdout not a terminal; no `RIPWIRE_*` variable;
@@ -114,17 +129,43 @@ fn warm(args: &[OsString], ctx: &Context) -> Option<String> {
     let abs = ctx.cwd.join(given);
     let canon = std::fs::canonicalize(&abs).ok()?;
     let canon = canon.to_str().filter(|c| plain(c))?;
-    let text = crate::serve::ask(&abs, verb, symbol)?;
-    // Checked only once an answer arrived, so a cold query costs nothing more.
-    if repo_config_speaks(&abs) {
-        return None;
-    }
+    let text = ask_if_repo_config_allows(&abs, verb, symbol, crate::serve::ask)?;
     restore_root(&text, canon, dir)
+}
+
+/// The first element's start tag, skipping the legend comment and an optional XML
+/// processing instruction. The server cannot return the engine's exit code, so its
+/// `found="0"` marker means the answer must fall back to one-shot.
+fn root_start_tag(text: &str) -> Option<&str> {
+    let mut rest = text;
+    loop {
+        let start = rest.find('<')?;
+        rest = &rest[start..];
+        if rest.starts_with("<!--") {
+            let end = rest.find("-->")? + 3;
+            rest = &rest[end..];
+            continue;
+        }
+        if rest.starts_with("<?") {
+            let end = rest.find("?>")? + 2;
+            rest = &rest[end..];
+            continue;
+        }
+        if rest.starts_with("</") || rest.starts_with("<!") {
+            return None;
+        }
+        let end = rest.find('>')?;
+        return Some(&rest[..=end]);
+    }
 }
 
 /// The server names the root by its canonical path; one-shot prints the directory as
 /// given. Exactly one `root="<canonical>"` attribute is replaced, or the answer is dropped.
 fn restore_root(text: &str, canon: &str, given: &str) -> Option<String> {
+    let tag = root_start_tag(text)?;
+    if tag.contains(" found=\"0\"") {
+        return None;
+    }
     let attr = format!(" root=\"{canon}\"");
     let mut at = text.match_indices(&attr);
     let (i, _) = at.next()?;
@@ -260,6 +301,15 @@ mod tests {
         assert!(!repo_config_speaks(&d));
         git(&d, &["config", "filter.lfs.clean", "cat"]);
         assert!(repo_config_speaks(&d));
+        let mut asked = false;
+        assert_eq!(
+            ask_if_repo_config_allows(&d, Verb::Uses, "f", |_, _, _| {
+                asked = true;
+                Some("server answer".into())
+            }),
+            None
+        );
+        assert!(!asked, "a guarded repository must not start a server");
         git(&d, &["config", "--unset", "filter.lfs.clean"]);
         git(&d, &["config", "core.fsmonitor", "true"]);
         assert!(repo_config_speaks(&d));
@@ -317,6 +367,24 @@ mod tests {
         assert_eq!(restore_root(t, "/r/b", "."), None);
         let twice = r#"<uses root="/r/a"><x root="/r/a"/></uses>"#;
         assert_eq!(restore_root(twice, "/r/a", "."), None);
+    }
+
+    #[test]
+    fn an_absent_symbol_answer_falls_back_to_one_shot() {
+        for missing in [
+            r#"<uses schema="ripwire.uses/v1" of="absent" found="0" root="/r/a"/>"#,
+            r#"<slice schema="ripwire.slice/v1" sym="absent" found="0" root="/r/a"/>"#,
+        ] {
+            assert_eq!(restore_root(missing, "/r/a", "."), None);
+        }
+
+        let legend = "<!-- found=\"0\" is described here -->\n<uses schema=\"ripwire.uses/v1\" of=\"f\" root=\"/r/a\"/>";
+        assert_eq!(
+            restore_root(legend, "/r/a", ".").as_deref(),
+            Some(
+                "<!-- found=\"0\" is described here -->\n<uses schema=\"ripwire.uses/v1\" of=\"f\" root=\".\"/>"
+            )
+        );
     }
 
     #[test]
