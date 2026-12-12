@@ -49,3 +49,10 @@ fn help_goes_to_the_engine_not_to_alean() {
     // --help is an engine argument: without an engine this is the missing-engine path.
     assert_eq!(rw(&["--help"]).status.code(), Some(3));
 }
+
+#[test]
+fn a_leading_double_dash_is_passed_on() {
+    // `--` ends the options, so `--mcp` after it is an engine argument, not a server mode:
+    // the run reaches the missing-engine path instead of the refusal.
+    assert_eq!(rw(&["--", "--mcp"]).status.code(), Some(3));
+}

@@ -38,13 +38,13 @@ fn engine_output_and_exit_code_are_unchanged() {
     };
     let st = resolve(&table, &ctx);
     assert_eq!(st.status, Status::Verified);
-    let args: Vec<OsString> = [".", "--top-k=5", "a b"]
+    let args: Vec<OsString> = ["--", ".", "--top-k=5", "a b"]
         .iter()
         .map(OsString::from)
         .collect();
     let out = engine_command(&st, &args).unwrap().output().unwrap();
     assert_eq!(out.status.code(), Some(7));
-    assert_eq!(out.stdout, b"out:.|out:--top-k=5|out:a b|");
+    assert_eq!(out.stdout, b"out:--|out:.|out:--top-k=5|out:a b|");
     assert_eq!(out.stderr, b"err\n");
     let _ = fs::remove_dir_all(&dir);
 }

@@ -12,16 +12,17 @@ use lean_engine::{Context, PIN};
 pub struct RwArgs {
     /// Arguments passed to ripwire unchanged.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
-    args: Vec<OsString>,
+    pub args: Vec<OsString>,
 }
 
-pub fn run(args: RwArgs) -> ExitCode {
-    if let Some(flag) = lean_engine::refused_server_mode(&args.args) {
+/// Run with `args` exactly as given after `rw`; `main` passes them without parsing.
+pub fn run(args: Vec<OsString>) -> ExitCode {
+    if let Some(flag) = lean_engine::refused_server_mode(&args) {
         eprintln!("alean: rw does not run ripwire's server modes ({flag})");
         return ExitCode::from(2);
     }
     let st = lean_engine::resolve(&PIN, &Context::from_env());
-    let Some(mut cmd) = lean_engine::engine_command(&st, &args.args) else {
+    let Some(mut cmd) = lean_engine::engine_command(&st, &args) else {
         eprintln!(
             "alean: no verified ripwire {} for {}; install it with: alean engine install",
             PIN.version, st.pin.platform

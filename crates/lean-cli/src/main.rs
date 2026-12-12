@@ -35,6 +35,11 @@ fn version_line() -> String {
 }
 
 fn main() -> ExitCode {
+    // `rw` takes its arguments verbatim, `--` included: clap would drop a leading `--`.
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|c| c == "rw") {
+        return rw::run(raw.collect());
+    }
     match Cli::parse().command {
         Command::Version => {
             println!("{}", version_line());
@@ -42,7 +47,7 @@ fn main() -> ExitCode {
         }
         Command::Debt(args) => debt::run(args),
         Command::Engine(args) => engine::run(args),
-        Command::Rw(args) => rw::run(args),
+        Command::Rw(args) => rw::run(args.args),
     }
 }
 
