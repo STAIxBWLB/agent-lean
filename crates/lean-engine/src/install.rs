@@ -133,8 +133,44 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     }
 }
 
+/// Move both files into place, or put back what was there. The binary goes last: its rename
+/// replaces the old one in one step and nothing can fail after it.
+fn place(
+    bin: &Path,
+    target: &Path,
+    license: &Path,
+    data_dir: &Path,
+    staging: &Path,
+) -> Result<(), InstallError> {
+    let bin_dir = target.parent().expect("bin directory");
+    let license_target = data_dir.join("LICENSE");
+    let old_license = staging.join("LICENSE.old");
+    let created_bin_dir = !bin_dir.exists();
+    // A directory there is not ours to move: the rename below then fails and names it.
+    let had_license = fs::symlink_metadata(&license_target).is_ok_and(|m| !m.is_dir());
+    let placed = (|| {
+        fs::create_dir_all(bin_dir).map_err(io("create", bin_dir))?;
+        if had_license {
+            fs::rename(&license_target, &old_license).map_err(io("replace", &license_target))?;
+        }
+        fs::rename(license, &license_target).map_err(io("write", &license_target))?;
+        fs::rename(bin, target).map_err(io("write", target))
+    })();
+    if placed.is_err() {
+        if had_license {
+            let _ = fs::rename(&old_license, &license_target);
+        } else if !license.exists() {
+            let _ = fs::remove_file(&license_target);
+        }
+        if created_bin_dir {
+            let _ = fs::remove_dir(bin_dir);
+        }
+    }
+    placed
+}
+
 /// Install the engine for `platform` from `url` into `data_dir`; returns the binary's path.
-/// A hash mismatch at either step leaves the data directory as it was.
+/// A failure at any step leaves the data directory as it was.
 pub fn install(
     table: &PinTable,
     url: &str,
@@ -211,12 +247,7 @@ pub fn install(
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))
         .map_err(io("make executable", &bin))?;
     let target = installed_binary(data_dir);
-    let bin_dir = target.parent().expect("bin directory");
-    fs::create_dir_all(bin_dir).map_err(io("create", bin_dir))?;
-    // Same file system: each rename replaces the old file in one step.
-    let license_target = data_dir.join("LICENSE");
-    fs::rename(&license, &license_target).map_err(io("write", &license_target))?;
-    fs::rename(&bin, &target).map_err(io("write", &target))?;
+    place(&bin, &target, &license, data_dir, &staging.dir)?;
     staging.done = true;
     if let Ok(meta) = fs::metadata(&target) {
         remember(Some(data_dir), &crate::identity(&meta), pin.binary_sha256);

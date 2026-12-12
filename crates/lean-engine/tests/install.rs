@@ -204,3 +204,30 @@ fn an_unusable_data_directory_is_named_in_the_error() {
     let e = install(&t, &url(&a), &data, "test-os").unwrap_err();
     assert!(e.to_string().contains(data.to_str().unwrap()), "{e}");
 }
+
+#[test]
+fn a_failure_while_placing_the_files_changes_nothing() {
+    let d = Dir::new("place");
+    let a = archive(&d.0);
+    let t = table(hex(&fs::read(&a).unwrap()), hex(BIN));
+    // A directory where a file belongs makes that rename fail.
+    let fails_unchanged = |data: &Path| {
+        let before = listing(data);
+        install(&t, &url(&a), data, "test-os").unwrap_err();
+        assert_eq!(listing(data), before);
+    };
+
+    let data = d.0.join("binary-blocked");
+    fs::create_dir_all(data.join("bin/ripwire")).unwrap();
+    fs::write(data.join("bin/ripwire/keep"), "keep").unwrap();
+    fails_unchanged(&data);
+    fs::write(data.join("LICENSE"), "old").unwrap();
+    fails_unchanged(&data);
+    assert_eq!(fs::read_to_string(data.join("LICENSE")).unwrap(), "old");
+
+    let data = d.0.join("license-blocked");
+    fs::create_dir_all(data.join("LICENSE")).unwrap();
+    fs::write(data.join("LICENSE/keep"), "keep").unwrap();
+    fails_unchanged(&data);
+    assert!(!data.join("bin").exists());
+}
