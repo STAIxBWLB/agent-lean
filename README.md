@@ -163,8 +163,8 @@ replaces a socket a killed server left behind.
 A request is one JSON line, `{ "v", "root", "verb", "symbol" }`, with `verb` one
 of `uses`, `impact`, `slice`, `callers`, `callees` (at most 64 KiB); the reply is
 `answer` with the engine's text (at most 8 MiB), `cold` or `declined`. The verbs
-map to four fixed read-only engine tools (`uses`, `impact`, `slice`,
-`find_referencing_symbols`); no request can name a tool, so the engine's tools
+map to five fixed read-only engine tools (`uses`, `impact`, `slice`,
+`find_referencing_symbols` for callers, `find_symbol` for callees); no request can name a tool, so the engine's tools
 that edit files stay unreachable. The first request for a root is answered
 `cold`; the second starts its engine (`--mcp --mcp-legend=inline` on a pipe,
 resolved and verified as for `rw`) in the background. One engine runs at a time:

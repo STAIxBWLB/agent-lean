@@ -89,12 +89,47 @@ struct State {
     stopping: usize,
 }
 
+/// Every engine child that has not been reaped, whatever its slot: starting, warm,
+/// evicted or retired. Shutdown ends all of them before the lock is released.
+#[derive(Default)]
+struct Live {
+    closed: bool,
+    engines: Vec<Arc<Engine>>,
+}
+
 struct Shared {
     cfg: Config,
     state: Mutex<State>,
+    live: Mutex<Live>,
     stop: AtomicBool,
+    /// Open connections, queries or control.
     clients: AtomicUsize,
+    /// Queries being served; `status` and `stop` do not take one.
+    queries: AtomicUsize,
     last_request: Mutex<Instant>,
+}
+
+/// Connections beyond the query limit kept open for `status` and `stop`.
+const CONTROL_HEADROOM: usize = 4;
+
+/// Track a new child. `false` when the server is shutting down: the caller ends it.
+fn register(sh: &Shared, e: &Arc<Engine>) -> bool {
+    let mut live = sh.live.lock().unwrap();
+    if live.closed {
+        return false;
+    }
+    live.engines.push(Arc::clone(e));
+    true
+}
+
+/// Stop and reap an engine, then forget it.
+fn retire(sh: &Shared, e: &Arc<Engine>, grace: Duration) {
+    e.stop(grace);
+    sh.live
+        .lock()
+        .unwrap()
+        .engines
+        .retain(|x| !Arc::ptr_eq(x, e));
 }
 
 /// Run the server in this thread until it is stopped or idle. Returns
@@ -133,8 +168,10 @@ pub fn run(cfg: Config) -> io::Result<Ended> {
     let shared = Arc::new(Shared {
         cfg,
         state: Mutex::new(State::default()),
+        live: Mutex::new(Live::default()),
         stop: AtomicBool::new(false),
         clients: AtomicUsize::new(0),
+        queries: AtomicUsize::new(0),
         last_request: Mutex::new(Instant::now()),
     });
     let idle = Arc::clone(&shared);
@@ -150,7 +187,11 @@ pub fn run(cfg: Config) -> io::Result<Ended> {
         if peer_uid(&stream).ok() != Some(uid) {
             continue;
         }
-        if shared.clients.fetch_add(1, Ordering::SeqCst) >= shared.cfg.max_clients {
+        // The query limit is checked per query; this bounds threads and leaves room for
+        // `status` and `stop` while every query slot is taken.
+        if shared.clients.fetch_add(1, Ordering::SeqCst)
+            >= shared.cfg.max_clients + CONTROL_HEADROOM
+        {
             shared.clients.fetch_sub(1, Ordering::SeqCst);
             let mut s = stream;
             let _ = s.write_all(&line(&Reply::declined("busy")));
@@ -162,17 +203,14 @@ pub fn run(cfg: Config) -> io::Result<Ended> {
             sh.clients.fetch_sub(1, Ordering::SeqCst);
         });
     }
-    // Remove the socket while still holding the lock, then end every engine.
+    // Remove the socket while still holding the lock, then end every engine child,
+    // starting, warm, evicted or retired, before the lock is released.
     let _ = fs::remove_file(&shared.cfg.paths.socket);
-    let engines: Vec<Arc<Engine>> = {
-        let mut st = shared.state.lock().unwrap();
-        st.engines
-            .drain()
-            .filter_map(|(_, e)| match e.slot {
-                Slot::Warm(en) => Some(en),
-                Slot::Starting => None,
-            })
-            .collect()
+    shared.state.lock().unwrap().engines.clear();
+    let engines = {
+        let mut live = shared.live.lock().unwrap();
+        live.closed = true;
+        std::mem::take(&mut live.engines)
     };
     for e in engines {
         e.shutdown(Duration::from_secs(2));
@@ -206,28 +244,35 @@ fn serve_client(sh: &Arc<Shared>, stream: UnixStream) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut r = BufReader::new(&stream);
-    let reply = match read_line(&mut r, MAX_REQUEST) {
-        Ok(Some(l)) => handle(sh, &l),
+    let l = match read_line(&mut r, MAX_REQUEST) {
+        Ok(Some(l)) => l,
         Ok(None) => return Ok(()),
-        Err(_) => Reply::declined("bad-request"),
+        Err(_) => return (&stream).write_all(&line(&Reply::declined("bad-request"))),
     };
+    if let Ok(c) = serde_json::from_slice::<Control>(&l) {
+        let reply = match c.op {
+            _ if c.v != VERSION => Reply::declined("bad-request"),
+            Op::Status => status(sh),
+            Op::Stop => Reply::Stopping { v: VERSION },
+        };
+        let sent = (&stream).write_all(&line(&reply));
+        // The reply goes out before the server starts to exit.
+        if c.v == VERSION && c.op == Op::Stop {
+            sh.stop.store(true, Ordering::SeqCst);
+            wake(sh);
+        }
+        return sent;
+    }
+    if sh.queries.fetch_add(1, Ordering::SeqCst) >= sh.cfg.max_clients {
+        sh.queries.fetch_sub(1, Ordering::SeqCst);
+        return (&stream).write_all(&line(&Reply::declined("busy")));
+    }
+    let reply = handle(sh, &l);
+    sh.queries.fetch_sub(1, Ordering::SeqCst);
     (&stream).write_all(&line(&reply))
 }
 
 fn handle(sh: &Arc<Shared>, l: &[u8]) -> Reply {
-    if let Ok(c) = serde_json::from_slice::<Control>(l) {
-        if c.v != VERSION {
-            return Reply::declined("bad-request");
-        }
-        return match c.op {
-            Op::Status => status(sh),
-            Op::Stop => {
-                sh.stop.store(true, Ordering::SeqCst);
-                wake(sh);
-                Reply::Stopping { v: VERSION }
-            }
-        };
-    }
     let Ok(req) = serde_json::from_slice::<Request>(l) else {
         return Reply::declined("bad-request");
     };
@@ -318,17 +363,23 @@ fn query(sh: &Arc<Shared>, root: PathBuf, req: &Request) -> Reply {
     let over = matches!(called, Called::Answer(_))
         && mem::rss(engine.pid()).is_some_and(|r| r > sh.cfg.ceiling_bytes);
     let broken = matches!(called, Called::Broken(_));
-    let retire = {
+    let retiring = {
         let mut st = sh.state.lock().unwrap();
-        if let Some(e) = st.engines.get_mut(&root) {
-            e.busy -= 1;
-        }
         if over {
             st.declined.insert(root.clone(), "memory");
         }
-        // Remove only this engine's slot: a broken one may already be replaced.
-        let ours = matches!(st.engines.get(&root),
-            Some(Entry { slot: Slot::Warm(e), .. }) if Arc::ptr_eq(e, &engine));
+        // Touch only this engine's slot: it may have been replaced meanwhile.
+        let ours = match st.engines.get_mut(&root) {
+            Some(Entry {
+                slot: Slot::Warm(e),
+                busy,
+                ..
+            }) if Arc::ptr_eq(e, &engine) => {
+                *busy -= 1;
+                true
+            }
+            _ => false,
+        };
         if (over || broken) && ours {
             st.engines.remove(&root);
             st.seen.remove(&root);
@@ -338,11 +389,11 @@ fn query(sh: &Arc<Shared>, root: PathBuf, req: &Request) -> Reply {
             false
         }
     };
-    if retire {
+    if retiring {
         let sh2 = Arc::clone(sh);
         let e = Arc::clone(&engine);
         std::thread::spawn(move || {
-            e.stop(Duration::from_secs(2));
+            retire(&sh2, &e, Duration::from_secs(2));
             sh2.state.lock().unwrap().stopping -= 1;
         });
     }
@@ -393,13 +444,9 @@ fn begin_start(sh: &Arc<Shared>, st: &mut State, root: PathBuf) {
     std::thread::spawn(move || {
         // The old engine is gone before the new one starts, so the count never goes over.
         if let Some(e) = evict {
-            e.stop(Duration::from_secs(2));
+            retire(&sh, &e, Duration::from_secs(2));
         }
-        let started = Engine::start(&sh.cfg.table, &sh.cfg.ctx, &root, sh.cfg.engine_timeout);
-        // Index the root now, with a fixed read-only tool, so a caller never waits for it.
-        if let Ok(e) = &started {
-            let _ = e.call("uses", &root, "__alean_warmup__", sh.cfg.engine_timeout);
-        }
+        let started = warm_up(&sh, &root);
         let mut st = sh.state.lock().unwrap();
         let still_ours = matches!(
             st.engines.get(&root),
@@ -413,7 +460,7 @@ fn begin_start(sh: &Arc<Shared>, st: &mut State, root: PathBuf) {
                 st.engines.insert(
                     root,
                     Entry {
-                        slot: Slot::Warm(Arc::new(e)),
+                        slot: Slot::Warm(e),
                         busy: 0,
                         last_used: Instant::now(),
                     },
@@ -424,14 +471,41 @@ fn begin_start(sh: &Arc<Shared>, st: &mut State, root: PathBuf) {
                     st.engines.remove(&root);
                 }
                 drop(st);
-                e.stop(Duration::ZERO);
+                retire(&sh, &e, Duration::ZERO);
             }
             Err(why) => {
-                st.engines.remove(&root);
-                if why == "engine-missing" {
+                if still_ours {
+                    st.engines.remove(&root);
+                }
+                // A root whose engine cannot start, index in time or stay under the
+                // ceiling is not tried again for the rest of the server's life.
+                if why != "shutting-down" {
                     st.declined.insert(root, why);
                 }
             }
         }
     });
+}
+
+/// Spawn, register, handshake and index `root`. Any failure has reaped the child.
+fn warm_up(sh: &Shared, root: &Path) -> Result<Arc<Engine>, &'static str> {
+    let e = Arc::new(Engine::spawn(&sh.cfg.table, &sh.cfg.ctx, root)?);
+    if !register(sh, &e) {
+        e.stop(Duration::ZERO);
+        return Err("shutting-down");
+    }
+    if let Err(why) = e.handshake(sh.cfg.engine_timeout) {
+        retire(sh, &e, Duration::ZERO);
+        return Err(why);
+    }
+    // Index the root now, with a fixed read-only tool, so a caller never waits for it.
+    if let Called::Broken(why) = e.call("uses", root, "__alean_warmup__", sh.cfg.engine_timeout) {
+        retire(sh, &e, Duration::ZERO);
+        return Err(why);
+    }
+    if mem::rss(e.pid()).is_some_and(|r| r > sh.cfg.ceiling_bytes) {
+        retire(sh, &e, Duration::from_secs(2));
+        return Err("memory");
+    }
+    Ok(e)
 }

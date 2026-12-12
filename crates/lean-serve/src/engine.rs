@@ -45,14 +45,9 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Resolve and verify the engine with `root` as the current directory, start it and
-    /// complete the handshake within `timeout`.
-    pub fn start(
-        table: &PinTable,
-        ctx: &Context,
-        root: &Path,
-        timeout: Duration,
-    ) -> Result<Engine, &'static str> {
+    /// Resolve and verify the engine with `root` as the current directory and start it.
+    /// The caller registers it, then calls [`Engine::handshake`].
+    pub fn spawn(table: &PinTable, ctx: &Context, root: &Path) -> Result<Engine, &'static str> {
         let ctx = Context {
             cwd: root.to_path_buf(),
             ..ctx.clone()
@@ -85,7 +80,7 @@ impl Engine {
             }
             let _ = tx.send(None);
         });
-        let engine = Engine {
+        Ok(Engine {
             pid: child.id(),
             child: Mutex::new(child),
             io: Mutex::new(Some(Io {
@@ -93,7 +88,11 @@ impl Engine {
                 lines: rx,
                 next_id: 1,
             })),
-        };
+        })
+    }
+
+    /// The MCP handshake within `timeout`. On an error the caller stops the engine.
+    pub fn handshake(&self, timeout: Duration) -> Result<(), &'static str> {
         let init = json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
             "params": {
@@ -102,24 +101,17 @@ impl Engine {
                 "clientInfo": { "name": "alean", "version": env!("CARGO_PKG_VERSION") }
             }
         });
-        let ok = {
-            let mut io = engine.io.lock().unwrap();
-            let io = io.as_mut().expect("fresh engine");
-            send(&mut io.stdin, &init)
-                .and_then(|()| wait_for(&io.lines, 0, Instant::now() + timeout))
-                .and_then(|v| v.get("result").map(|_| ()).ok_or("engine-failed"))
-                .and_then(|()| {
-                    send(
-                        &mut io.stdin,
-                        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-                    )
-                })
-        };
-        if let Err(e) = ok {
-            engine.stop(Duration::ZERO);
-            return Err(e);
-        }
-        Ok(engine)
+        let mut io = self.io.lock().unwrap();
+        let io = io.as_mut().ok_or("engine-stopped")?;
+        send(&mut io.stdin, &init)
+            .and_then(|()| wait_for(&io.lines, 0, Instant::now() + timeout))
+            .and_then(|v| v.get("result").map(|_| ()).ok_or("engine-failed"))
+            .and_then(|()| {
+                send(
+                    &mut io.stdin,
+                    &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                )
+            })
     }
 
     pub fn pid(&self) -> u32 {
@@ -143,9 +135,10 @@ impl Engine {
         let v = match reply {
             Ok(v) => v,
             Err(why) => {
-                *guard = None;
-                drop(guard);
+                // Killed while the pipe guard is held, so `stop` cannot reap the child (and
+                // free its group id) in between.
                 kill_group(self.pid);
+                *guard = None;
                 return Called::Broken(why);
             }
         };

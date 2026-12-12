@@ -24,14 +24,16 @@ pub enum Verb {
 }
 
 impl Verb {
-    /// The engine tool behind the verb. These four read the index; the engine's tools that
-    /// edit files are never named here.
+    /// The engine tool behind the verb. These five read the index; the engine's tools that
+    /// edit files are never named here. `find_referencing_symbols` has no direction, so
+    /// callees come from `find_symbol` (its `calls` array).
     pub fn tool(self) -> &'static str {
         match self {
             Verb::Uses => "uses",
             Verb::Impact => "impact",
             Verb::Slice => "slice",
-            Verb::Callers | Verb::Callees => "find_referencing_symbols",
+            Verb::Callers => "find_referencing_symbols",
+            Verb::Callees => "find_symbol",
         }
     }
 }

@@ -39,7 +39,10 @@ impl Drop for Dir {
 
 /// A fake engine speaking line JSON-RPC. It logs each `tools/call` line to `calls`, makes
 /// the directory `live` while it runs (and logs `overlap` when another one holds it), and
-/// answers every call with one text naming the tool.
+/// answers each call with a text naming the tool and, like the real tools, the direction
+/// it lists: `find_referencing_symbols` the callers (`calledBy`), `find_symbol` the callees
+/// (`calls`). The symbol `slow` takes half a second, `grow` holds 40 MB first, and the
+/// warm-up never answers while `$LOG/hang` exists.
 const FAKE: &str = r#"#!/bin/sh
 LOG="__LOG__"
 if ! mkdir "$LOG/live" 2>/dev/null; then echo overlap >> "$LOG/overlap"; fi
@@ -52,11 +55,19 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'__alean_warmup__'*)
+      if [ -e "$LOG/hang" ]; then sleep 30; fi
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"not found"}}\n' "$id" ;;
     *'"method":"tools/call"'*)
       printf '%s\n' "$line" >> "$LOG/calls"
       tool=$(printf '%s' "$line" | sed -n 's/.*"name":"\([a-z_]*\)".*/\1/p')
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"answer from %s"}]}}\n' "$id" "$tool" ;;
+      case "$line" in *'"symbol":"slow"'*) sleep 0.5 ;; esac
+      case "$line" in *'"symbol":"grow"'*) GROW=$(head -c 40000000 /dev/zero | tr '\000' a) ;; esac
+      case "$tool" in
+        find_referencing_symbols) dir='calledBy=[top]' ;;
+        find_symbol) dir='calls=[leaf]' ;;
+        *) dir='' ;;
+      esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"answer from %s%s"}]}}\n' "$id" "$tool" "${dir:+ $dir}" ;;
   esac
 done
 rm -rf "$LOG/live"
@@ -216,8 +227,8 @@ fn verbs_reach_only_the_four_fixed_tools() {
         (Verb::Uses, "uses"),
         (Verb::Impact, "impact"),
         (Verb::Slice, "slice"),
-        (Verb::Callers, "find_referencing_symbols"),
-        (Verb::Callees, "find_referencing_symbols"),
+        (Verb::Callers, "find_referencing_symbols calledBy=[top]"),
+        (Verb::Callees, "find_symbol calls=[leaf]"),
     ] {
         assert_eq!(
             s.ask(&r1, verb, "f"),
@@ -255,7 +266,14 @@ fn verbs_reach_only_the_four_fixed_tools() {
     assert!(!tools.is_empty());
     for t in &tools {
         assert!(
-            ["uses", "impact", "slice", "find_referencing_symbols"].contains(&t.as_str()),
+            [
+                "uses",
+                "impact",
+                "slice",
+                "find_referencing_symbols",
+                "find_symbol"
+            ]
+            .contains(&t.as_str()),
             "{t}"
         );
     }
@@ -284,14 +302,15 @@ fn an_oversized_request_is_declined() {
 #[test]
 fn an_engine_over_the_ceiling_is_stopped_and_its_root_declined() {
     let mut s = setup("ceiling");
-    s.cfg.ceiling_bytes = 1;
+    s.cfg.ceiling_bytes = 30 * 1024 * 1024;
     let h = s.start();
     let r1 = s.root("r1");
     s.ask(&r1, Verb::Uses, "f");
     s.ask(&r1, Verb::Uses, "f");
+    s.warm(&r1);
     // The query that crosses the ceiling still gets its answer.
     assert_eq!(
-        s.warm(&r1),
+        s.ask(&r1, Verb::Uses, "grow"),
         Reply::Answer {
             v: 1,
             text: "answer from uses".into()
@@ -304,6 +323,69 @@ fn an_engine_over_the_ceiling_is_stopped_and_its_root_declined() {
     // Another root is unaffected.
     let r2 = s.root("r2");
     assert_eq!(s.ask(&r2, Verb::Uses, "f"), Reply::Cold { v: 1 });
+    s.stop(h);
+}
+
+#[test]
+fn an_engine_over_the_ceiling_after_its_warm_up_is_never_used() {
+    let mut s = setup("ceilwarm");
+    s.cfg.ceiling_bytes = 1;
+    let h = s.start();
+    let r1 = s.root("r1");
+    s.ask(&r1, Verb::Uses, "f");
+    s.ask(&r1, Verb::Uses, "f");
+    wait_until(|| s.ask(&r1, Verb::Uses, "f") == Reply::declined("memory"));
+    wait_until(|| !s.live());
+    assert_eq!(s.file("calls"), "");
+    assert_eq!(s.file("starts").lines().count(), 1);
+    s.stop(h);
+}
+
+#[test]
+fn a_warm_up_that_times_out_declines_the_root() {
+    let mut s = setup("hang");
+    s.cfg.engine_timeout = Duration::from_millis(500);
+    fs::write(s.log.join("hang"), "").unwrap();
+    let h = s.start();
+    let r1 = s.root("r1");
+    s.ask(&r1, Verb::Uses, "f");
+    s.ask(&r1, Verb::Uses, "f");
+    wait_until(|| s.ask(&r1, Verb::Uses, "f") == Reply::declined("engine-timeout"));
+    // Not restarted: one start, and the child was reaped (its pipe closed).
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        s.ask(&r1, Verb::Uses, "f"),
+        Reply::declined("engine-timeout")
+    );
+    assert_eq!(s.file("starts").lines().count(), 1);
+    s.stop(h);
+}
+
+#[test]
+fn status_and_stop_answer_while_every_query_slot_is_taken() {
+    let s = Arc::new(setup("busy"));
+    let h = s.start();
+    let r1 = s.root("r1");
+    s.ask(&r1, Verb::Uses, "f");
+    s.ask(&r1, Verb::Uses, "f");
+    s.warm(&r1);
+    let slow: Vec<_> = (0..8)
+        .map(|_| {
+            let s = Arc::clone(&s);
+            let r1 = r1.clone();
+            thread::spawn(move || s.ask(&r1, Verb::Uses, "slow"))
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(200));
+    // A ninth query is refused, control requests are not.
+    assert_eq!(s.ask(&r1, Verb::Uses, "f"), Reply::declined("busy"));
+    assert!(matches!(
+        client::status(&s.cfg.paths),
+        Ok(Reply::Status { .. })
+    ));
+    for t in slow {
+        t.join().unwrap();
+    }
     s.stop(h);
 }
 
