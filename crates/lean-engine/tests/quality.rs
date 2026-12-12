@@ -41,7 +41,8 @@ fn report(rows: &str, attrs: &str) -> String {
 const ROWS: &str = "<r kind=\"complexity\" sym=\"f\" was=\"20\" now=\"21\" bar=\"15\" sev=\"minor\" p=\"src/a.rs:3\"/>\
     <r kind=\"duplication\" members=\"a | b\" p=\"src/b.rs:9\" gating=\"1\"/>\
     <r kind=\"coupling\" sym=\"src/c.rs\" was=\"1\" now=\"2\" sev=\"minor\" origin=\"new-symbol\" at=\"file\"/>\
-    <sa kind=\"duplication\" key=\"0\" why=\"finding-gone\"/>";
+    <sa kind=\"duplication\" key=\"0\" why=\"finding-gone\"/>\
+    <improved n=\"1\" more=\"0\"><i kind=\"complexity\" sym=\"g\" was=\"9\" now=\"3\"/></improved>";
 
 fn good() -> String {
     report(ROWS, "regressions=\"3\" gating=\"1\" minor=\"2\"")
@@ -296,4 +297,44 @@ fn the_engine_only_ever_gets_a_full_range() {
     let q = quality(&s.root, "HEAD", HEAD, &s.table, &s.ctx, &s.opts(true));
     assert_eq!(reason(&q), "not-computed");
     assert_eq!(s.runs(), 0);
+}
+
+#[test]
+fn a_narrowed_report_is_never_known_or_cached() {
+    let partial = good().replace(
+        "regressions=",
+        "kinds_skipped=\"duplication\" skipped_why=\"memory\" ingest_scope=\"changed-files\" regressions=",
+    );
+    for code in [2, 6, 0] {
+        let s = setup(&format!("partial-{code}"), &partial, code);
+        assert_eq!(
+            reason(&s.run(true)),
+            "engine-partial: memory",
+            "exit {code}"
+        );
+        assert_eq!(reason(&s.run(false)), "not-computed", "exit {code}");
+    }
+    // Any one of the three marks is enough.
+    let s = setup(
+        "partial-scope",
+        &good().replace(
+            "regressions=",
+            "ingest_scope=\"changed-files\" regressions=",
+        ),
+        2,
+    );
+    assert_eq!(reason(&s.run(true)), "engine-partial: unstated");
+    // Exit 6 without a narrowed report is a failure.
+    let s = setup("exit-6", &good(), 6);
+    assert_eq!(reason(&s.run(true)), "engine-failed: exit 6");
+}
+
+#[test]
+fn an_unknown_element_is_still_refused() {
+    let s = setup(
+        "unknown-element",
+        &good().replace("<improved", "<other/><improved"),
+        0,
+    );
+    assert_eq!(reason(&s.run(true)), "engine-output-unexpected");
 }

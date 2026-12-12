@@ -190,8 +190,22 @@ fn try_write_cache(dir: &Path, fields: &KeyFields, report: &Report) -> std::io::
     Ok(())
 }
 
-/// Keep at most [`MAX_ENTRIES`] entries: the oldest by modification time go first.
+/// Keep at most [`MAX_ENTRIES`] entries: the oldest by modification time go first. A
+/// temporary file a killed run left behind is removed after an hour.
 fn prune(dir: &Path) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "tmp")
+                && e.metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t < hour_ago)
+            {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut entries: Vec<(std::time::SystemTime, PathBuf)> = rd
         .flatten()
@@ -215,11 +229,46 @@ fn inside_relative(p: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Check and map the engine's report for `base..head`. `None`: the report failed a check.
-pub fn parse_report(stdout: &[u8], base: &str, head: &str, engine: &str) -> Option<Report> {
-    let text = std::str::from_utf8(stdout).ok()?;
-    let doc = roxmltree::Document::parse(text).ok()?;
+/// Why a report is not used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The engine answered with only some kinds (its memory guard); the value is its reason.
+    Partial(String),
+    /// The report failed a check.
+    Unexpected,
+}
+
+/// Check and map the engine's report for `base..head`.
+pub fn parse_report(
+    stdout: &[u8],
+    base: &str,
+    head: &str,
+    engine: &str,
+) -> Result<Report, Refused> {
+    let text = std::str::from_utf8(stdout).map_err(|_| Refused::Unexpected)?;
+    let doc = roxmltree::Document::parse(text).map_err(|_| Refused::Unexpected)?;
     let r = doc.root_element();
+    // A report the engine narrowed is never a full answer, whatever its counts say.
+    if ["kinds_skipped", "skipped_why", "ingest_scope"]
+        .iter()
+        .any(|k| r.attribute(*k).is_some())
+    {
+        let why = r.attribute("skipped_why").unwrap_or("unstated");
+        let why: String = why
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(32)
+            .collect();
+        return Err(Refused::Partial(if why.is_empty() {
+            "unstated".into()
+        } else {
+            why
+        }));
+    }
+    check_report(r, base, head, engine).ok_or(Refused::Unexpected)
+}
+
+fn check_report(r: roxmltree::Node, base: &str, head: &str, engine: &str) -> Option<Report> {
     if r.tag_name().name() != "quality-delta"
         || r.attribute("schema") != Some("ripwire.quality-delta/v1")
         || r.attribute("base_ref") != Some(base)
@@ -234,8 +283,8 @@ pub fn parse_report(stdout: &[u8], base: &str, head: &str, engine: &str) -> Opti
     for c in r.children().filter(|c| c.is_element()) {
         match c.tag_name().name() {
             "r" => {}
-            // Acked and stale-ack rows never count.
-            "sa" => continue,
+            // Acked and stale-ack rows, and what got better, never count.
+            "sa" | "improved" => continue,
             _ => return None,
         }
         let symbol = c.attribute("sym").or_else(|| c.attribute("members"))?;
@@ -349,13 +398,13 @@ pub fn quality(
         return Quality::unknown("engine-missing");
     };
     cmd.current_dir(root);
-    let stdout = match capture(cmd, opts.limits) {
-        // 0: nothing gates; 2: something gates. Both are a report.
+    let (code, stdout) = match capture(cmd, opts.limits) {
+        // 0: nothing gates; 2: something gates. Both are a report. 6 is a narrowed answer.
         Outcome::Exited {
-            code: Some(0 | 2),
+            code: Some(c @ (0 | 2 | 6)),
             stdout,
             ..
-        } => stdout,
+        } => (c, stdout),
         Outcome::Exited { code: Some(c), .. } => {
             return Quality::unknown(format!("engine-failed: exit {c}"));
         }
@@ -364,8 +413,13 @@ pub fn quality(
         Outcome::TooLarge => return Quality::unknown("engine-output-too-large"),
         Outcome::SpawnFailed(_) => return Quality::unknown("engine-failed: not started"),
     };
-    let Some(report) = parse_report(&stdout, base, head, &engine) else {
-        return Quality::unknown("engine-output-unexpected");
+    let report = match (parse_report(&stdout, base, head, &engine), code) {
+        (Err(Refused::Partial(why)), _) => {
+            return Quality::unknown(format!("engine-partial: {why}"));
+        }
+        (_, 6) => return Quality::unknown("engine-failed: exit 6"),
+        (Ok(r), _) => r,
+        (Err(Refused::Unexpected), _) => return Quality::unknown("engine-output-unexpected"),
     };
     if let Some(dir) = &opts.cache_dir {
         write_cache(dir, &fields, &report);

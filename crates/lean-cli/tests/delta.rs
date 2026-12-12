@@ -562,6 +562,32 @@ fn alternate_object_directories_from_the_environment_are_used() {
 }
 
 #[test]
+fn relative_alternates_are_resolved_from_the_work_tree_top() {
+    let (src, base) = one_commit("alt-src2", &[("a.rs", b"fn a() {}\n")]);
+    write(&src.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    let head = commit_all(&src.0, "two");
+    let (user, _) = one_commit("alt-user2", &[("sub/x.rs", b"fn x() {}\n")]);
+    // Relative to the top of the work tree, as git reads it, while alean runs in `sub`.
+    let rel = format!(
+        "../{}/.git/objects",
+        src.0.file_name().unwrap().to_str().unwrap()
+    );
+    let out = Command::new(BIN)
+        .args(["delta", &format!("{base}..{head}"), "--json"])
+        .current_dir(user.0.join("sub"))
+        .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &rel)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
 fn quality_without_an_engine() {
     let (d, base, head) = fixture("quality");
     let range = format!("{base}..{head}");

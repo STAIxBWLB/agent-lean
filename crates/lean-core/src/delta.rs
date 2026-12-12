@@ -230,7 +230,7 @@ struct Isolated {
 }
 
 impl Isolated {
-    fn new(objects: &Path, format: &str, cwd: &Path) -> Result<Self, String> {
+    fn new(objects: &Path, format: &str, root: &Path) -> Result<Self, String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let nanos = std::time::SystemTime::now()
@@ -246,7 +246,7 @@ impl Isolated {
         let iso = Isolated {
             dir,
             objects: objects.to_path_buf(),
-            alternates: absolute_alternates(cwd),
+            alternates: absolute_alternates(root),
         };
         let config = if format == "sha1" {
             "[core]\n\trepositoryformatversion = 0\n\tbare = true\n".to_string()
@@ -332,13 +332,13 @@ const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
 
-/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` with each relative entry joined to `cwd`, where the
-/// rev-parse call read it; the isolated calls run elsewhere.
-fn absolute_alternates(cwd: &Path) -> Option<std::ffi::OsString> {
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` with each relative entry joined to the top of the
+/// work tree, as git resolves it; the isolated calls run elsewhere.
+fn absolute_alternates(root: &Path) -> Option<std::ffi::OsString> {
     let v = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES")?;
     let paths: Vec<PathBuf> = std::env::split_paths(&v)
         .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
+        .map(|p| if p.is_absolute() { p } else { root.join(p) })
         .collect();
     std::env::join_paths(paths).ok()
 }
@@ -755,7 +755,7 @@ fn partial_hint(mut d: Delta, objects: &str, base: &str, head: &str) -> Delta {
         d.notes.push(format!(
             "this is a partial clone and objects of the range are not local; alean does not \
              fetch. Fetch them first, for example: git -C '{}' diff --numstat {base} {head} >/dev/null",
-            d.root
+            d.root.replace('\'', "'\\''")
         ));
     }
     d
@@ -816,7 +816,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         }
     }
     let mut d = Delta::new(root.to_string(), base.to_string(), head.to_string());
-    let git = match Isolated::new(Path::new(objects), format, cwd) {
+    let git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
         Ok(g) => g,
         Err(e) => return d.unknown(format!("git-failed: {e}")),
     };
