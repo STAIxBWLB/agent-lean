@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod debt;
+mod engine;
 
 /// The version printed by `alean version`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -22,6 +23,8 @@ enum Command {
     Version,
     /// List the marked shortcuts of the current git work tree.
     Debt(debt::DebtArgs),
+    /// The pinned ripwire engine.
+    Engine(engine::EngineArgs),
 }
 
 fn version_line() -> String {
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Debt(args) => debt::run(args),
+        Command::Engine(args) => engine::run(args),
     }
 }
 
