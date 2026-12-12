@@ -55,7 +55,7 @@ pub fn ask(root: &Path, verb: Verb, symbol: &str) -> Option<String> {
         symbol: symbol.to_string(),
     };
     match client::ask(&paths, &req, client::ANSWER_WAIT) {
-        Ok(Reply::Answer { text, .. }) => Some(text),
+        Ok(Reply::Answer { v, text }) if v == lean_serve::proto::VERSION => Some(text),
         Err(NoReply::NoServer) => {
             if let Ok(exe) = std::env::current_exe() {
                 let _ = client::start_detached(&exe);
