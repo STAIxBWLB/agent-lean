@@ -109,8 +109,9 @@ fn case(name: &str, script: impl FnOnce(&str) -> String) -> Case {
     let tmp = Dir::new(name);
     let root = tmp.0.join("repo");
     fs::create_dir_all(&root).unwrap();
-    let (base, _) = repo(&root);
-    let (table, ctx) = engine(&tmp.0, &script(&base));
+    let (base, head) = repo(&root);
+    // `@HEAD@` stands for the head commit as the engine abbreviates it.
+    let (table, ctx) = engine(&tmp.0, &script(&base).replace("@HEAD@", &head[..9]));
     Case {
         _tmp: tmp,
         root,
@@ -227,7 +228,7 @@ fn a_count_that_does_not_match_its_rows_is_unexpected() {
 fn a_path_outside_the_root_is_unexpected() {
     for p in ["../x.rs:3", "/etc/x.rs:3", "a/../../x.rs:3"] {
         let body = format!("{ONE_DEF}<s t=\"fn\" n=\"g\" p=\"{p}\"/>");
-        let c = case("outside", |_| {
+        let c = case(&format!("outside-{}", p.len()), |_| {
             printing(&callers("defs=\"1\" count=\"1\"", &body), 0)
         });
         let f = run(&c, &Query::Callers("f".into()));
@@ -334,7 +335,7 @@ fn at_lists_the_chain_outermost_first() {
 fn pr_context(base: &str, files: &str, attrs: &str) -> String {
     format!(
         "<!-- legend --><pr-context schema=\"ripwire.pr-context/v1\" base=\"{base}\" root=\".\" \
-         anchor=\"merge-base\" base_sha=\"{}\" trim_level=\"0\" truncated=\"none\" counts_floor=\"1\" {attrs}>{files}</pr-context>",
+         anchor=\"merge-base\" direction=\"head-since-fork\" at=\"@HEAD@+dirty\" base_sha=\"{}\" trim_level=\"0\" truncated=\"none\" counts_floor=\"1\" {attrs}>{files}</pr-context>",
         &base[..9]
     )
 }
@@ -401,6 +402,20 @@ fn pr_context_checks() {
         let f = run(&c, &Query::PrContext("HEAD~1".into()));
         assert_eq!(reason(&f), *want, "case {i}");
     }
+    // Another HEAD, or another direction.
+    for (name, from, to) in [
+        ("pr-head", "at=\"@HEAD@+dirty\"", "at=\"0123456789\""),
+        ("pr-direction", "head-since-fork", "head-since-ref-tip"),
+    ] {
+        let c = case(name, |b| {
+            printing(&pr_context(b, PR_FILE, "files=\"2\"").replace(from, to), 0)
+        });
+        assert_eq!(
+            reason(&run(&c, &Query::PrContext("HEAD~1".into()))),
+            "engine-output-unexpected",
+            "{name}"
+        );
+    }
     // A merge base the engine reports that is not git's.
     let c = case("pr-anchor", |b| {
         printing(
@@ -464,7 +479,7 @@ fn missing_engine_and_git_reasons() {
     assert_eq!(reason(&f), "engine-missing");
     assert_eq!(f.engine, None);
 
-    let outside = Dir::new("outside");
+    let outside = Dir::new("not-a-repo");
     let f = facts(
         &outside.0,
         &Query::Callers("f".into()),
@@ -534,4 +549,22 @@ fn a_grandchild_holding_the_pipe_is_killed() {
         !alive(pid)
     });
     assert!(gone, "the grandchild {pid} is still running");
+}
+
+#[test]
+fn capture_holds_little_beyond_the_output_limit() {
+    // A fast writer and a slow consumer: the queue is bounded, so the run ends as soon as
+    // the limit is passed, and quickly.
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "head -c 104857600 /dev/zero"]);
+    let start = Instant::now();
+    let o = capture(
+        cmd,
+        Limits {
+            stdout_bytes: 1 << 20,
+            ..FACTS_LIMITS
+        },
+    );
+    assert_eq!(o, Outcome::TooLarge);
+    assert!(start.elapsed() < Duration::from_secs(5));
 }

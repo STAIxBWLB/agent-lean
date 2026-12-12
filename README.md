@@ -76,8 +76,11 @@ so a marker that only moved is neither. `--json` prints `lean.delta/v1`. The
 outermost first. `callers <symbol>` and `callees <symbol>` list the direct
 edges, sorted by path, line and name, with `defs` (definitions the name
 matched) and `floor` (the engine counts a lower bound). `pr-context <base>`
-lists every symbol changed since the merge base of `<base>` and HEAD, with
-`base` the merge base as a full hash. `--root DIR` names the repository; the
+lists every symbol of each file changed since the merge base of `<base>` and
+HEAD, whether or not the symbol itself changed; document headings are left out
+and a deleted file has no rows. `base` is the merge base as a full hash, and the
+engine's merge base, HEAD and direction (HEAD since the fork) are checked
+against git's. `--root DIR` names the repository; the
 file in `at` is relative to it.
 
 Each call runs the verified engine once, from the repository root, with a 30 s

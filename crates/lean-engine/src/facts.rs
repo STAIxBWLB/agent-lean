@@ -465,7 +465,10 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("git-not-found: {}", e.kind()))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        // Only git's line end is removed: a path may end in whitespace.
+        let text = String::from_utf8_lossy(&out.stdout);
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        Ok(text.strip_suffix('\r').unwrap_or(text).to_string())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
@@ -587,14 +590,22 @@ pub fn facts(dir: &Path, query: &Query, table: &PinTable, ctx: &Context, limits:
         }
         Err(r) => return f.unknown(r.as_str()),
     };
-    // pr-context: the engine's merge base must be the one git gave.
-    if let (Query::PrContext(_), Some(mb)) = (&engine_query, &f.base) {
+    // pr-context: the engine's merge base and HEAD must be the ones git gave, and it must
+    // have compared HEAD with the fork point.
+    if let (Query::PrContext(_), Some(mb), Some(head)) = (&engine_query, &f.base, &f.head) {
         let doc = parse_doc(&stdout).ok();
+        let prefix = |v: Option<&str>, full: &str| {
+            v.map(|v| v.split('+').next().unwrap_or(""))
+                .is_some_and(|s| {
+                    s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()) && full.starts_with(s)
+                })
+        };
         let anchored = doc.as_ref().is_some_and(|d| {
             let r = d.root_element();
             r.attribute("anchor") == Some("merge-base")
-                && r.attribute("base_sha")
-                    .is_some_and(|s| s.len() >= 7 && mb.starts_with(s))
+                && r.attribute("direction") == Some("head-since-fork")
+                && prefix(r.attribute("base_sha"), mb)
+                && prefix(r.attribute("at"), head)
         });
         if !anchored {
             return f.unknown("engine-output-unexpected");
