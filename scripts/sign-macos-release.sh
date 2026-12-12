@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Sign the macOS alean with the Developer ID (hardened runtime, timestamp), notarize it and
+# verify the signature. ripwire is never signed: its sha256 is pinned in alean.
+#   scripts/sign-macos-release.sh <path to alean>
+#     All Apple values set: sign, notarize, verify; prints signed=true.
+#     None set: keep the linker's ad-hoc signature; prints signed=false.
+#     Only some set: fail.
+#   scripts/sign-macos-release.sh --verify-archive <archive>
+#     Check the alean in a release archive: Developer ID of APPLE_TEAM_ID and notarized.
+set -euo pipefail
+
+names=(APPLE_TEAM_ID APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD
+  APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER_ID)
+
+output() {
+  echo "$1"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "$1" >>"$GITHUB_OUTPUT"; fi
+}
+
+verify_binary() {
+  local binary="$1" details
+  [[ "${APPLE_TEAM_ID:-}" =~ ^[A-Z0-9]{10}$ ]] || { echo "Invalid APPLE_TEAM_ID" >&2; exit 1; }
+  codesign --verify --strict \
+    -R "=anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$binary"
+  details="$(codesign -dv --verbose=4 "$binary" 2>&1)"
+  grep -E '^Authority=Developer ID Application:' <<<"$details" >/dev/null
+  grep -E '^CodeDirectory .*flags=.*[(]runtime[)]' <<<"$details" >/dev/null
+  grep -E '^Timestamp=.' <<<"$details" >/dev/null
+  if grep -Ei '^Timestamp=(none|not set)' <<<"$details" >/dev/null; then
+    echo "The signature lacks a secure timestamp" >&2
+    exit 1
+  fi
+}
+
+if [[ "${1:-}" == --verify-archive ]]; then
+  archive="${2:?archive is required}"
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  tar -xOzf "$archive" alean >"$work/alean"
+  chmod 755 "$work/alean"
+  verify_binary "$work/alean"
+  assessment=
+  for attempt in 1 2 3; do
+    if assessment="$(spctl --assess --type install --verbose=2 "$work/alean" 2>&1)" &&
+      grep -Fx 'source=Notarized Developer ID' <<<"$assessment" >/dev/null; then
+      exit 0
+    fi
+    if [[ "$attempt" != 3 ]]; then sleep 10; fi
+  done
+  printf '%s\n' "$assessment" >&2
+  exit 1
+fi
+
+binary="${1:?path to alean is required}"
+set_count=0
+for var in "${names[@]}"; do
+  if [[ -n "${!var:-}" ]]; then set_count=$((set_count + 1)); fi
+done
+if (( set_count == 0 )); then
+  echo "No Apple signing values: keeping the ad-hoc signature" >&2
+  output signed=false
+  exit 0
+fi
+if (( set_count != ${#names[@]} )); then
+  for var in "${names[@]}"; do
+    [[ -n "${!var:-}" ]] || echo "$var is missing; set all Apple signing values or none" >&2
+  done
+  exit 1
+fi
+[[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "Invalid APPLE_TEAM_ID" >&2; exit 1; }
+
+umask 077
+work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/alean-signing.XXXXXX")"
+keychain="$work/signing.keychain-db"
+cleanup() {
+  security delete-keychain "$keychain" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$work/identity.p12"
+security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+security list-keychains -d user -s "$keychain"
+security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+security set-keychain-settings -t 21600 -u "$keychain"
+security import "$work/identity.p12" -f pkcs12 -k "$keychain" \
+  -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+  -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+identity="$(security find-identity -v -p codesigning "$keychain" |
+  awk '/"Developer ID Application:/ {print $2}')"
+[[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] ||
+  { echo "Expected exactly one Developer ID Application identity" >&2; exit 1; }
+
+codesign --force --options runtime --timestamp --sign "$identity" "$binary"
+verify_binary "$binary"
+
+case "$APPLE_API_KEY" in
+  '-----BEGIN PRIVATE KEY-----'*) printf '%s' "$APPLE_API_KEY" >"$work/notary-key.p8" ;;
+  *) printf '%s' "$APPLE_API_KEY" | tr -d '[:space:]' | base64 --decode >"$work/notary-key.p8" ;;
+esac
+grep -Fx -- '-----BEGIN PRIVATE KEY-----' "$work/notary-key.p8" >/dev/null
+ditto -c -k --keepParent "$binary" "$work/alean.zip"
+xcrun notarytool submit "$work/alean.zip" \
+  --key "$work/notary-key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
+  --wait --output-format json >"$work/notary-result.json"
+jq -e '.status == "Accepted"' "$work/notary-result.json" >/dev/null
+output signed=true
