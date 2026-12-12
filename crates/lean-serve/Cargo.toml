@@ -1,0 +1,16 @@
+[package]
+name = "lean-serve"
+description = "The warm engine server for alean: one per user, a fixed tool list, Unix socket"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+lean-engine.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
