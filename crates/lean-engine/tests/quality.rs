@@ -338,3 +338,40 @@ fn an_unknown_element_is_still_refused() {
     );
     assert_eq!(reason(&s.run(true)), "engine-output-unexpected");
 }
+
+#[test]
+fn a_cached_report_is_shown_without_the_engine() {
+    let s = setup("cache-no-engine", &good(), 2);
+    assert_eq!(reason(&s.run(true)), "known");
+    fs::remove_file(s.tmp.0.join("bin/ripwire")).unwrap();
+    let q = s.run(false);
+    assert_eq!(cached(&q), Some(true), "{q:?}");
+    assert_eq!(reason(&s.run(true)), "known");
+    assert_eq!(s.runs(), 1);
+}
+
+#[test]
+fn unread_history_is_a_narrowed_report() {
+    let s = setup(
+        "unread-history",
+        &good().replace("regressions=", "unread_history=\"3\" regressions="),
+        2,
+    );
+    assert_eq!(reason(&s.run(true)), "engine-partial: unread-history");
+    assert_eq!(reason(&s.run(false)), "not-computed");
+}
+
+#[test]
+fn a_cache_entry_that_fails_the_report_checks_is_a_miss() {
+    let s = setup("cache-damaged-valid-json", &good(), 2);
+    assert_eq!(reason(&s.run(true)), "known");
+    let dir = s.tmp.0.join("cache");
+    for e in fs::read_dir(&dir).unwrap().flatten() {
+        let p = e.path();
+        let t = fs::read_to_string(&p).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&t).unwrap();
+        v["report"]["regressions"] = serde_json::json!(999);
+        fs::write(&p, v.to_string()).unwrap();
+    }
+    assert_eq!(reason(&s.run(false)), "not-computed");
+}

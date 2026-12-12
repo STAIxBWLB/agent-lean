@@ -156,7 +156,33 @@ fn read_cache(dir: &Path, fields: &KeyFields) -> Option<Report> {
     let key = fields.key();
     let text = fs::read(dir.join(format!("{key}.json"))).ok()?;
     let e: Entry = serde_json::from_slice(&text).ok()?;
-    (e.key == key && e.fields == *fields && e.report.engine == fields.engine).then_some(e.report)
+    (e.key == key
+        && e.fields == *fields
+        && e.report.engine == fields.engine
+        && consistent(&e.report))
+    .then_some(e.report)
+}
+
+/// The checks `check_report` makes, applied again to a cached report.
+fn consistent(r: &Report) -> bool {
+    let minor = r.rows.iter().filter(|x| x.severity == "minor").count() as u64;
+    r.rows.len() as u64 == r.regressions
+        && minor == r.minor
+        && r.gating <= r.regressions
+        && r.rows.iter().all(|x| {
+            matches!(x.severity.as_str(), "major" | "minor")
+                && matches!(
+                    x.origin.as_str(),
+                    "preexisting-worse" | "new-symbol" | "moved"
+                )
+                && !x.kind.is_empty()
+                && !x.symbol.is_empty()
+                && match (&x.path, x.line) {
+                    (Some(p), Some(l)) => inside_relative(p) && l > 0,
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
 }
 
 /// Store a report. Failures are ignored: a cache that cannot be written never fails delta.
@@ -249,11 +275,19 @@ pub fn parse_report(
     let doc = roxmltree::Document::parse(text).map_err(|_| Refused::Unexpected)?;
     let r = doc.root_element();
     // A report the engine narrowed is never a full answer, whatever its counts say.
-    if ["kinds_skipped", "skipped_why", "ingest_scope"]
-        .iter()
-        .any(|k| r.attribute(*k).is_some())
+    if [
+        "kinds_skipped",
+        "skipped_why",
+        "ingest_scope",
+        "unread_history",
+    ]
+    .iter()
+    .any(|k| r.attribute(*k).is_some())
     {
-        let why = r.attribute("skipped_why").unwrap_or("unstated");
+        let why = r
+            .attribute("skipped_why")
+            .or_else(|| r.attribute("unread_history").map(|_| "unread-history"))
+            .unwrap_or("unstated");
         let why: String = why
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -360,17 +394,16 @@ pub fn quality(
         cwd: root.to_path_buf(),
         ..ctx.clone()
     };
-    let st = resolve(table, &ctx);
-    let engine = match (st.status, table.for_platform(&ctx.platform)) {
-        (EngineState::Verified, Some(pin)) => pin.binary_sha256.to_string(),
-        _ => {
-            return Quality::unknown(if opts.compute {
-                "engine-missing"
-            } else {
-                "not-computed"
-            });
-        }
+    // The key uses the compiled-in pin, so a cached report is read without the engine
+    // present; the engine is resolved and verified only to compute.
+    let Some(pin) = table.for_platform(&ctx.platform) else {
+        return Quality::unknown(if opts.compute {
+            "engine-missing"
+        } else {
+            "not-computed"
+        });
     };
+    let engine = pin.binary_sha256.to_string();
     let acks = match acks_hash(root) {
         Ok(a) => a,
         Err(e) => return Quality::unknown(e),
@@ -389,6 +422,10 @@ pub fn quality(
     }
     if !opts.compute {
         return Quality::unknown("not-computed");
+    }
+    let st = resolve(table, &ctx);
+    if st.status != EngineState::Verified {
+        return Quality::unknown("engine-missing");
     }
     let args = [
         std::ffi::OsString::from("."),
