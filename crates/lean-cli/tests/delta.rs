@@ -104,12 +104,18 @@ fn fixture(name: &str) -> (Dir, String, String) {
 }
 
 fn alean(dir: &Path, args: &[&str]) -> Output {
-    Command::new(BIN)
-        .args(args)
+    alean_env(dir, args, &[])
+}
+
+fn alean_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
+    let mut c = Command::new(BIN);
+    c.args(args)
         .current_dir(dir)
-        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
-        .output()
-        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().unwrap()
 }
 
 fn normalized(out: &Output, root: &Path, base: &str, head: &str) -> String {
@@ -153,8 +159,47 @@ fn work_tree_and_user_config_do_not_change_the_result() {
     ] {
         git(&d.0, &["config", k, v]);
     }
-    let second = alean(&d.0, &["delta", &range, "--json"]);
-    assert_eq!(first.stdout, second.stdout);
+    // Attributes that would mark every file binary, from each place git reads them, and a
+    // big-file threshold that would do the same.
+    write(&d.0, ".gitattributes", b"* -diff\n");
+    write(&d.0, ".git/info/attributes", b"* binary\n");
+    git(&d.0, &["config", "core.bigFileThreshold", "1"]);
+    let home = Dir::new("stable-home");
+    write(&home.0, "attributes", b"* -diff\n");
+    write(&home.0, "git/attributes", b"* -diff\n");
+    write(
+        &home.0,
+        "global",
+        format!(
+            "[core]\n\tattributesFile = {}\n\tbigFileThreshold = 1\n",
+            home.0.join("attributes").display()
+        )
+        .as_bytes(),
+    );
+    let global = home.0.join("global");
+    let env = [
+        ("GIT_CONFIG_GLOBAL", global.as_path()),
+        ("XDG_CONFIG_HOME", home.0.as_path()),
+    ];
+    let second = alean_env(&d.0, &["delta", &range, "--json"], &env);
+    assert_eq!(
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&second.stdout)
+    );
+}
+
+#[test]
+fn a_negated_side_or_a_suffix_name_is_reported_correctly() {
+    let (d, base, head) = fixture("negated");
+    let out = alean(&d.0, &["delta", &format!("{head}..^{base}"), "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], format!("unknown-revision: ^{base}"));
+    // The base name is a suffix of the missing head name.
+    git(&d.0, &["branch", "trunk", &head]);
+    let out = alean(&d.0, &["delta", "trunk..origin/trunk", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], "unknown-revision: origin/trunk");
 }
 
 #[test]

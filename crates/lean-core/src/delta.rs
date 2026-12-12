@@ -1,11 +1,13 @@
 //! `lean.delta/v1`: facts about a committed range, read from the two trees only.
 //!
 //! Three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
-//! `cat-file --batch`. The work tree and the user's git configuration do not change the result.
+//! `cat-file --batch`. The work tree and the user's git configuration do not change the result:
+//! the diff and the blob reads run against a scratch git directory that borrows only the
+//! repository's object store (see [`Isolated`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
@@ -209,6 +211,110 @@ impl Delta {
     }
 }
 
+/// A scratch, bare git directory that shares the repository's objects and nothing else: no
+/// repository, global or system configuration, no attributes from the work tree,
+/// `info/attributes`, `core.attributesFile` or the system, no replace refs and no lazy
+/// fetch from a promisor remote. Removed on drop.
+struct Isolated {
+    dir: PathBuf,
+    objects: PathBuf,
+}
+
+impl Isolated {
+    fn new(objects: &Path, format: &str) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "alean-delta-{}-{nanos}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).map_err(|e| format!("scratch git dir: {e}"))?;
+        let iso = Isolated {
+            dir,
+            objects: objects.to_path_buf(),
+        };
+        let config = if format == "sha1" {
+            "[core]\n\trepositoryformatversion = 0\n\tbare = true\n".to_string()
+        } else {
+            format!(
+                "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = {format}\n"
+            )
+        };
+        let made = std::fs::create_dir(iso.dir.join("objects"))
+            .and_then(|_| std::fs::create_dir(iso.dir.join("refs")))
+            .and_then(|_| std::fs::write(iso.dir.join("HEAD"), "ref: refs/heads/main\n"))
+            .and_then(|_| std::fs::write(iso.dir.join("config"), config));
+        made.map_err(|e| format!("scratch git dir: {e}"))?;
+        Ok(iso)
+    }
+
+    fn command(&self) -> Command {
+        let mut c = Command::new("git");
+        for k in [
+            "GIT_CONFIG",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+            "GIT_ATTR_SOURCE",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_REPLACE_REF_BASE",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_DIFF_OPTS",
+        ] {
+            c.env_remove(k);
+        }
+        c.env("LC_ALL", "C")
+            .env("GIT_DIR", &self.dir)
+            .env("GIT_OBJECT_DIRECTORY", &self.objects)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .current_dir(&self.dir)
+            .args(GIT_CONFIG)
+            .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
+            .args(["-c", "core.bigFileThreshold=512m"]);
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let out = self
+            .command()
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+}
+
+impl Drop for Isolated {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_DEVICE: &str = "/dev/null";
+
+fn is_object_id(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn git_in(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
     let mut all: Vec<&str> = GIT_CONFIG.to_vec();
     all.extend_from_slice(args);
@@ -231,13 +337,13 @@ fn is_blob_mode(mode: &str) -> bool {
     mode == "100644" || mode == "100755"
 }
 
-/// Parse the `-z` output of `diff --raw --numstat`: raw records, then numstat records.
 /// Lines added and removed; `None` for a binary file.
 type Counts = (Option<u64>, Option<u64>);
 
 /// A manifest path with its old and new content.
 type ManifestSides<'a> = Vec<(&'a str, Option<&'a Vec<u8>>, Option<&'a Vec<u8>>)>;
 
+/// Parse the `-z` output of `diff --raw --numstat`: raw records, then numstat records.
 fn parse_diff(out: &[u8]) -> Result<(Vec<Raw>, Vec<Counts>), String> {
     let mut tok = out.split(|&b| b == 0).peekable();
     let text = |t: &[u8]| String::from_utf8_lossy(t).into_owned();
@@ -298,16 +404,13 @@ fn parse_diff(out: &[u8]) -> Result<(Vec<Raw>, Vec<Counts>), String> {
 
 /// Read blobs by object id through one `git cat-file --batch`. The request is written from
 /// its own thread so neither pipe can fill while the other waits.
-fn read_blobs(root: &Path, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+fn read_blobs(git: &Isolated, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut out = BTreeMap::new();
     if ids.is_empty() {
         return Ok(out);
     }
-    let mut child = Command::new("git")
-        .env("LC_ALL", "C")
-        .arg("-C")
-        .arg(root)
-        .args(GIT_CONFIG)
+    let mut child = git
+        .command()
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -329,7 +432,7 @@ fn read_blobs(root: &Path, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Ve
     let mut failure = None;
     for id in ids {
         let mut header = String::new();
-        if reader.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
+        if !matches!(reader.read_line(&mut header), Ok(n) if n > 0) {
             failure = Some("cat-file ended early".to_string());
             break;
         }
@@ -338,14 +441,22 @@ fn read_blobs(root: &Path, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Ve
             failure = Some(format!("cat-file did not return blob {id}"));
             break;
         }
-        let size: usize = f[2].parse().map_err(|_| "bad cat-file size".to_string())?;
+        let Ok(size) = f[2].parse::<usize>() else {
+            failure = Some("bad cat-file size".to_string());
+            break;
+        };
         let mut buf = vec![0u8; size + 1];
-        reader.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        if let Err(e) = reader.read_exact(&mut buf) {
+            failure = Some(e.to_string());
+            break;
+        }
         buf.pop();
         out.insert(id.clone(), buf);
     }
-    let _ = writer.join();
+    // Every failure above breaks out to here. Close our end of stdout first, so git exits
+    // and a writer blocked on a full stdin returns.
     drop(reader);
+    let _ = writer.join();
     let status = child.wait().map_err(|e| e.to_string())?;
     let err = err_reader.join().unwrap_or_default();
     if let Some(f) = failure {
@@ -414,27 +525,45 @@ fn pep508_name(req: &str) -> Option<String> {
 /// Dependency names declared in one manifest; `Err` when it does not parse.
 fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
     let mut names = BTreeSet::new();
+    // A dependency field of the wrong type is unreadable, not empty.
+    let bad = std::cell::Cell::new(false);
     match name {
         "Cargo.toml" => {
             let v: toml::Table = text.parse().map_err(|_| ())?;
-            const TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+            // `dev_dependencies` and `build_dependencies` are the legacy spellings Cargo still reads.
+            const TABLES: [&str; 5] = [
+                "dependencies",
+                "dev-dependencies",
+                "build-dependencies",
+                "dev_dependencies",
+                "build_dependencies",
+            ];
             let mut add = |t: &toml::Table| {
                 for k in TABLES {
-                    if let Some(toml::Value::Table(d)) = t.get(k) {
-                        names.extend(d.keys().cloned());
+                    match t.get(k) {
+                        Some(toml::Value::Table(d)) => names.extend(d.keys().cloned()),
+                        Some(_) => bad.set(true),
+                        None => {}
                     }
                 }
             };
             add(&v);
-            if let Some(toml::Value::Table(w)) = v.get("workspace") {
-                add(w);
+            match v.get("workspace") {
+                Some(toml::Value::Table(w)) => add(w),
+                Some(_) => bad.set(true),
+                None => {}
             }
-            if let Some(toml::Value::Table(targets)) = v.get("target") {
-                for t in targets.values() {
-                    if let toml::Value::Table(t) = t {
-                        add(t);
+            match v.get("target") {
+                Some(toml::Value::Table(targets)) => {
+                    for t in targets.values() {
+                        match t {
+                            toml::Value::Table(t) => add(t),
+                            _ => bad.set(true),
+                        }
                     }
                 }
+                Some(_) => bad.set(true),
+                None => {}
             }
         }
         "package.json" => {
@@ -448,38 +577,59 @@ fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
                 "peerDependencies",
                 "optionalDependencies",
             ] {
-                if let Some(o) = v.get(k).and_then(|d| d.as_object()) {
-                    names.extend(o.keys().cloned());
+                match v.get(k) {
+                    Some(serde_json::Value::Object(o)) => names.extend(o.keys().cloned()),
+                    Some(_) => bad.set(true),
+                    None => {}
                 }
             }
         }
         "pyproject.toml" => {
             let v: toml::Table = text.parse().map_err(|_| ())?;
-            let mut add_list = |l: &toml::Value| {
-                if let toml::Value::Array(a) = l {
+            let mut add_list = |l: &toml::Value| match l {
+                toml::Value::Array(a) => {
                     for r in a {
-                        // A table entry (`{ include-group = ... }`) names no dependency.
-                        if let Some(n) = r.as_str().and_then(pep508_name) {
-                            names.insert(n);
+                        match r {
+                            toml::Value::String(r) => match pep508_name(r) {
+                                Some(n) => {
+                                    names.insert(n);
+                                }
+                                None => bad.set(true),
+                            },
+                            // A table entry (`{ include-group = ... }`) names no dependency.
+                            toml::Value::Table(_) => {}
+                            _ => bad.set(true),
                         }
                     }
                 }
+                _ => bad.set(true),
             };
-            if let Some(toml::Value::Table(p)) = v.get("project") {
-                if let Some(d) = p.get("dependencies") {
-                    add_list(d);
+            let mut tables = Vec::new();
+            match v.get("project") {
+                Some(toml::Value::Table(p)) => {
+                    if let Some(d) = p.get("dependencies") {
+                        add_list(d);
+                    }
+                    if let Some(o) = p.get("optional-dependencies") {
+                        tables.push(o);
+                    }
                 }
-                if let Some(toml::Value::Table(o)) = p.get("optional-dependencies") {
-                    o.values().for_each(&mut add_list);
-                }
+                Some(_) => tables.push(&toml::Value::Boolean(false)),
+                None => {}
             }
-            if let Some(toml::Value::Table(g)) = v.get("dependency-groups") {
-                g.values().for_each(&mut add_list);
+            if let Some(g) = v.get("dependency-groups") {
+                tables.push(g);
+            }
+            for t in tables {
+                match t {
+                    toml::Value::Table(t) => t.values().for_each(&mut add_list),
+                    _ => bad.set(true),
+                }
             }
         }
         _ => return Err(()),
     }
-    Ok(names)
+    if bad.get() { Err(()) } else { Ok(names) }
 }
 
 /// Markers of one blob, as (line, text).
@@ -522,6 +672,10 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         &[
             "rev-parse",
             "--show-toplevel",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+            "--show-object-format",
             "--end-of-options",
             &base_rev,
             &head_rev,
@@ -534,7 +688,8 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             return empty.unknown("not-a-git-work-tree".into());
         }
         Ok(Err(e)) if e.contains("unknown revision") || e.contains("bad revision") => {
-            let which = if e.contains(&base_rev) {
+            // git quotes the argument it could not resolve.
+            let which = if e.contains(&format!("'{base_rev}'")) {
                 &range.base
             } else {
                 &range.head
@@ -546,35 +701,40 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
     };
     let text = String::from_utf8_lossy(&parsed);
     let lines: Vec<&str> = text.lines().filter(|l| *l != "--end-of-options").collect();
-    let [root, base, head] = lines[..] else {
+    let [root, objects, format, base, head] = lines[..] else {
         return empty.unknown("git-failed: rev-parse returned unexpected output".into());
     };
-    let root_path = Path::new(root);
+    // A negated side (`^X`) resolves to `^<id>`, which `git diff` would read as a reversed range.
+    for (side, id) in [(&range.base, base), (&range.head, head)] {
+        if !is_object_id(id) {
+            return empty.unknown(format!("unknown-revision: {side}"));
+        }
+    }
     let mut d = Delta::new(root.to_string(), base.to_string(), head.to_string());
-
-    let diff = match git_in(
-        root_path,
-        &[
-            "diff",
-            "--raw",
-            "--numstat",
-            "-z",
-            "-M",
-            "--no-abbrev",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-relative",
-            "--ignore-submodules=none",
-            "--diff-algorithm=myers",
-            base,
-            head,
-            "--",
-        ],
-    ) {
+    let git = match Isolated::new(Path::new(objects), format) {
+        Ok(g) => g,
         Err(e) => return d.unknown(format!("git-failed: {e}")),
-        Ok(Err(e)) => return d.git_failed(&e),
-        Ok(Ok(out)) => out,
+    };
+
+    let diff = match git.run(&[
+        "diff",
+        "--raw",
+        "--numstat",
+        "-z",
+        "-M",
+        "--no-abbrev",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-relative",
+        "--ignore-submodules=none",
+        "--diff-algorithm=myers",
+        base,
+        head,
+        "--",
+    ]) {
+        Err(e) => return d.git_failed(&e),
+        Ok(out) => out,
     };
     let (raws, nums) = match parse_diff(&diff) {
         Ok(p) => p,
@@ -593,7 +753,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             ids.insert(r.new_id.clone());
         }
     }
-    let blobs = match read_blobs(root_path, &ids) {
+    let blobs = match read_blobs(&git, &ids) {
         Ok(b) => b,
         Err(e) => return d.git_failed(&e),
     };
@@ -775,6 +935,15 @@ mod tests {
             ["pytest", "requests", "ruff", "typing-extensions"]
         );
         assert!(manifest_names("Cargo.toml", "[dependencies\n").is_err());
+        // A dependency field of the wrong type is unreadable, not empty.
+        assert!(manifest_names("package.json", r#"{"dependencies":[]}"#).is_err());
+        assert!(manifest_names("Cargo.toml", "dependencies = 1\n").is_err());
+        assert!(manifest_names("Cargo.toml", "workspace = 1\n").is_err());
+        let legacy = "[dev_dependencies]\na = \"1\"\n[build_dependencies]\nb = \"1\"\n";
+        assert_eq!(manifest_names("Cargo.toml", legacy).unwrap().len(), 2);
+        assert!(manifest_names("pyproject.toml", "[project]\ndependencies = \"x\"\n").is_err());
+        assert!(manifest_names("pyproject.toml", "dependency-groups = 1\n").is_err());
+        assert!(manifest_names("pyproject.toml", "[project]\ndependencies = [1]\n").is_err());
     }
 
     #[test]

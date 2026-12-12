@@ -49,8 +49,11 @@ commit and age in days of each marker from `git blame`.
 
 `alean delta A..B` reads only the two committed trees, with one `git rev-parse`,
 one `git diff --raw --numstat -z -M` and one `git cat-file --batch`. Neither the
-work tree nor the user's git configuration changes the result. An empty side is
-`HEAD`; `A...B` is refused.
+work tree nor the user's git configuration changes the result: the diff and the
+blob reads run in a scratch git directory that borrows only the repository's
+objects, so no configuration, gitattributes file, replace ref or promisor fetch
+applies. An empty side is `HEAD`; `A...B` and a negated side (`^X`) are refused.
+Needs git 2.31 or later.
 
 It reports the changed files with their line counts (`null` for a binary file),
 dependencies added and removed per manifest (`Cargo.toml`, `package.json`,
