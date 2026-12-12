@@ -13,4 +13,5 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 lean-core.workspace = true
+lean-engine.workspace = true
 serde_json.workspace = true
