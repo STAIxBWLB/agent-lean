@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 
 mod debt;
 mod engine;
+mod rw;
 
 /// The version printed by `alean version`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -25,6 +26,8 @@ enum Command {
     Debt(debt::DebtArgs),
     /// The pinned ripwire engine.
     Engine(engine::EngineArgs),
+    /// Run the verified ripwire engine with the arguments unchanged.
+    Rw(rw::RwArgs),
 }
 
 fn version_line() -> String {
@@ -39,6 +42,7 @@ fn main() -> ExitCode {
         }
         Command::Debt(args) => debt::run(args),
         Command::Engine(args) => engine::run(args),
+        Command::Rw(args) => rw::run(args),
     }
 }
 

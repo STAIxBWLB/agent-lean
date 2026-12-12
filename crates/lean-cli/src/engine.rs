@@ -20,6 +20,8 @@ enum EngineCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Download the pinned ripwire release, check both hashes and install it into the data directory.
+    Install,
 }
 
 fn reason(r: Reason) -> &'static str {
@@ -44,8 +46,32 @@ fn text(st: &EngineStatus) -> String {
     out
 }
 
+fn install() -> ExitCode {
+    let Some(data) = lean_engine::data_dir() else {
+        eprintln!("alean: no data directory: set HOME or an absolute XDG_DATA_HOME");
+        return ExitCode::from(1);
+    };
+    let platform = lean_engine::current_platform();
+    let url = lean_engine::install::archive_url(&PIN, &platform);
+    eprintln!(
+        "alean: installing ripwire {} for {platform} from {url}",
+        PIN.version
+    );
+    match lean_engine::install::install(&PIN, &url, &data, &platform) {
+        Ok(path) => {
+            println!("installed ripwire {} at {}", PIN.version, path.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("alean: engine install failed: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 pub fn run(args: EngineArgs) -> ExitCode {
     match args.command {
+        EngineCommand::Install => install(),
         EngineCommand::Status { json } => {
             let st = lean_engine::resolve(&PIN, &Context::from_env());
             let out = if json {
