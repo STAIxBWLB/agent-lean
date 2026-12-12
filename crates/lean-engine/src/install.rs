@@ -108,7 +108,10 @@ fn remove_stale_staging(data_dir: &Path) {
 }
 
 fn run(cmd: &mut Command) -> Result<(), String> {
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let tool = cmd.get_program().to_string_lossy().into_owned();
+    let out = cmd
+        .output()
+        .map_err(|e| format!("could not run {tool} (needed on PATH): {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
@@ -143,7 +146,9 @@ pub fn install(
     // no TLS stack or archive code; the ceiling is a platform without them, and the upgrade
     // path is an in-process HTTP client and tar reader behind the same hash checks.
     let archive = staging.dir.join("archive.tar.gz");
+    // `-q` must come first: it keeps the user's ~/.curlrc from changing the download.
     run(Command::new("curl")
+        .arg("-q")
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https,file", "--output"])
         .arg(&archive)
