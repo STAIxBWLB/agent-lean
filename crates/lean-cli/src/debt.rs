@@ -79,6 +79,9 @@ pub fn run(args: DebtArgs) -> ExitCode {
     );
     if let Some(reason) = &ledger.reason {
         eprintln!("alean: {reason}");
+        for note in &ledger.notes {
+            eprintln!("alean: {note}");
+        }
     }
     for a in ledger
         .age_unknown
