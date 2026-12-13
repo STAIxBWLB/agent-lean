@@ -636,6 +636,7 @@ fn token_calls(
                 (Some((call, open @ 1..)), kind) => {
                     let open = match kind {
                         "<" => open + 1,
+                        "<<" => open + 2,
                         ">" => open - 1,
                         ">>" => open.saturating_sub(2),
                         _ => open,
@@ -645,7 +646,9 @@ fn token_calls(
                     }
                     Some((call, open))
                 }
-                (_, "<") if text(last[0]) == "::" => name(&last, 1).map(|call| (call, 1)),
+                (_, "<" | "<<") if text(last[0]) == "::" => {
+                    name(&last, 1).map(|call| (call, n.kind().len()))
+                }
                 (_, "identifier") if text(Some(n)) == "Self" && text(last[0]) == "<" => {
                     // Not in `Vec<Self>`.
                     let alone = last[1].is_none_or(|n| !matches!(n.kind(), "identifier" | "::"));
@@ -707,31 +710,45 @@ fn after_space(mut src: &str) -> &str {
 
 /// Go: whether what `f[i]()` has in the brackets can be a type, so that the call is one of `f`: a
 /// name, also one that a package exports, behind `*` or in brackets, or what only a type has.
-fn go_type(mut n: Node, src: &str) -> bool {
-    loop {
+fn go_type(n: Node, src: &str) -> bool {
+    let mut left = vec![n];
+    while let Some(n) = left.pop() {
         let mut children = n.walk();
-        let inner = n.named_children(&mut children).find(|c| !c.is_extra());
+        let mut held = n.named_children(&mut children).filter(|c| !c.is_extra());
+        if matches!(n.kind(), "generic_type" | "type_arguments") {
+            left.extend(held); // `T[A]`, but also `cfg.order[i]`
+            continue;
+        }
+        let inner = held.next();
         let field = |name| n.child_by_field_name(name);
         let exported = |of: Option<Node>, name: Option<Node>| {
             let text = |n: Option<Node>| n.map_or("", |n| &src[n.byte_range()]);
             text(of) == "C" || text(name).starts_with(char::is_uppercase)
         };
-        n = match (n.kind(), inner) {
-            ("identifier", _) => return true,
+        let is_type = match (n.kind(), inner) {
+            ("identifier" | "type_identifier", _) => true,
             ("selector_expression", Some(of)) => {
-                return of.kind() == "identifier" && exported(Some(of), field("field"));
+                of.kind() == "identifier" && exported(Some(of), field("field"))
             }
-            ("qualified_type", _) => return exported(field("package"), field("name")),
+            ("qualified_type", _) => exported(field("package"), field("name")),
             (
                 "parenthesized_expression" | "parenthesized_type" | "pointer_type" | "type_elem",
                 Some(inner),
-            ) => inner,
-            ("unary_expression", Some(inner)) if n.child(0).is_some_and(|c| c.kind() == "*") => {
-                inner
+            ) => {
+                left.push(inner);
+                true
             }
-            (kind, _) => return kind.ends_with("_type") || kind == "type_identifier",
+            ("unary_expression", Some(inner)) if n.child(0).is_some_and(|c| c.kind() == "*") => {
+                left.push(inner);
+                true
+            }
+            (kind, _) => kind.ends_with("_type"),
+        };
+        if !is_type {
+            return false;
         }
     }
+    true
 }
 
 /// Whether a call's receiver is the object itself, also in brackets, behind `*` or `&`, or under

@@ -353,6 +353,20 @@ fn the_object_itself_where_a_macro_holds_no_code() {
 }
 
 #[test]
+fn a_type_argument_in_a_macro_may_begin_with_a_path() {
+    for held in [
+        "convert::<<Self as Trait>::Item>(self).g()",
+        "convert::< <Self as Trait>::Item >(self).g()",
+        "convert::<<<Self as A>::B as C>::D>(self).g()",
+    ] {
+        let src = format!("fn f(&self) {{ json!({{\"item\": {held}}}); }}");
+        assert_eq!(called(Lang::Rust, &src), "json convert g", "{held}");
+        let own = read(Lang::Rust, &src, true).calls.iter().any(|c| c.own);
+        assert!(!own, "{held}");
+    }
+}
+
+#[test]
 fn an_index_is_a_type_argument_only_when_it_can_be_a_type() {
     for (index, is_type) in [
         ("T", true),
@@ -380,6 +394,12 @@ fn an_index_is_a_type_argument_only_when_it_can_be_a_type() {
         ("map[string]p.T", true),
         ("/* x */ p.T", true),
         ("/* x */ k.id", false),
+        ("p.T[A]", true),
+        ("T[p.A]", true),
+        ("*p.T[map[string]A, B]", true),
+        ("cfg.order[i]", false),
+        ("order[cfg.i]", false),
+        ("*p.T[cfg.order[i]]", false),
         ("0", false),
     ] {
         let src = format!("package p\nfunc a() {{ one[{index}](); p.two[{index}]() }}\n");
@@ -460,4 +480,189 @@ fn a_wide_python_class_is_read_in_time() {
     assert_eq!(read(Lang::Python, &plain, true).defs.len(), 1);
     let members = format!("class A({}, Enum):\n    {fields}\n", list("B", ", "));
     assert_eq!(read(Lang::Python, &members, true).defs.len(), 10_001);
+}
+
+/// A line for every definition and call pattern of the queries in ripwire 0.7.1, with what it
+/// finds there. Left out are its patterns for imports and routes, and in Python those for `assert`
+/// (a call of `assert`, which nothing can define), `x[k]` and `self.x = ..` (not in its map).
+#[test]
+fn the_patterns_of_the_engine() {
+    type Rows = &'static [(&'static str, &'static str)];
+    let table: &[(&[Lang], Rows)] = &[
+        (
+            &[Lang::Rust],
+            &[
+                ("struct S;", "cls:S"),
+                ("enum E {}", "cls:E"),
+                ("union U { a: u8 }", "cls:U"),
+                ("type A = u8;", "cls:A"),
+                ("impl S { fn m() {} }", "method:m"),
+                ("fn f() {}", "fn:f"),
+                ("trait T {}", "iface:T"),
+                ("mod m {}", "other:m"),
+                ("macro_rules! m { () => {} }", "macro:m"),
+                ("const A: u8 = 1;", "var:A"),
+                ("impl S { const A: u8 = 1; }", "var:A"),
+                ("static A: u8 = 1;", "var:A"),
+                ("mod m { static A: u8 = 1; }", "var:A other:m"),
+                ("fn f() { t() }", "fn:f >t"),
+                ("fn f() { o.t() }", "fn:f >t"),
+                ("fn f() { o::t() }", "fn:f >t"),
+                ("fn f() { t::<u8>() }", "fn:f >t"),
+                ("fn f() { o::t::<u8>() }", "fn:f >t"),
+                ("fn f() { o.t::<u8>() }", "fn:f >t"),
+                ("fn f() { t!() }", "fn:f >t"),
+                ("fn f() { o::t!() }", "fn:f >t"),
+            ],
+        ),
+        (
+            &[Lang::Go],
+            &[
+                ("func f() {}", "fn:f"),
+                ("func (c C) m() {}", "method:m"),
+                ("type I interface{ m() }", "iface:I method:m"),
+                ("type D string", "type:D"),
+                ("type F func()", "functype:F"),
+                ("type A = string", "alias:A"),
+                ("type S struct{}", "struct:S"),
+                ("var a = 1", "var:a"),
+                ("var (\n\ta = 1\n\tb = 2\n)", "var:a var:b"),
+                ("const c = 1", "var:c"),
+                ("func f() { t() }", "fn:f >t"),
+                ("func f() { (t)() }", "fn:f >t"),
+                ("func f() { o.t() }", "fn:f >t"),
+                ("func f() { (o.t)() }", "fn:f >t"),
+            ],
+        ),
+        (
+            &[Lang::Python],
+            &[
+                ("A = 1", "var:A"),
+                ("a = 1", "var:a"),
+                ("class C: pass", "cls:C"),
+                ("def f(): pass", "fn:f"),
+                ("class C:\n    a: int = 1", "cls:C var:a"),
+                ("class C(Enum):\n    A = 1", "var:A cls:C"),
+                ("class C:\n    a = 1", "cls:C"),
+                ("class C:\n    a = lambda: 1", "cls:C fn:a"),
+                ("if x:\n    A = 1", "var:A"),
+                ("if x: pass\nelif y:\n    A = 1", "var:A"),
+                ("if x: pass\nelse:\n    A = 1", "var:A"),
+                ("try:\n    A = 1\nexcept E: pass", "var:A"),
+                ("try: pass\nexcept E:\n    A = 1", "var:A"),
+                ("try: pass\nexcept E: pass\nelse:\n    A = 1", "var:A"),
+                ("try: pass\nfinally:\n    A = 1", "var:A"),
+                ("A, B = 1, 2", "var:A var:B"),
+                ("def f(): t()", "fn:f >t"),
+                ("def f(): o.t()", "fn:f >t"),
+                (
+                    "class C:\n    def m(self):\n        self.x = 1",
+                    "cls:C fn:m",
+                ),
+            ],
+        ),
+        (
+            &[Lang::Js, Lang::Ts, Lang::Tsx],
+            &[
+                ("function f() {}", "fn:f"),
+                ("function* f() {}", "fn:f"),
+                ("class C {}", "cls:C"),
+                ("class C { m() {} }", "cls:C method:m"),
+                ("class C { #m() {} }", "method:#m cls:C"),
+                ("class C { m = () => {} }", "cls:C method:m"),
+                ("class C { #m = function () {} }", "method:#m cls:C"),
+                ("const f = () => {}", "fn:f"),
+                ("let f = function () {}", "fn:f"),
+                ("const MAX = 1", "var:MAX"),
+                ("export const MAX = 1", "var:MAX"),
+                (
+                    "const Sub = Base.extend(\"Sub\", { m() {} })",
+                    "cls:Sub method:m >extend",
+                ),
+                (
+                    "var Sub = Base.extend(\"Sub\", { m() {} })",
+                    "cls:Sub method:m >extend",
+                ),
+                (
+                    "const Sub = Base.extend(\"Other\", { m() {} })",
+                    "method:m >extend",
+                ),
+                ("const both = merge.extend({}, Sub)", ">extend"),
+                ("const Sub = Base.make(\"Sub\")", ">make"),
+                ("const Sub = Base.extend(\"Sub\", { m: 1 })", ">extend"),
+                ("function f() { t() }", "fn:f >t"),
+                ("function f() { o.t() }", "fn:f >t"),
+                ("class C { m() { this.#t() } }", "cls:C method:m >#t"),
+                ("function f() { new t() }", "fn:f >t"),
+                ("function f() { new o.t() }", "fn:f >t"),
+            ],
+        ),
+        (
+            &[Lang::Ts, Lang::Tsx],
+            &[
+                ("abstract class C {}", "cls:C"),
+                ("interface I {}", "iface:I"),
+                ("enum E { A }", "cls:E"),
+                ("type A = string", "struct:A"),
+                ("abstract class C { abstract m(): void }", "cls:C method:m"),
+                ("const f = (() => {}) as F", "fn:f"),
+                ("const f = (() => {}) satisfies F", "fn:f"),
+                ("function f(): void", "fn:f"),
+                ("interface I { m(): void }", "iface:I method:m"),
+                ("async function f() { await t<T>() }", "fn:f >t"),
+                ("async function f() { await o.t<T>() }", "fn:f >t"),
+                (
+                    "class C { async m() { await this.#t<T>() } }",
+                    "cls:C method:m >#t",
+                ),
+                ("function f() { !t<T>() }", "fn:f >t"),
+                ("function f() { !o.t<T>() }", "fn:f >t"),
+                ("class C { m() { !this.#t<T>() } }", "cls:C method:m >#t"),
+                ("async function f() { !await t<T>() }", "fn:f >t"),
+                ("async function f() { !await o.t<T>() }", "fn:f >t"),
+                ("async function f() { await await t<T>() }", "fn:f >t"),
+                ("async function f() { await await o.t<T>() }", "fn:f >t"),
+            ],
+        ),
+        (
+            &[Lang::Js, Lang::Tsx],
+            &[
+                ("function f() { return <T /> }", "fn:f >T"),
+                ("function f() { return <o.T /> }", "fn:f >T"),
+                ("function f() { return <T></T> }", "fn:f >T"),
+                ("function f() { return <o.T></o.T> }", "fn:f >T"),
+            ],
+        ),
+        (
+            &[Lang::Js],
+            &[
+                ("(function f() {})", "fn:f"),
+                ("(class C {})", "cls:C"),
+                ("var f = () => {}", "fn:f"),
+                ("o = { f: () => {} }", "fn:f"),
+                ("o = { f: function () {} }", "fn:f"),
+                ("exports.f = () => {}", "fn:f"),
+                ("module.exports.f = function () {}", "fn:f"),
+                ("C.prototype.m = function () {}", "method:m"),
+                ("var MAX = 1", "var:MAX"),
+                ("export var MAX = 1", "var:MAX"),
+                ("export var MAX = 1, MIN = () => {}", "var:MAX fn:MIN"),
+                ("export var small = 1", ""),
+                ("exports.f = function g() {}", "fn:g"),
+            ],
+        ),
+    ];
+    for (langs, rows) in table {
+        for (lang, (src, wanted)) in langs.iter().flat_map(|l| rows.iter().map(move |r| (*l, r))) {
+            let package = if lang == Lang::Go { "package p\n" } else { "" };
+            let file = read(lang, &format!("{package}{src}\n"), true);
+            let defs = file.defs.iter().map(|d| format!("{}:{}", d.kind, d.name));
+            let calls = file.calls.iter().map(|c| format!(">{}", c.name));
+            let mut found: Vec<String> = defs.chain(calls).collect();
+            let mut wanted: Vec<&str> = wanted.split_whitespace().collect();
+            found.sort();
+            wanted.sort();
+            assert_eq!(found, wanted, "{lang:?} {src}");
+        }
+    }
 }
