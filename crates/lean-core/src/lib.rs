@@ -157,7 +157,7 @@ pub(crate) fn git_full<S: AsRef<OsStr>>(
 }
 
 /// git's reason line: the `fatal:` (or `error:`) line, else the first non-empty line.
-pub(crate) fn git_reason(stderr: &str) -> String {
+pub fn git_reason(stderr: &str) -> String {
     let lines = || stderr.lines().map(str::trim).filter(|l| !l.is_empty());
     lines()
         .find(|l| l.starts_with("fatal:"))

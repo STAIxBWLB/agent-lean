@@ -10,7 +10,7 @@ use tree_sitter::{
     QueryCursorState, StreamingIterator, Tree,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
     Rust,
     Ts,
@@ -52,6 +52,14 @@ pub struct File {
 }
 
 impl Lang {
+    /// The language whose code can call this one by name: TypeScript and JavaScript are one.
+    pub fn family(self) -> Lang {
+        match self {
+            Lang::Tsx | Lang::Js => Lang::Ts,
+            lang => lang,
+        }
+    }
+
     pub fn of(path: &str) -> Option<Lang> {
         Some(match path.rsplit_once('.')?.1 {
             "rs" => Lang::Rust,

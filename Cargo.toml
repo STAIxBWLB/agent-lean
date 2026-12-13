@@ -9,6 +9,7 @@ rust-version = "1.93"
 license = "MIT"
 
 [workspace.dependencies]
+lean-code = { path = "crates/lean-code" }
 lean-core = { path = "crates/lean-core" }
 lean-engine = { path = "crates/lean-engine" }
 libc = "0.2"

@@ -18,8 +18,8 @@ pub struct Limits {
     pub stderr_bytes: usize,
 }
 
-/// The limits of `alean facts`: 30 s and 8 MiB.
-pub const FACTS_LIMITS: Limits = Limits {
+/// The limits of a quality run: 30 s and 8 MiB.
+pub const QUALITY_LIMITS: Limits = Limits {
     time: Duration::from_secs(30),
     stdout_bytes: 8 * 1024 * 1024,
     stderr_bytes: 64 * 1024,

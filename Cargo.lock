@@ -170,6 +170,7 @@ name = "lean-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "lean-code",
  "lean-core",
  "lean-engine",
  "serde",

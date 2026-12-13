@@ -1,4 +1,4 @@
-//! `alean`: lists a repository's marked shortcuts and runs the pinned ripwire engine.
+//! `alean`: code facts, a repository's marked shortcuts, and the pinned ripwire engine.
 
 use std::process::ExitCode;
 
@@ -15,7 +15,7 @@ mod rw;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser)]
-#[command(name = "alean", version = VERSION, about = "Repository shortcuts and the pinned ripwire engine")]
+#[command(name = "alean", version = VERSION, about = "Code facts, repository shortcuts and the pinned ripwire engine")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -35,7 +35,7 @@ enum Command {
     Block,
     /// Print Claude hook context without resolving the engine.
     Hook(hook::Args),
-    /// Checked facts from one engine run: at, callers, callees, pr-context.
+    /// Code facts read from the files git tracks: at, callers, callees, pr-context.
     Facts(facts::FactsArgs),
     /// Run the verified ripwire engine with the arguments unchanged.
     Rw(rw::RwArgs),
