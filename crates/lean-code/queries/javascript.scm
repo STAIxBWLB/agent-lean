@@ -1,3 +1,5 @@
+; The engine is the reference, not the grammar's tags.scm: `require` is a call like any other,
+; and `x.prototype.a = function b() {}` defines only `b`.
 (class_declaration name: (identifier) @name) @cls
 (field_definition property: [(property_identifier) (private_property_identifier)] @name value: [(arrow_function) (function_expression)]) @method
 (variable_declaration (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)]) @fn)
