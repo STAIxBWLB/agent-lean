@@ -74,7 +74,8 @@ check "missing binary normal command exits 3" "$( [ "$status" -eq 3 ] && [ ! -s 
 
 # The printed command is pasted into a shell, so it must work for any path.
 # shellcheck disable=SC2016 # the characters themselves
-odd=$work/'it'"'"'s "a" $HOME `id` \ ''*'"'"
+odd=$work/'it'"'"'s "a" $HOME `id` \ ''*'"'
+"
 mkdir -p "$odd/bin"
 cp "$launcher" "$odd/bin/alean"
 printf 'printf "stub ran\\n"\n' >"$odd/install.sh"

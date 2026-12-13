@@ -83,6 +83,7 @@ done
 stage=$data/.bundle-$$
 new=$data/bin/.alean-$$
 [ ! -e "$stage/placing" ] || die "$stage is in use; run this again"
+[ ! -e "$new" ] && [ ! -h "$new" ] || die "$new exists; run this again"
 placing=
 done_ok=
 cleanup() {
@@ -99,7 +100,7 @@ cleanup() {
       # Not replaced yet: a rename on one file system happens as a whole or not at all.
       [ ! -e "$data/$src" ] || continue
       if [ -e "$stage/old/$rel" ]; then
-        mv -f "$stage/old/$rel" "$data/$rel" || lost="$lost $rel"
+        mv -f "$stage/old/$rel" "$data/$rel" || [ ! -e "$stage/old/$rel" ] || lost="$lost $rel"
       elif [ -e "$stage/new-${rel#*/}" ]; then
         rm -f "$data/$rel"
       fi
@@ -117,7 +118,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 141' PIPE
 
-rm -rf "$stage" "$new"
+rm -rf "$stage"
 mkdir -m 700 "$stage" "$stage/old" "$stage/old/bin" "$stage/unpack"
 
 if [ -z "$archive" ]; then
@@ -167,18 +168,18 @@ done
 [ ! "$stage/unpack/LICENSE" -ef "$stage/unpack/alean" ] ||
   die "LICENSE and alean are one file in the archive; nothing was installed"
 
-# 4. The new alean runs here and is this version, with a minimal environment.
+# 4. The new alean runs in bin and is this version, with a minimal environment. bin may be a
+# link to another file system: one that runs no programs, or that a file enters only by a copy.
 chmod 755 "$stage/unpack/alean"
-got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$stage/unpack/alean" version 2>&1) ||
+mkdir -p "$data/bin"
+cp -p "$stage/unpack/alean" "$new"
+got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$new" version 2>&1) ||
   die "the new alean does not run: $got"
 [ "$got" = "alean $VERSION" ] || die "the new alean reports '$got', expected 'alean $VERSION'"
 
 # 5. Move into place, alean last. Each replaced file is kept until the end.
 # $data/LICENSE belongs to the engine: `alean engine install` writes it.
 chmod 644 "$stage/unpack/LICENSE"
-mkdir -p "$data/bin"
-# bin may be a link to another file system, so the new alean is renamed from inside it.
-cp -p "$stage/unpack/alean" "$new"
 pairs=".bundle-$$/unpack/LICENSE:LICENSE-alean bin/.alean-$$:bin/alean"
 # Keep a copy of each old file first; each new file then replaces its old one in one rename,
 # so the old installation stays whole until the last rename.

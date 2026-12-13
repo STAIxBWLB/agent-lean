@@ -19,6 +19,7 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     // HOME too: git reads `.config/git/ignore` there whatever the configuration says.
     let empty = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-home");
     c.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("XDG_CONFIG_HOME", &empty)
         .env("HOME", empty);

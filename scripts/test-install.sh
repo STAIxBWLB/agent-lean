@@ -213,6 +213,21 @@ if stopped fail "$work/dist/good3.tar.gz" && grep -q 'build 3' "$data/bin/alean"
   check "alean is replaced from inside bin" ok
 else check "alean is replaced from inside bin" no; fi
 
+# A bin directory on a file system that runs no programs, or that has no space left.
+for tool in cp 'chmod a-x'; do
+  cat >"$work/stopbin/cp" <<EOF
+#!/bin/sh
+case "\$*" in */bin/.alean-*) for f do :; done; /bin/cp "\$@" && chmod a-x "\$f" && [ "$tool" != cp ]; exit ;; esac
+exec /bin/cp "\$@"
+EOF
+  chmod 755 "$work/stopbin/cp"
+  before=$(snapshot)
+  if stopped fail "$work/dist/good2.tar.gz"; then check "bin refuses the new alean ($tool): refused" no
+  elif [ "$(snapshot)" = "$before" ] && no_staging; then check "bin refuses the new alean ($tool)" ok
+  else check "bin refuses the new alean ($tool)" no; fi
+done
+rm "$work/stopbin/cp"
+
 # A link in the place of a file is the person's own, so it is refused and stays.
 for f in LICENSE-alean bin/alean; do
   mv "$data/$f" "$work/target"

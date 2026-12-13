@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 mod common;
-use common::command;
+use common::{command, git_only_path};
 
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
@@ -111,6 +111,7 @@ fn alean(dir: &Path, args: &[&str]) -> Output {
     command(BIN)
         .args(args)
         .current_dir(dir)
+        .env("PATH", git_only_path())
         .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
         .output()
         .unwrap()
@@ -260,6 +261,7 @@ fn localized_git_still_reports_not_a_work_tree() {
     let out = command(BIN)
         .args(["debt", "--json"])
         .current_dir(&outside.0)
+        .env("PATH", git_only_path())
         .env("GIT_CEILING_DIRECTORIES", outside.0.parent().unwrap())
         .env("LC_ALL", "de_DE.UTF-8")
         .env("LANG", "de_DE.UTF-8")
