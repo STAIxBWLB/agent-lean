@@ -64,15 +64,19 @@ inside_repo() (
 usable_binary() (
   candidate=$1
   [ -f "$candidate" ] && [ -x "$candidate" ] || exit 1
-  given=$candidate
+  spelled=$candidate
+  given=$(physical_parent "$candidate") || exit 1
   resolved=$(resolve_file "$candidate") || exit 1
   [ -f "$resolved" ] && [ -x "$resolved" ] || exit 1
 
+  spelled_dir=${spelled%/*}
   given_dir=${given%/*}
   resolved_dir=${resolved%/*}
+  [ "$spelled_dir" != "$launcher_dir" ] || exit 1
   [ "$given_dir" != "$launcher_dir" ] || exit 1
   [ "$resolved_dir" != "$launcher_dir" ] || exit 1
   if [ -n "$repo_root" ]; then
+    inside_repo "$spelled" "$repo_root" && exit 1
     inside_repo "$given" "$repo_root" && exit 1
     inside_repo "$resolved" "$repo_root" && exit 1
   fi
@@ -124,7 +128,7 @@ fi
 if [ -z "$binary" ]; then
   if [ "${1:-}" = hook ]; then
     if [ "${2:-}" = session-start ]; then
-      printf '%s\n' '{"systemMessage":"alean is not installed. Use the included plugin installer to install it."}'
+      printf '%s\n' '{"systemMessage":"alean is not installed. Ask for `alean version` to be run; it prints the install command."}'
     fi
     exit 0
   fi

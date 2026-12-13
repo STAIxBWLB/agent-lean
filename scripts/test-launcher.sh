@@ -45,6 +45,7 @@ run_missing() {
   directory=$1
   path=$2
   log=$3
+  : >"$log"
   if (cd "$directory" && HOME="$work/home" XDG_DATA_HOME="$work/empty-xdg" \
     CALL_LOG="$log" LABEL=unexpected PATH="$path" "$shell" "$launcher" version \
     >"$work/out" 2>"$work/err"); then
@@ -59,7 +60,7 @@ no_binary_path=$work/empty:$sys_path
 if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" CLAUDE_CONFIG_DIR="$work/no-config" \
   PATH="$no_binary_path" "$shell" "$launcher" hook session-start \
   >"$work/out" 2>"$work/err"); then status=$?; else status=$?; fi
-expected='{"systemMessage":"alean is not installed. Use the included plugin installer to install it."}'
+expected='{"systemMessage":"alean is not installed. Ask for `alean version` to be run; it prints the install command."}'
 check "missing binary session-start fallback" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "$expected" ] && [ ! -s "$work/err" ] && [ ! -e "$work/no-xdg" ] && [ ! -e "$work/no-config" ] && [ ! -e "$work/home/.local" ] && [ -z "$(ls -A "$work/cwd")" ] && echo yes || echo no )"
 
 if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" CLAUDE_CONFIG_DIR="$work/no-config" PATH="$no_binary_path" \
@@ -111,6 +112,17 @@ make_echo_binary "$work/outside-bin/alean"
 ln -s "$work/outside-bin" "$repo_test/dir-link"
 if run_missing "$root" "$repo_test/dir-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "binary named through a repository symlink is skipped" "$result"
+
+alias_repo=$work/alias-repo
+mkdir -p "$alias_repo/.git" "$alias_repo/cwd" "$alias_repo/repo/bin"
+make_echo_binary "$work/alias-external/alean"
+ln -s "$work/alias-external/alean" "$alias_repo/repo/bin/alean"
+ln -s "$alias_repo" "$work/repo-parent"
+if run_missing "$alias_repo/cwd" "$work/repo-parent/repo/bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "symlinked parent spelling of repository binary is skipped" "$result"
+
+if run_missing "$alias_repo/cwd" "$work/repo-parent/../repo-parent/repo/bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "parent/../parent spelling of repository binary is skipped" "$result"
 
 if run_missing "$root" ".test-launcher-$$/direct:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "relative PATH entry is skipped" "$result"

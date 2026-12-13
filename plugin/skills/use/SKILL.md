@@ -12,4 +12,4 @@ Use the narrowest command that answers the question:
 
 `floor` is a lower bound, never a total. `unknown`, `truncated`, `partial`, and `symbol-not-found` do not mean none; `symbol-not-found` only means no definition was found. Check the source before stating a result as fact.
 
-If alean or a command is missing, report the exact error and stop. Do not infer absence, invent a replacement command, run an installer, or change files.
+If alean is missing, pass its printed install command to the person; do not run it. If another command is missing, report the exact error. Do not infer absence, invent a replacement command, or change files.

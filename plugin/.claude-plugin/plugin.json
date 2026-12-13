@@ -4,6 +4,5 @@
   "description": "Checked code facts and read-only repository guidance.",
   "author": {
     "name": "agent-lean maintainers"
-  },
-  "hooks": "./hooks/hooks.json"
+  }
 }
