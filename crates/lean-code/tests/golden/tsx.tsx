@@ -1,0 +1,8 @@
+export function Comp() { return null; }
+export function Parent() { return null; }
+export function go() {}
+export const App = () => <Parent a={go()}><div onClick={() => go()} /><Comp /><ns.Comp /></Parent>;
+function Plain() { return <Comp />; }
+function Member() { return <ns.Parent>x</ns.Parent>; }
+const top = <Comp />;
+class View { render() { return <Parent>{this.part()}</Parent>; } part() { return null; } }

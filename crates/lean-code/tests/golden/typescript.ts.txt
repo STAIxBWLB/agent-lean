@@ -1,0 +1,99 @@
+# The engine names a caller inside a type `Type.name`; here the name is plain.
+def 1-1 cls E
+def 2-2 cls DE
+def 3-3 fn inNs
+def 3-3 var IN_NS
+def 4-4 fn extFn
+def 5-14 cls Abs
+def 6-6 method foo
+def 7-7 method bar
+def 8-8 method #priv
+def 10-10 method g
+def 11-11 method constructor
+def 15-15 iface I
+def 15-15 method meth
+def 16-16 struct Obj
+def 16-16 method tm
+def 17-17 struct Fn
+def 20-20 var UPPER
+def 22-22 var EXPORTED
+def 25-25 fn letFn
+def 27-27 fn namedFn
+def 30-30 fn typed
+def 31-31 fn CONST_FN
+def 33-33 var WRAPPED
+def 34-34 method m
+def 38-44 fn outer
+def 40-40 fn nested
+def 41-41 fn arrow
+def 42-42 cls Local
+def 43-43 struct LT
+def 45-45 fn over
+def 46-46 fn over
+def 47-47 fn over
+def 48-48 fn declared
+def 50-50 fn generator
+def 52-52 fn t01
+def 53-53 fn t02
+def 54-54 fn t03
+def 55-55 fn t04
+def 56-56 fn t05
+def 57-57 fn t06
+def 58-58 cls T07
+def 59-59 cls T08
+def 60-60 fn t09
+def 61-61 fn t10
+def 62-62 fn t11
+def 63-63 fn t12
+def 64-64 fn t13
+def 65-65 fn t14
+def 66-66 fn t15
+def 67-67 fn t16
+def 68-68 fn t17
+def 69-69 fn t18
+def 71-71 fn uPlain
+def 72-72 fn uMethod
+def 73-73 fn uOptional
+def 74-74 fn uChain
+def 75-75 fn uTagged
+def 76-76 fn uValue
+def 77-77 fn uNew
+def 78-78 fn uNewMember
+def 79-79 fn uParenthesised
+def 80-80 fn uNonNull
+def 81-81 fn uTyped
+def 82-82 fn uIndex
+def 83-83 fn uArrow
+def 84-84 fn uNested
+def 84-84 fn inNested
+def 86-86 cls U
+def 86-86 method uThis
+def 86-86 method uField
+def 87-87 var U_MEMO
+def 91-91 var SCOPED_OUT
+def 97-97 fn castAs
+def 98-98 fn castSatisfies
+call 32 plain memo in -
+call 33 plain memo in WRAPPED
+call 71 plain t01 in uPlain
+call 72 recv t02 in uMethod
+call 73 recv t03 in uOptional
+call 74 recv t04 in uChain
+call 75 plain t05 in uTagged
+call 76 plain run in uValue
+call 77 plain T07 in uNew
+call 78 recv T08 in uNewMember
+call 81 plain t11 in uTyped
+call 83 plain t13 in uArrow
+call 84 plain t14 in inNested
+call 84 plain inNested in uNested
+call 85 plain test in -
+call 85 plain t15 in -
+call 86 own t16 in uThis
+call 86 recv t16 in uThis
+call 86 plain t17 in uField
+call 86 plain t18 in U
+call 87 plain memo in U_MEMO
+call 87 plain t18 in U_MEMO
+call 97 plain one in castAs
+call 98 plain two in castSatisfies

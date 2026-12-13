@@ -1,0 +1,83 @@
+# The engine lists no caller for most `recv` and `own` calls; here each one is kept.
+# The engine names a caller inside a type `Type::name`; here the name is plain.
+def 2-2 cls S
+def 3-3 cls Tuple
+def 4-4 cls E
+def 5-5 cls Un
+def 6-6 cls Alias
+def 7-12 iface Tr
+def 9-9 method provided
+def 10-10 var TC
+def 14-14 method required
+def 15-15 var TC
+def 16-16 cls At
+def 18-18 var C
+def 19-19 var ST
+def 20-20 fn constant
+def 21-21 fn later
+def 22-22 fn foreign
+def 25-25 var EXT
+def 27-29 macro mac
+def 30-35 other inline
+def 31-31 method in_mod
+def 32-34 other deep
+def 33-33 method in_deep
+def 36-36 other file
+def 37-42 fn outer
+def 38-38 fn nested
+def 40-40 cls InFn
+def 46-46 fn with_attributes
+def 48-48 fn a01
+def 49-49 fn a02
+def 50-50 fn a03
+def 51-51 fn a04
+def 52-52 fn a05
+def 53-53 fn a06
+def 54-54 fn a07
+def 55-55 fn a08
+def 56-56 fn a09
+def 57-57 fn a10
+def 58-58 fn a11
+def 59-59 fn a12
+def 60-60 fn a13
+def 61-61 fn a14
+def 62-62 cls A15
+def 63-63 cls A16
+def 65-65 fn u_plain
+def 66-66 fn u_method
+def 67-67 fn u_path
+def 68-68 fn u_trait_path
+def 69-69 fn u_turbofish
+def 70-70 fn u_turbofish_method
+def 71-71 fn u_in_macro
+def 72-72 fn u_value
+def 73-73 fn u_closure
+def 74-74 fn u_parenthesised
+def 75-75 fn u_tuple
+def 76-76 fn u_literal
+def 77-77 fn u_macro
+def 78-78 var U_CONST
+def 80-80 method u_self
+def 84-84 fn u_attribute
+call 65 plain a01 in u_plain
+call 66 recv a02 in u_method
+call 67 recv a03 in u_path
+call 68 recv a04 in u_trait_path
+call 69 plain a05 in u_turbofish
+call 69 recv a05 in u_turbofish
+call 70 recv a06 in u_turbofish_method
+call 71 plain println in u_in_macro
+call 71 plain a07 in u_in_macro
+call 71 plain vec in u_in_macro
+call 71 recv a08 in u_in_macro
+call 71 recv a09 in u_in_macro
+call 72 plain run in u_value
+call 72 recv map in u_value
+call 73 plain a11 in u_closure
+call 75 plain A15 in u_tuple
+call 77 plain mac in u_macro
+call 77 recv mac in u_macro
+call 78 plain a13 in U_CONST
+call 80 own required in u_self
+call 80 own u_self in u_self
+call 80 recv a14 in u_self
