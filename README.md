@@ -227,9 +227,10 @@ scripts/check.sh
 
 ## Credits
 
-- [ponytail](https://github.com/DietrichGebert/ponytail) (MIT): the `ponytail:`
-  marker, the idea of the rules and the review vocabulary (`delete`, `stdlib`,
-  `native`, `yagni`, `shrink`).
+- [ponytail](https://github.com/DietrichGebert/ponytail) (MIT, Copyright (c)
+  2026 DietrichGebert): the `ponytail:` marker, the idea of the rules and the
+  review vocabulary (`delete`, `stdlib`, `native`, `yagni`, `shrink`). The full
+  notice is in `plugin/LICENSE`.
 - [ripwire](https://github.com/redhat-et/ripwire) (Apache-2.0): the code facts.
   The release archives carry its binary unchanged, with its license.
 
