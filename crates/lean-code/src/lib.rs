@@ -1,6 +1,6 @@
 //! Definitions and call references from source text, one file at a time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -784,7 +784,8 @@ fn after_space(mut src: &str) -> &str {
 }
 
 /// Go: whether what `f[i]()` has in the brackets can be a type, so that the call is one of `f`: a
-/// name, also one that a package exports, behind `*` or in brackets, or what only a type has.
+/// name, also one that a package exports, behind `*` or in brackets, or what only a type has. A
+/// plain name counts as a type: that `i` is a variable in `handlers[i]()` is for scopes to tell.
 fn go_type(n: Node, src: &str) -> bool {
     let mut left = vec![n];
     while let Some(n) = left.pop() {
@@ -855,11 +856,46 @@ fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
     }
 }
 
+/// Python: whether the lines have so many different indents that the grammar's scanner could write
+/// past its 1024 bytes of state, on which the process aborts. It holds two bytes, up to 255 open
+/// strings and two bytes for each level, and a level is always wider than the one before it, so
+/// there are no more levels than widths. Widths are counted as the scanner does, or too many.
+// ponytail: goes when tree-sitter-python (0.25.0) checks for both bytes of a level.
+fn too_many_indents(src: &str) -> bool {
+    let mut widths = HashSet::new();
+    let (mut width, mut at_start) = (0u16, true);
+    let mut bytes = src.bytes().peekable();
+    while let Some(c) = bytes.next() {
+        match c {
+            b' ' => width = width.wrapping_add(1),
+            b'\t' => width = width.wrapping_add(8),
+            // A NUL ends a comment for the scanner, which then counts on in the line.
+            b'\n' | b'\r' | b'\x0c' | 0 => (width, at_start) = (0, true),
+            // The next line goes on with the count.
+            b'\\' if at_start => {
+                bytes.next_if_eq(&b'\r');
+                bytes.next_if_eq(&b'\n');
+            }
+            _ => {
+                if at_start && width > 0 {
+                    widths.insert(width);
+                }
+                at_start = false;
+            }
+        }
+    }
+    widths.len() > (1024 - 2 - 255) / 2
+}
+
 /// Read one file, its calls only when asked. Syntax errors leave holes, never a failure; `None`
-/// means the file was not read to its end by `until`. Sorting the rows is not cut short: it ran
-/// up to half a second past `until` on 8 MiB of nothing but calls. Not found, as by the engine: a
-/// call under tens of thousands of nested expressions.
+/// means the file was not read to its end by `until`, or, before that, that it is Python with more
+/// than 383 different indents, which the grammar cannot hold. Sorting the rows is not cut short: it
+/// ran up to half a second past `until` on 8 MiB of nothing but calls. Not found, as by the engine:
+/// a call under tens of thousands of nested expressions.
 pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<File> {
+    if lang == Lang::Python && too_many_indents(src) {
+        return None;
+    }
     let (language, query) = lang.compiled(with_calls);
     let mut parser = Parser::new();
     parser.set_language(language).expect("a supported grammar");

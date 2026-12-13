@@ -56,9 +56,9 @@ fn every_fixture_matches_its_list() {
             .collect();
         if std::env::var("BLESS").is_ok_and(|v| v == "1") {
             std::fs::write(&list, format!("{notes}{got}")).unwrap();
-            continue;
+        } else {
+            assert_eq!(old, format!("{notes}{got}"), "{name}");
         }
-        assert_eq!(old, format!("{notes}{got}"), "{name}");
         // Without the calls the definitions stay the same.
         assert_eq!(
             read(lang, &src, false).defs,
@@ -198,6 +198,28 @@ fn deep_nesting_ends_in_time() {
     let until = start + Duration::from_millis(200);
     assert!(lean_code::read(Lang::Ts, &nest(1_000_000), true, until).is_none());
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// The grammar's scanner aborts the process when its state, two bytes for each indent and one for
+/// each open string, runs over: here from 511 indents with an odd number of strings.
+#[test]
+fn python_with_more_indents_than_the_grammar_holds_is_not_read() {
+    let nested = |levels: usize, strings: usize, space: &str| {
+        let ifs: String = (0..levels)
+            .map(|i| format!("{}if x:\n", space.repeat(i)))
+            .collect();
+        let held = format!("{}1{}", "f'{".repeat(strings), "}'".repeat(strings));
+        let src = format!("def h(): pass\n{ifs}{}g({held})\n", space.repeat(levels));
+        let until = Instant::now() + Duration::from_secs(60);
+        lean_code::read(Lang::Python, &src, true, until)
+    };
+    for strings in [0, 1, 2, 255, 300] {
+        let file = nested(383, strings, " ").expect("as many as it holds");
+        assert!(file.defs.iter().any(|d| d.name == "h"), "{strings}");
+        for (levels, space) in [(384, " "), (511, " "), (600, "\t"), (512, "\\\n ")] {
+            assert!(nested(levels, strings, space).is_none(), "{levels}");
+        }
+    }
 }
 
 /// The names of the calls, in order.
@@ -465,6 +487,8 @@ fn an_index_is_a_type_argument_only_when_it_can_be_a_type() {
         ("order[cfg.i]", false),
         ("*p.T[cfg.order[i]]", false),
         ("0", false),
+        // Also where `i` is a variable: telling that needs scopes.
+        ("i", true),
     ] {
         let src = format!("package p\nfunc a() {{ one[{index}](); p.two[{index}]() }}\n");
         let calls = called(Lang::Go, &src);
