@@ -6,7 +6,6 @@
 
 use std::fmt::Write;
 use std::path::Path;
-
 use std::time::{Duration, Instant};
 
 use lean_code::{File, Lang};
@@ -108,6 +107,32 @@ fn a_syntax_error_leaves_the_rest() {
         "호출"
     );
     read(Lang::Ts, "\u{0}\u{1}((((((\n\"", true);
+}
+
+#[test]
+fn a_call_on_the_object_itself_in_any_layout() {
+    let rust = "fn f(&self) {
+        self . a(); self\n.b(); Self :: c(); self./* x */d(); self.e::<T>(); Self::g::<T>();
+        m!(self . h(), Self::i(), self\n.j /* ( */ ());
+        myself.k(); self.x.l(); self::n(); m!(myself.o(), self.x.p(), self::q(), r /* x */ ());
+    }";
+    let ts = "this . a(); this\n.b(); this?.c(); this.x.k(); notthis.l();";
+    let python = "self . a()\ncls.b()\n(self\n.c())\nself.x.k()\nmyself.l()\n";
+    for (lang, src, own) in [
+        (Lang::Rust, rust, "abcdeghij"),
+        (Lang::Ts, ts, "abc"),
+        (Lang::Python, python, "abc"),
+    ] {
+        let calls = read(lang, src, true).calls;
+        let names = |own| -> String {
+            let some = calls.iter().filter(|c| c.receiver && c.own == own);
+            some.map(|c| c.name.as_str()).collect()
+        };
+        assert_eq!(names(true), own);
+        let other = if lang == Lang::Rust { "klnopq" } else { "kl" };
+        assert_eq!(names(false), other);
+        assert!(lang != Lang::Rust || calls.iter().any(|c| c.name == "r" && !c.receiver));
+    }
 }
 
 #[test]

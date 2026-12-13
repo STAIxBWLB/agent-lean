@@ -18,6 +18,10 @@
 (call_expression function: (generic_function function: (identifier) @call))
 (call_expression function: (generic_function function: (field_expression field: (field_identifier) @recv)))
 (call_expression function: (generic_function function: (scoped_identifier name: (identifier) @recv)))
+(call_expression function: (field_expression value: (self) field: (field_identifier) @own))
+(call_expression function: (scoped_identifier path: (identifier) @_self name: (identifier) @own) (#eq? @_self "Self"))
+(call_expression function: (generic_function function: (field_expression value: (self) field: (field_identifier) @own)))
+(call_expression function: (generic_function function: (scoped_identifier path: (identifier) @_self name: (identifier) @own)) (#eq? @_self "Self"))
 (macro_invocation macro: (identifier) @call)
 (macro_invocation macro: (scoped_identifier name: (identifier) @recv))
 ; A macro's arguments and body hold tokens, no syntax: see `token_calls`.

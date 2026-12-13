@@ -1,6 +1,5 @@
 //! Definitions and call references from source text, one file at a time.
 
-use std::cell::Cell;
 use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -97,7 +96,7 @@ impl Lang {
             };
             let mut query = Query::new(&lang, &query).expect("the query fits its grammar");
             if !calls {
-                for c in ["call", "recv", "tokens"] {
+                for c in ["call", "recv", "own", "tokens"] {
                     query.disable_capture(c);
                 }
                 for i in 0..query.pattern_count() {
@@ -164,18 +163,38 @@ fn python_assignment(n: Node, kind: &str) -> bool {
     kind == "var" && up(outer, &["module"]).is_some()
 }
 
+/// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum How {
+    Plain,
+    Receiver,
+    Own,
+}
+
 /// Rust: the names before a "(" among a macro's tokens. A cursor keeps this linear: a query on
 /// `token_tree`, or a step to a parent, costs more with every level of nesting.
-fn token_calls<'t>(tokens: Node<'t>, src: &str, found: &mut Vec<(Node<'t>, bool)>) {
+fn token_calls<'t>(tokens: Node<'t>, src: &str, found: &mut Vec<(Node<'t>, How)>) {
     let mut at = tokens.walk();
+    // The three tokens before this one, the nearest first.
+    let mut last: [Option<Node>; 3] = [None; 3];
+    let text = |n: Option<Node>| n.map_or("", |n| &src[n.byte_range()]);
     loop {
         let n = at.node();
-        if n.kind() == "identifier" && src[n.end_byte()..].trim_start().starts_with('(') {
-            let before = src[..n.start_byte()].trim_end();
-            found.push((n, before.ends_with('.') || before.ends_with("::")));
-        }
-        if at.goto_first_child() {
+        // A comment can hold tokens of its own.
+        let comment = n.kind().ends_with("_comment");
+        if !comment && at.goto_first_child() {
             continue;
+        }
+        if !comment {
+            if let Some(name) = last[0].filter(|l| n.kind() == "(" && l.kind() == "identifier") {
+                let how = match (text(last[2]), text(last[1])) {
+                    ("self", ".") | ("Self", "::") => How::Own,
+                    (_, "." | "::") => How::Receiver,
+                    _ => How::Plain,
+                };
+                found.push((name, how));
+            }
+            last = [Some(n), last[0], last[1]];
         }
         while !at.goto_next_sibling() {
             if !at.goto_parent() {
@@ -191,10 +210,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     let (language, query) = lang.compiled(with_calls);
     let mut parser = Parser::new();
     parser.set_language(language).expect("a supported grammar");
-    let late = Cell::new(false);
     let check = || {
-        late.set(Instant::now() >= until);
-        if late.get() {
+        if Instant::now() >= until {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -210,8 +227,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     let text = |n: Node| src[n.byte_range()].to_string();
     // (start of the name, definition)
     let mut defs: Vec<(usize, Def)> = Vec::new();
-    // (name, whether it has a receiver)
-    let mut called: Vec<(Node, bool)> = Vec::new();
+    let mut called: Vec<(Node, How)> = Vec::new();
     let mut cursor = QueryCursor::new();
     let mut querying = |_: &QueryCursorState| check();
     let mut matches = cursor.matches_with_options(
@@ -225,8 +241,9 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         for c in m.captures() {
             match names[c.index as usize] {
                 "name" => name.push(c.node),
-                "call" => called.push((c.node, false)),
-                "recv" => called.push((c.node, true)),
+                "call" => called.push((c.node, How::Plain)),
+                "recv" => called.push((c.node, How::Receiver)),
+                "own" => called.push((c.node, How::Own)),
                 "tokens" => token_calls(c.node, src, &mut called),
                 helper if helper.starts_with('_') => {}
                 kind => def = Some((c.node, kind)),
@@ -249,22 +266,18 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             ));
         }
     }
-    drop(matches);
-    if late.get() {
-        return None;
-    }
     defs.sort_by_key(|(at, d)| (*at, rank(d.kind)));
     defs.dedup_by_key(|(at, _)| *at);
     let mut defs: Vec<Def> = defs.into_iter().map(|(_, d)| d).collect();
     defs.sort_by_key(|d| (d.span.start, std::cmp::Reverse(d.span.end)));
 
-    called.sort_by_key(|(n, _)| n.start_byte());
+    called.sort_by_key(|(n, how)| (n.start_byte(), std::cmp::Reverse(*how)));
     called.dedup_by_key(|(n, _)| n.start_byte());
     // Definitions nest, so a stack of the open ones gives the innermost.
     let (mut open, mut next): (Vec<usize>, usize) = (Vec::new(), 0);
     let calls = called
         .into_iter()
-        .map(|(n, receiver)| {
+        .map(|(n, how)| {
             let at = n.start_byte();
             while next < defs.len() && defs[next].span.start <= at {
                 while open
@@ -281,14 +294,13 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             }
             Call {
                 name: text(n),
-                receiver,
-                own: ["this.", "self.", "Self::", "cls."]
-                    .iter()
-                    .any(|o| src[..at].ends_with(o)),
+                receiver: how != How::Plain,
+                own: how == How::Own,
                 line: n.start_position().row + 1,
                 inside: open.last().copied(),
             }
         })
         .collect();
-    Some(File { defs, calls })
+    // Also late when the query was cut short.
+    (Instant::now() < until).then_some(File { defs, calls })
 }
