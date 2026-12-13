@@ -248,8 +248,8 @@ struct Text {
     whole: String,
     before: usize,
     tree: Tree,
-    /// Where in the piece the part begins that is to be read apart from this one.
-    rest: Option<usize>,
+    /// Where in the piece the parts are that are to be read apart from this one.
+    rest: Vec<Range<usize>>,
 }
 
 /// So many macros or brackets in one another are read as code, deeper ones as bare tokens: each
@@ -321,7 +321,7 @@ fn around(parser: &mut Parser, [start, held, end]: [&str; 3], until: Instant) ->
         whole,
         before,
         tree,
-        rest: None,
+        rest: Vec::new(),
     })
 }
 
@@ -339,8 +339,9 @@ impl Text {
     }
 }
 
-/// What a macro holds, read as Rust: a list of expressions, statements, or for `matches!` a
-/// `match` with one arm. `None` when `until` passed, `Some(None)` when it is no such code.
+/// What a macro holds, read as Rust: a list of expressions, statements, or for `matches!` the
+/// pattern as an arm of a `match`, the value and the message left to be read apart. `None` when
+/// `until` passed, `Some(None)` when it is no such code.
 fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<Option<Text>> {
     let mut clean = |parts| {
         let text = around(parser, parts, until)?;
@@ -386,7 +387,7 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
         if !to_try(at) {
             break;
         }
-        let code = around(parser, ["fn f(){match ", &held[..at], "{}}"], until)?;
+        let code = around(parser, ["fn f(){match (", &held[..at], "){}}"], until)?;
         if !code.tree.root_node().has_error() {
             value = Some(at);
             break;
@@ -397,14 +398,17 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
     };
     // .. and the pattern at the end, or at a comma that a message follows.
     let after = commas.iter().copied().filter(|at| *at > value);
+    let blank = |b: u8| if b == b'\n' { '\n' } else { ' ' };
+    let blank: String = held[..=value].bytes().map(blank).collect();
     for to in [end].into_iter().chain(after) {
         if to < end && !to_try(to) {
             break;
         }
-        let arm = [&held[..value], "{", &held[value + 1..to]].concat();
-        let mut text = around(parser, ["fn f(){match ", &arm, "=>{}}}"], until)?;
+        let arm = blank.clone() + &held[value + 1..to];
+        let mut text = around(parser, ["fn f(){match x{", &arm, "=>{}}}"], until)?;
         if !text.tree.root_node().has_error() {
-            text.rest = (to < end).then_some(to + 1);
+            text.rest.push(0..value);
+            text.rest.extend((to < end).then_some(to + 1..held.len()));
             return Some(Some(text));
         }
     }
@@ -520,9 +524,9 @@ fn token_calls(
     };
     let mut at = tokens.walk();
     at.goto_first_child();
-    // The four tokens before this one, the nearest first. For `(*self)` and `<Self as T>` it is
+    // The five tokens before this one, the nearest first. For `(*self)` and `<Self as T>` it is
     // the `self` in it.
-    let mut last: [Option<Node>; 4] = [None; 4];
+    let mut last: [Option<Node>; 5] = [None; 5];
     // The name of `f::<T>`, or the `Self` of `<Self as T>`, and how many "<" are still open.
     let mut generic: Option<((Node, Option<How>), usize)> = None;
     // How much was found before what may prove to be a pattern, and whether that has ended.
@@ -531,12 +535,14 @@ fn token_calls(
     let mut declares = false;
     let text = |n: Option<Node>| n.map_or("", |n| &whole[n.byte_range()]);
     // The token `i` back, when it can name a function; no `How` for an interpolated name.
-    let name = |last: &[Option<_>; 4], i: usize| {
+    let name = |last: &[Option<_>; 5], i: usize| {
         let (by, of) = (text(last[i + 1]), text(last.get(i + 2).copied().flatten()));
         let n: Node = last[i].filter(|n: &Node| n.kind() == "identifier")?;
+        // `$self` is whatever the macro is given.
+        let given = matches!(text(last.get(i + 3).copied().flatten()), "$" | "#");
         let how = match (of, by) {
             (_, "$" | "#") => None,
-            ("self", ".") | ("Self", "::") => Some(How::Own),
+            ("self", ".") | ("Self", "::") if !given => Some(How::Own),
             (_, "." | "::") => Some(How::Receiver),
             _ => Some(How::Plain),
         };
@@ -578,7 +584,8 @@ fn token_calls(
                 // Not what a call is given: `f(self).g()`, `x.0(self).g()`, `m!{}(self).g()`.
                 stands_for = held_self(parser, n, whole, until).unwrap_or(n);
             }
-            let of = by_macro.map_or("", |(n, _)| text(Some(n)));
+            let known = by_macro.filter(|(_, how)| how.is_some()); // not `$cfg!(..)`
+            let of = known.map_or("", |(n, _)| text(Some(n)));
             let attribute = first == b'['
                 && (text(last[0]) == "#" || (text(last[0]), text(last[1])) == ("!", "#"));
             if let Some(held) = Held::by(of).filter(|_| !attribute) {
@@ -641,7 +648,7 @@ fn token_calls(
                 }
                 _ => None,
             };
-            last = [Some(stands_for), last[0], last[1], last[2]];
+            last = [Some(stands_for), last[0], last[1], last[2], last[3]];
         }
         if enter && at.goto_first_child() {
             continue;
@@ -759,10 +766,10 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             1..=DEPTH => as_code(&mut parser, held, piece.held, until)?,
             _ => None,
         };
-        if let Some(rest) = text.as_ref().and_then(|text| text.rest) {
+        for part in text.iter().flat_map(|text| &text.rest) {
             todo.push(Piece {
-                at: piece.at.start + rest..piece.at.end,
-                row: piece.row + held[..rest].matches('\n').count(),
+                at: piece.at.start + part.start..piece.at.start + part.end,
+                row: piece.row + held[..part.start].matches('\n').count(),
                 depth: piece.depth,
                 held: Held::Code,
             });

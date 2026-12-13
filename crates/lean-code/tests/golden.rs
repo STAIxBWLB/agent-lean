@@ -239,6 +239,15 @@ fn a_macro_gives_its_calls_and_no_patterns() {
         ("matches!(a(), P(_), /* P(_), */)", "matches a"),
         ("matches!(a(), P(_) // , P(_)\n)", "matches a"),
         ("matches!(a(\"1,2,3,4,5,6,7,8,9\"), P(_))", "matches a"),
+        ("matches!(S { v: v }.v, P(_))", "matches"),
+        (
+            "assert_matches!(S { v: a() }.b(), P(x) if c(x), \"\", d())",
+            "assert_matches a b c d",
+        ),
+        (
+            "m!(=> $cfg!(a()), cfg!(b()), $(matches!(S { v: c() }, P(_)))*)",
+            "m a cfg matches c",
+        ),
         (
             "matches!(a::<A, B, C, D, E, F, G, H, I, J>(), P(_),)",
             "matches a",
@@ -297,17 +306,20 @@ fn the_object_itself_where_a_macro_holds_no_code() {
         (*self /* x */).f::<T>(), !(*self).g(), <Self as T>::h(), <Self>::i(), <Self as A<B>>::j(),
         x > (*self).k(), (self as *const T).l(), (self as &T<U>).m(), ((self as A) as B).n(),
         (*self as <T as U>::V).o(),
-        return (self).p(), if (self).q() {}, &mut (self).r()";
+        return (self).p(), if (self).q() {}, &mut (self).r(), self.s(), Self::t(),
+        self.u::<T>(), Self::v::<T>()";
     let other = "(*other).a(), (&self.x).b(), f(self).c(), (self, x).d(), <T as Self>::e(),
         x[0](self).f(), m!(self).g(), f::<T>(self).h(), (self as T + 1).i(), (-self).j(),
         <T<Self> as U>::k(), (*self).x.l(), f(x)(self).m(), <Vec<Self>>::n(),
         1 < Self::X && f::<T>(), <T>::o(), (self as i32 * 2).p(), (self as i32 & 1).q(),
         (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t(), #g(self).u(), $g(self).v(), #g::<T>(self).w(),
         x.0(self).x(), x.0.1(self).y(), m!{}(self).z(), {x}(self).a(), (self)(self).b(),
-        x.await(self).c(), u8(self).d(), self(self).e()";
+        x.await(self).c(), u8(self).d(), self(self).e(),
+        $self.f(), #self.g(), $Self::h(), #Self::i::<T>(), $self.j::<T>(), <$Self as T>::k(),
+        <#Self>::l(), ($self).m(), (*#self).n(), ($self as T).o()";
     for (held, is_own, names) in [
-        (own, true, "abcdefghijklmnopqr"),
-        (other, false, "abcdefghijklmnopqrstuvwxyzabcde"),
+        (own, true, "abcdefghijklmnopqrstuv"),
+        (other, false, "abcdefghijklmnopqrstuvwxyzabcdefghijklmno"),
     ] {
         let src = format!("fn f(&self) {{ json!({{\"x\": [=> {held}]}}); }}");
         let file = read(Lang::Rust, &src, true);
