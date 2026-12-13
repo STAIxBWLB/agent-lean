@@ -69,8 +69,19 @@ check "missing binary subagent-start is silent" "$( [ "$status" -eq 0 ] && [ ! -
 
 if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
   "$shell" "$launcher" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
-expected_error=$(printf 'alean is not installed. Run: sh "%s/plugin/install.sh"' "$root")
+expected_error=$(printf "alean is not installed. Run: sh '%s/plugin/install.sh'" "$root")
 check "missing binary normal command exits 3" "$( [ "$status" -eq 3 ] && [ ! -s "$work/out" ] && [ "$(cat "$work/err")" = "$expected_error" ] && echo yes || echo no )"
+
+# The printed command is pasted into a shell, so it must work for any path.
+# shellcheck disable=SC2016 # the characters themselves
+odd=$work/'it'"'"'s "a" $HOME `id` \ ''*'"'"
+mkdir -p "$odd/bin"
+cp "$launcher" "$odd/bin/alean"
+printf 'printf "stub ran\\n"\n' >"$odd/install.sh"
+if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
+  "$shell" "$odd/bin/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+sed 's/^alean is not installed. Run: //' "$work/err" >"$work/pasted"
+check "printed install command is safe to paste" "$( [ "$status" -eq 3 ] && [ "$("$shell" "$work/pasted" 2>&1)" = "stub ran" ] && echo yes || echo no )"
 
 data_bin=$work/data-xdg/alean/bin/alean
 path_bin=$work/path-bin/alean

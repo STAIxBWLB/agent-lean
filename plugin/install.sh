@@ -82,19 +82,27 @@ cleanup() {
   # Nothing may end the restoring early, not even a message that nobody reads.
   trap '' PIPE
   set +e
+  lost=
   if [ -z "$done_ok" ]; then
     # Put back every file this run replaced, and remove the ones it added.
     for pair in $placing; do
       src=${pair%%:*} rel=${pair#*:}
       if [ -e "$stage/old/$rel" ]; then
-        mv -f "$stage/old/$rel" "$data/$rel" || say "could not restore $data/$rel"
+        mv -f "$stage/old/$rel" "$data/$rel" || lost="$lost $rel"
       elif [ ! -e "$stage/unpack/$src" ] && [ -e "$stage/new-$src" ]; then
         rm -f "$data/$rel"
       fi
     done
     [ "$status" -ne 0 ] || status=1
   fi
-  rm -rf "$stage"
+  if [ -n "$lost" ]; then
+    # The only copies: keep them under a name that the next run does not remove.
+    kept=$data/kept-$(date +%Y%m%d%H%M%S)-$$
+    if mv "$stage/old" "$kept"; then rm -rf "$stage"; else kept=$stage/old; fi
+    for rel in $lost; do say "could not restore $data/$rel; the old file is $kept/$rel"; done
+  else
+    rm -rf "$stage"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -163,8 +171,14 @@ got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$stage/unpack/alean" vers
 # $data/LICENSE belongs to the engine: `alean engine install` writes it.
 chmod 644 "$stage/unpack/LICENSE"
 mkdir -p "$data/bin"
-mount_of() { df -P "$1" | awk 'NR == 2 { print $NF }'; }
-[ "$(mount_of "$data")" = "$(mount_of "$data/bin")" ] ||
+# The device and the mount point, either of which may hold spaces: all but the four numbers.
+mount_of() {
+  df -P "$1" | awk 'NR == 2 && sub(/ +[-0-9]+ +[-0-9]+ +[-0-9]+ +[-0-9]+%? +/, "|") { print; ok = 1 }
+    END { exit !ok }'
+}
+{ data_mount=$(mount_of "$data") && bin_mount=$(mount_of "$data/bin"); } ||
+  die "df does not name the file systems of $data and $data/bin; nothing was installed"
+[ "$data_mount" = "$bin_mount" ] ||
   die "$data/bin is on another file system, so alean cannot be replaced in one step; nothing was installed"
 pairs="LICENSE:LICENSE-alean alean:bin/alean"
 # Keep a copy of each old file first; each new file then replaces its old one in one rename,

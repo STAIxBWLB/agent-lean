@@ -63,7 +63,9 @@ it was. Running a newer `install.sh` is the way to update. It
 needs no root and changes no shell profile, so add the `bin` directory there to
 your `PATH` if you want `alean` in your own shell. `sh install.sh <archive>`
 installs a downloaded archive with its `.sha256` file next to it, without
-network.
+network. If a browser downloaded the archive on macOS, the first start of `alean`
+opens a window that asks whether to open it, and the command waits until you
+choose "Open"; an archive that `install.sh` downloads opens no window.
 
 The checksum comes from the same release as the archive: it catches a damaged
 download, not a replaced release. To check that an archive was built by this

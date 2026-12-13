@@ -2,10 +2,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 mod common;
-use common::git_only_path;
+use common::{command, git_only_path};
 
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
@@ -27,7 +27,7 @@ impl Drop for Dir {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = command("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
@@ -111,7 +111,7 @@ fn alean(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn alean_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
-    let mut c = Command::new(BIN);
+    let mut c = command(BIN);
     c.args(args)
         .current_dir(dir)
         .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
@@ -338,7 +338,7 @@ fn a_partial_clone_does_not_fetch() {
         json(&out)["reason"],
         format!("unknown-revision: {remote_only}")
     );
-    let present = Command::new("git")
+    let present = command("git")
         .arg("-C")
         .arg(&c)
         .args(["cat-file", "-e", &remote_only])
@@ -351,7 +351,7 @@ fn a_partial_clone_does_not_fetch() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let real = Command::new("sh")
+        let real = command("sh")
             .args(["-c", "command -v git"])
             .output()
             .unwrap();
@@ -365,7 +365,7 @@ fn a_partial_clone_does_not_fetch() {
         .unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:{}", bin.0.display(), std::env::var("PATH").unwrap());
-        let out = Command::new(BIN)
+        let out = command(BIN)
             .args(["delta", &format!("HEAD..{remote_only}"), "--json"])
             .current_dir(&c)
             .env("PATH", path)
@@ -373,7 +373,7 @@ fn a_partial_clone_does_not_fetch() {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(3));
-        let present = Command::new("git")
+        let present = command("git")
             .arg("-C")
             .arg(&c)
             .args(["cat-file", "-e", &remote_only])
@@ -506,7 +506,7 @@ fn an_ambiguous_short_id_shows_git_s_candidates() {
         fs::write(&p, format!("{i}\n")).unwrap();
         paths.push(p.display().to_string());
     }
-    let out = Command::new("git")
+    let out = command("git")
         .arg("-C")
         .arg(&d.0)
         .args(["hash-object", "-w"])
@@ -538,7 +538,7 @@ fn alternate_object_directories_from_the_environment_are_used() {
         "../{}/.git/objects",
         src.0.file_name().unwrap().to_str().unwrap()
     );
-    let out = Command::new(BIN)
+    let out = command(BIN)
         .args(["delta", &format!("{base}..{head}"), "--json"])
         .current_dir(&user.0)
         .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
@@ -565,7 +565,7 @@ fn relative_alternates_are_resolved_from_the_work_tree_top() {
         "../{}/.git/objects",
         src.0.file_name().unwrap().to_str().unwrap()
     );
-    let out = Command::new(BIN)
+    let out = command(BIN)
         .args(["delta", &format!("{base}..{head}"), "--json"])
         .current_dir(user.0.join("sub"))
         .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
@@ -614,7 +614,7 @@ fn quoted_alternates_with_a_colon_are_left_to_git() {
     // Relative to the top of the work tree, while alean runs in `sub`.
     let rel = format!("\"../{name}/.git/objects\"");
     for entry in [abs, rel] {
-        let out = Command::new(BIN)
+        let out = command(BIN)
             .args(["delta", &format!("{base}..{head}"), "--json"])
             .current_dir(user.0.join("sub"))
             .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())

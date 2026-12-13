@@ -4,11 +4,12 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::Value;
 
 mod common;
+use common::command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
@@ -50,7 +51,7 @@ impl Drop for Dir {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = command("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "commit.gpgsign=false", "-c", "user.name=t"])
@@ -64,7 +65,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// Run with an empty data directory and a PATH holding only git, so no engine is found.
 fn alean(dir: &Path, args: &[&str]) -> Output {
-    Command::new(BIN)
+    command(BIN)
         .arg("facts")
         .args(args)
         .current_dir(dir)
@@ -363,7 +364,7 @@ fn file_names() {
     // A name that is not UTF-8 is left out: two of them would look the same in an answer.
     let script = r#"b=$(printf 'fn b() { a(); }' | git hash-object -w --stdin) &&
         printf "100644 $b\tb\377.rs\0" | git update-index -z --index-info"#;
-    let mut sh = Command::new("sh");
+    let mut sh = command("sh");
     let sh = sh.args(["-c", script]).current_dir(&d.0);
     assert!(sh.status().unwrap().success());
     git(&d.0, &["commit", "-q", "-m", "name"]);

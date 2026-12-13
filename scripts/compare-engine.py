@@ -15,8 +15,10 @@ import pathlib
 import random
 import subprocess
 import sys
+from bisect import bisect_right
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from itertools import accumulate
 
 EXTENSIONS = (".rs", ".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".go")
 LINES, SYMBOLS, SHOWN = 200, 50, 40
@@ -100,9 +102,14 @@ def compare(pool, old, new, repo):
             break
         f = pick.choice(filled)
         lines.add(("at", f"{f}:{pick.randint(1, sizes[f])}"))
-    if len(lines) < LINES:  # few files: take the rest from all lines, as far as there are any
-        rest = {("at", f"{f}:{n}") for f in filled for n in range(1, sizes[f] + 1)} - lines
-        lines.update(pick.sample(sorted(rest), min(len(rest), LINES - len(lines))))
+    # Few files: take the rest from all lines, numbered through the files, as far as there are any.
+    ends = list(accumulate(sizes[f] for f in filled))
+    total = ends[-1] if ends else 0
+    for i in pick.sample(range(total), min(total, LINES)):
+        if len(lines) == LINES:
+            break
+        k = bisect_right(ends, i)
+        lines.add(("at", f"{filled[k]}:{i - ends[k] + sizes[filled[k]] + 1}"))
     answers = [a for a in both(pool, old, new, repo, sorted(lines))
                if not failed("engine", a[0], a[1]) | failed("native", a[0], a[2])]
     inner = lambda a: rows(a)[-1] if "symbols" in a else a["reason"]  # outermost first

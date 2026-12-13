@@ -2,7 +2,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+
+mod common;
+use common::command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
@@ -25,7 +28,7 @@ impl Drop for Dir {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let st = Command::new("git")
+    let st = command("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
@@ -105,7 +108,7 @@ fn fixture(name: &str) -> Dir {
 }
 
 fn alean(dir: &Path, args: &[&str]) -> Output {
-    Command::new(BIN)
+    command(BIN)
         .args(args)
         .current_dir(dir)
         .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
@@ -214,7 +217,7 @@ fn table_lists_markers_and_totals() {
 
 #[test]
 fn version_runs_the_binary() {
-    let out = Command::new(BIN).arg("version").output().unwrap();
+    let out = command(BIN).arg("version").output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
@@ -254,7 +257,7 @@ fn blame_failure_names_the_marker_lines() {
 #[test]
 fn localized_git_still_reports_not_a_work_tree() {
     let outside = Dir::new("locale");
-    let out = Command::new(BIN)
+    let out = command(BIN)
         .args(["debt", "--json"])
         .current_dir(&outside.0)
         .env("GIT_CEILING_DIRECTORIES", outside.0.parent().unwrap())
@@ -308,7 +311,7 @@ fn shallow_boundary_holds_with_show_root() {
 #[test]
 fn head_naming_a_missing_commit_is_git_failed() {
     let d = fixture("badhead");
-    let out = Command::new("git")
+    let out = command("git")
         .args(["-C", d.0.to_str().unwrap(), "symbolic-ref", "HEAD"])
         .output()
         .unwrap();
@@ -365,7 +368,7 @@ fn unborn_branch_beside_a_longer_branch_path_has_no_commits() {
 #[test]
 fn branch_ref_holding_garbage_is_git_failed() {
     let d = fixture("garbage-ref");
-    let out = Command::new("git")
+    let out = command("git")
         .args(["-C", d.0.to_str().unwrap(), "symbolic-ref", "HEAD"])
         .output()
         .unwrap();

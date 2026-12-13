@@ -147,6 +147,22 @@ for mode in fail signal; do
   else check "stop halfway ($mode)" no; fi
 done
 
+# When the old licence cannot be put back either, its copy stays, also after the next run.
+cat >"$work/stopbin/mv" <<'EOF'
+#!/bin/sh
+case "$*" in */unpack/alean* | */old/LICENSE-alean*) exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+if stopped fail "$work/dist/good2.tar.gz"; then
+  check "restoring fails: refused" no
+else
+  kept=$(sed -n 's/.*; the old file is //p' "$work/out")
+  install_ "$work/dist/good2.tar.gz" || :
+  if [ "$(cat "$kept")" = 'old alean license' ] && no_staging; then
+    check "restoring fails: the copy is kept" ok
+  else check "restoring fails: the copy is kept" no; fi
+fi
+
 # Stop halfway on a fresh installation removes what it added.
 rm -rf "$work/xdg"
 if stopped fail "$work/dist/good2.tar.gz"; then
@@ -184,18 +200,28 @@ elif [ "$(snapshot)" = "$before_report" ] && no_staging; then
   check "report without a reader restores old installation" ok
 else check "report without a reader restores old installation" no; fi
 
-# A bin directory on another file system, as a df on PATH reports it.
+# A bin directory on another file system, as a df on PATH reports it: by mount point, by mount
+# points with the same last word, and by a df that fails or prints something else.
 mkdir "$work/dfbin"
+df_refused() {
+  label=$1 text=$2
+  printf '#!/bin/sh\necho head\n%s\n' "$3" >"$work/dfbin/df"
+  chmod 755 "$work/dfbin/df"
+  # shellcheck disable=SC2031
+  if (PATH=$work/dfbin:$PATH install_ "$work/dist/good3.tar.gz"); then
+    check "$label: refused" no
+  elif [ "$(snapshot)" = "$before_report" ] && no_staging && grep -q "$text" "$work/out"; then
+    check "$label" ok
+  else check "$label" no; fi
+}
 # shellcheck disable=SC2016 # for the script to expand
-printf '#!/bin/sh\necho head\necho "fs 1 1 1 1 $2"\n' >"$work/dfbin/df"
-chmod 755 "$work/dfbin/df"
-# shellcheck disable=SC2031
-if (PATH=$work/dfbin:$PATH install_ "$work/dist/good3.tar.gz"); then
-  check "bin on another file system: refused" no
-elif [ "$(snapshot)" = "$before_report" ] && no_staging &&
-  grep -q 'another file system' "$work/out"; then
-  check "bin on another file system" ok
-else check "bin on another file system" no; fi
+{
+  df_refused "bin on another file system" 'another file system' 'echo "fs 1 1 1 1% $2"'
+  df_refused "mount points with one last word" 'another file system' \
+    'case $2 in */bin) m=/b ;; *) m=/a ;; esac; echo "a fs 1 1 1 1% $m disk"'
+}
+df_refused "df that fails" 'df does not name' 'exit 1'
+df_refused "df with another format" 'df does not name' 'echo "fs /"'
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"

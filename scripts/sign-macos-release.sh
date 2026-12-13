@@ -5,6 +5,7 @@
 #     All Apple values set: sign, notarize, verify; prints signed=true.
 #     None set: keep the linker's ad-hoc signature; prints signed=false.
 #     Only some set: fail.
+#     Signs on a GitHub Actions runner only: it replaces the user's keychain search list.
 #   scripts/sign-macos-release.sh --verify-archive <archive>
 #     Check the alean in a release archive: Developer ID of APPLE_TEAM_ID and a notarization ticket.
 set -euo pipefail
@@ -71,6 +72,8 @@ if (( set_count != ${#names[@]} )); then
   exit 1
 fi
 [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "Invalid APPLE_TEAM_ID" >&2; exit 1; }
+[[ "${GITHUB_ACTIONS:-}" == true ]] ||
+  { echo "Signing replaces the keychain search list: run it in the release workflow" >&2; exit 1; }
 
 umask 077
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/alean-signing.XXXXXX")"
