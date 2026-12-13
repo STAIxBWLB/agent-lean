@@ -76,3 +76,9 @@ func callForms(i int) {
 	table[0]()
 	table["key"]()
 }
+
+func qualifiedGeneric() {
+	pkg.one[int]()
+	pkg.one[*pkg.T]()
+	pkg.one[int, string]()
+}

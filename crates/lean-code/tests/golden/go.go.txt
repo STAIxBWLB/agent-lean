@@ -48,6 +48,7 @@ def 66-66 fn uGeneric
 def 67-67 fn uComposite
 def 68-68 method uOwn
 def 70-78 fn callForms
+def 80-84 fn qualifiedGeneric
 call 22 plain g01 in v5
 call 42 plain g02 in fnv
 call 58 plain g02 in uPlain
@@ -65,3 +66,6 @@ call 72 plain one in callForms
 call 73 plain one in callForms
 call 74 plain one in callForms
 call 75 plain one in callForms
+call 81 recv one in qualifiedGeneric
+call 82 recv one in qualifiedGeneric
+call 83 recv one in qualifiedGeneric

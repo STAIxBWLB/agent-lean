@@ -59,6 +59,7 @@ def 77-77 fn u_macro
 def 78-78 var U_CONST
 def 80-80 method u_self
 def 84-84 fn u_attribute
+def 85-88 fn u_turbofish_in_macro
 call 65 plain a01 in u_plain
 call 66 recv a02 in u_method
 call 67 recv a03 in u_path
@@ -81,3 +82,11 @@ call 78 plain a13 in U_CONST
 call 80 own required in u_self
 call 80 own u_self in u_self
 call 80 recv a14 in u_self
+call 86 plain m in u_turbofish_in_macro
+call 86 plain a07 in u_turbofish_in_macro
+call 86 recv a09 in u_turbofish_in_macro
+call 86 recv a08 in u_turbofish_in_macro
+call 87 plain m in u_turbofish_in_macro
+call 87 own a09 in u_turbofish_in_macro
+call 87 plain a07 in u_turbofish_in_macro
+call 87 recv new in u_turbofish_in_macro

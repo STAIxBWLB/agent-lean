@@ -14,3 +14,4 @@
 (call_expression function: (parenthesized_expression (identifier) @call))
 ; `f[T]()` with one plain type argument parses as an index.
 (call_expression function: (index_expression operand: (identifier) @call index: [(identifier) (selector_expression) (unary_expression)]))
+(call_expression function: (index_expression operand: (selector_expression field: (field_identifier) @recv) index: [(identifier) (selector_expression) (unary_expression)]))

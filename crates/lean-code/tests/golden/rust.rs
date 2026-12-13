@@ -82,3 +82,7 @@ impl S {
 
 #[cfg(not(any(unix, windows)))]
 fn u_attribute() {}
+fn u_turbofish_in_macro(x: X) {
+    m!(a07::<u8>(), m::a09::<Vec<Vec<u8>>>(), x.a08::<(u8, u8)>());
+    m!(Self::a09::<fn(u8) -> u8>(), a07::<T> /* note */ (), x < y > (1), Vec::<u8>::new());
+}

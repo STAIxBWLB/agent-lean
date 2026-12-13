@@ -175,9 +175,17 @@ enum How {
 /// `token_tree`, or a step to a parent, costs more with every level of nesting.
 fn token_calls<'t>(tokens: Node<'t>, src: &str, found: &mut Vec<(Node<'t>, How)>) {
     let mut at = tokens.walk();
-    // The three tokens before this one, the nearest first.
-    let mut last: [Option<Node>; 3] = [None; 3];
+    // The four tokens before this one, the nearest first.
+    let mut last: [Option<Node>; 4] = [None; 4];
+    // The name of `f::<T>` and how many "<" are still open.
+    let mut generic: Option<(Node, How, usize)> = None;
     let text = |n: Option<Node>| n.map_or("", |n| &src[n.byte_range()]);
+    let how = |of, by| match (text(of), text(by)) {
+        ("self", ".") | ("Self", "::") => How::Own,
+        (_, "." | "::") => How::Receiver,
+        _ => How::Plain,
+    };
+    let named = |n: &Node| n.kind() == "identifier";
     loop {
         let n = at.node();
         // A comment can hold tokens of its own.
@@ -186,15 +194,29 @@ fn token_calls<'t>(tokens: Node<'t>, src: &str, found: &mut Vec<(Node<'t>, How)>
             continue;
         }
         if !comment {
-            if let Some(name) = last[0].filter(|l| n.kind() == "(" && l.kind() == "identifier") {
-                let how = match (text(last[2]), text(last[1])) {
-                    ("self", ".") | ("Self", "::") => How::Own,
-                    (_, "." | "::") => How::Receiver,
-                    _ => How::Plain,
-                };
-                found.push((name, how));
+            if n.kind() == "(" {
+                if let Some(name) = last[0].filter(named) {
+                    found.push((name, how(last[2], last[1])));
+                } else if let Some((name, how, 0)) = generic {
+                    found.push((name, how));
+                }
             }
-            last = [Some(n), last[0], last[1]];
+            generic = match (generic, n.kind()) {
+                (Some((name, how, open @ 1..)), kind) => {
+                    let open = match kind {
+                        "<" => open + 1,
+                        ">" => open - 1,
+                        ">>" => open.saturating_sub(2),
+                        _ => open,
+                    };
+                    Some((name, how, open))
+                }
+                (_, "<") if text(last[0]) == "::" => last[1]
+                    .filter(named)
+                    .map(|name| (name, how(last[3], last[2]), 1)),
+                _ => None,
+            };
+            last = [Some(n), last[0], last[1], last[2]];
         }
         while !at.goto_next_sibling() {
             if !at.goto_parent() {
