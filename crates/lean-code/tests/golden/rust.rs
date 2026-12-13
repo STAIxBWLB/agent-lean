@@ -101,3 +101,26 @@ fn m_patterns(v: V) {
     m!(let Some(b) = a05(); if let Ok(c) = a06() { a07() }; for (i, Tup(j)) in a08() {});
     assert!(matches!(a09(), Some(Tup(_)) if a01()), "{}", a02());
 }
+
+// What a macro holds is read as code: an argument list, statements, `matches!` as a `match`.
+fn r_code(x: X) {
+    assert!(matches!(a01::<u8, u16>(), Pair(_)));
+    matches! /* note */ (a02(), Pair(_) | Other(_) if a03(), );
+    assert!(matches!(a04([1, 2], x), Pair(_, _)), "{}", a05());
+    if cfg!(all(unix, not(test))) && m!(cfg!(any(unix)), all(x), not(x)) {}
+    m!(|Pair(a), b| a06(a, b), (|Wrap(c): Wrap| c)(a07()), vec![a08(); 2]);
+    m! { fn held(Wrap(a): Wrap) -> u8 { a09() } enum Held { Wrap(u8) } while let Wrap(_) = a01() {} }
+}
+
+// No code as a whole: names before brackets, and each bracket read on its own.
+fn r_tokens(x: X) {
+    json!({"a": a01(x), "b": [a02(), null], "c": {"d": x.a03(a04())}, "e": a05::<u8>()});
+    quote! { impl #name { fn #made() { a06(); } } #(a07(#x);)* }
+    select! { Wrap(m) = a08() => { a09(m) } _ = x.a10() => a11(), else => {} }
+    m! { for Wrap(a) in a12() => a13(); on Wrap(_) => {} }
+    m! { => enum Held { Wrap(u8) } struct Some(u8); fn held<T>(Wrap(a): Wrap) { a01() } a02() }
+}
+macro_rules! r_rules {
+    ($(Wrap($x:expr)),*) => { $( a01($x); )* a02(); };
+    (Wrap($x:expr) => $y:expr) => { match $x { Wrap(_) => a03($y) } };
+}

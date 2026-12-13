@@ -1,5 +1,8 @@
 # The engine lists no caller for most `recv` and `own` calls; here each one is kept.
 # The engine names a caller inside a type `Type::name`; here the name is plain.
+# Plain calls in macros that only this list has: `a07` in `m_words`; `Some`, `a05`, `a06` and `a08`
+# in `m_patterns`; `a03`, `all` and `not` in `r_code`; `a02`, `a04` to `a08` and `a12` in `r_tokens`;
+# and the names of macros that the file does not define.
 def 2-2 cls S
 def 3-3 cls Tuple
 def 4-4 cls E
@@ -65,6 +68,9 @@ def 91-91 fn m_declares
 def 92-92 fn m_interpolates
 def 93-93 fn m_words
 def 94-103 fn m_patterns
+def 106-113 fn r_code
+def 116-122 fn r_tokens
+def 123-126 macro r_rules
 call 65 plain a01 in u_plain
 call 66 recv a02 in u_method
 call 67 recv a03 in u_path
@@ -128,3 +134,49 @@ call 102 plain matches in m_patterns
 call 102 plain a09 in m_patterns
 call 102 plain a01 in m_patterns
 call 102 plain a02 in m_patterns
+call 107 plain assert in r_code
+call 107 plain matches in r_code
+call 107 plain a01 in r_code
+call 108 plain matches in r_code
+call 108 plain a02 in r_code
+call 108 plain a03 in r_code
+call 109 plain assert in r_code
+call 109 plain matches in r_code
+call 109 plain a04 in r_code
+call 109 plain a05 in r_code
+call 110 plain cfg in r_code
+call 110 plain m in r_code
+call 110 plain cfg in r_code
+call 110 plain all in r_code
+call 110 plain not in r_code
+call 111 plain m in r_code
+call 111 plain a06 in r_code
+call 111 plain a07 in r_code
+call 111 plain vec in r_code
+call 111 plain a08 in r_code
+call 112 plain m in r_code
+call 112 plain a09 in r_code
+call 112 plain a01 in r_code
+call 117 plain json in r_tokens
+call 117 plain a01 in r_tokens
+call 117 plain a02 in r_tokens
+call 117 recv a03 in r_tokens
+call 117 plain a04 in r_tokens
+call 117 plain a05 in r_tokens
+call 118 plain quote in r_tokens
+call 118 plain a06 in r_tokens
+call 118 plain a07 in r_tokens
+call 119 plain select in r_tokens
+call 119 plain a08 in r_tokens
+call 119 plain a09 in r_tokens
+call 119 recv a10 in r_tokens
+call 119 plain a11 in r_tokens
+call 120 plain m in r_tokens
+call 120 plain a12 in r_tokens
+call 120 plain a13 in r_tokens
+call 121 plain m in r_tokens
+call 121 plain a01 in r_tokens
+call 121 plain a02 in r_tokens
+call 124 plain a01 in r_rules
+call 124 plain a02 in r_rules
+call 125 plain a03 in r_rules

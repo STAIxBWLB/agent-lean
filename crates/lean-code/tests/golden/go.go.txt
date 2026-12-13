@@ -49,11 +49,11 @@ def 65-65 fn uParenthesised
 def 66-66 fn uGeneric
 def 67-67 fn uComposite
 def 68-68 method uOwn
-def 70-78 fn callForms
-def 80-84 fn qualifiedGeneric
-def 86-89 fn parenthesised
-def 91-91 var abc
-def 91-91 var zed
+def 70-81 fn callForms
+def 83-89 fn qualifiedGeneric
+def 91-94 fn parenthesised
+def 96-96 var abc
+def 96-96 var zed
 call 22 plain g01 in v5
 call 42 plain g02 in fnv
 call 58 plain g02 in uPlain
@@ -71,9 +71,10 @@ call 72 plain one in callForms
 call 73 plain one in callForms
 call 74 plain one in callForms
 call 75 plain one in callForms
-call 81 recv one in qualifiedGeneric
-call 82 recv one in qualifiedGeneric
-call 83 recv one in qualifiedGeneric
-call 87 recv one in parenthesised
-call 88 recv M in parenthesised
-call 91 plain one in zed
+call 78 plain one in callForms
+call 84 recv one in qualifiedGeneric
+call 85 recv one in qualifiedGeneric
+call 86 recv one in qualifiedGeneric
+call 92 recv one in parenthesised
+call 93 recv M in parenthesised
+call 96 plain one in zed

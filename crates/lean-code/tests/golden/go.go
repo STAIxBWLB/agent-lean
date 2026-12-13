@@ -75,12 +75,17 @@ func callForms(i int) {
 	(one)()
 	table[0]()
 	table["key"]()
+	one[*pkg.T]()
+	table[-i]()
+	table[!ok]()
 }
 
 func qualifiedGeneric() {
 	pkg.one[int]()
 	pkg.one[*pkg.T]()
 	pkg.one[int, string]()
+	pkg.table[-i]()
+	pkg.table[!ok]()
 }
 
 func parenthesised() {

@@ -53,7 +53,7 @@ fn every_fixture_matches_its_list() {
             .split_inclusive('\n')
             .filter(|l| l.starts_with('#'))
             .collect();
-        if std::env::var_os("BLESS").is_some() {
+        if std::env::var("BLESS").is_ok_and(|v| v == "1") {
             std::fs::write(&list, format!("{notes}{got}")).unwrap();
             continue;
         }
@@ -100,7 +100,11 @@ fn a_syntax_error_leaves_the_rest() {
         names.contains(&"before") && names.contains(&"after"),
         "{names:?}"
     );
+    let src = "class A { r() { return <this.F>x</this.F>; } }\nclass B { s() {} }\n";
+    assert_eq!(read(Lang::Js, src, true).defs.len(), 4);
     assert!(read(Lang::Go, "", true).defs.is_empty());
+    // A comment that never ends, in what a macro holds.
+    read(Lang::Rust, "m!($r#(>}.$t/*1)", true);
     // Names that are not ASCII, and a file that is not code at all.
     assert_eq!(
         read(Lang::Python, "def 이름(): 호출()\n", true).calls[0].name,
@@ -129,14 +133,21 @@ fn a_call_on_the_object_itself_in_any_layout() {
     let rust = "fn f(&self) {
         self . a(); self\n.b(); Self :: c(); self./* x */d(); self.e::<T>(); Self::g::<T>();
         m!(self . h(), Self::i(), self\n.j /* ( */ ());
-        myself.k(); self.x.l(); self::n(); m!(myself.o(), self.x.p(), self::q(), r /* x */ ());
+        (self).r(); (*self).s(); (&mut *self).t(); <Self as T>::u(); (self as &dyn T).v();
+        myself.k(); (-self).x(); (&self.x).y(); self.x.l(); self::n(); m!(myself.o(), self.x.p(), self::q(), r /* x */ ());
     }";
-    let ts = "this . a(); this\n.b(); this?.c(); this.x.k(); notthis.l();";
-    let python = "self . a()\ncls.b()\n(self\n.c())\nself.x.k()\nmyself.l()\n";
-    for (lang, src, own) in [
-        (Lang::Rust, rust, "abcdeghij"),
-        (Lang::Ts, ts, "abc"),
-        (Lang::Python, python, "abc"),
+    let ts = "this . a(); this\n.b(); this?.c(); (this as any).d(); (<any>this).e(); this!.f();
+        ((this /* x */) satisfies T).g(); new (this as any).H(); this.x.k(); notthis.l();
+        (this.x as any).m(); self.n();";
+    let js = "(this).a(); (/* x */ this).b(); (this.x).k(); (this, x).l();";
+    let tsx = "<this.A b={(this.c)()} />; <x.K />;";
+    let python = "self . a()\ncls.b()\n(self\n.c())\n(self).d()\n(self.x).m()\nthis.n()\nself.x.k()\nmyself.l()\n";
+    for (lang, src, [own, other]) in [
+        (Lang::Rust, rust, ["abcdeghijrstuv", "kxylnopq"]),
+        (Lang::Ts, ts, ["abcdefgH", "klmn"]),
+        (Lang::Js, js, ["ab", "kl"]),
+        (Lang::Tsx, tsx, ["A", "K"]),
+        (Lang::Python, python, ["abcd", "mnkl"]),
     ] {
         let calls = read(lang, src, true).calls;
         let names = |own| -> String {
@@ -144,7 +155,6 @@ fn a_call_on_the_object_itself_in_any_layout() {
             some.map(|c| c.name.as_str()).collect()
         };
         assert_eq!(names(true), own);
-        let other = if lang == Lang::Rust { "klnopq" } else { "kl" };
         assert_eq!(names(false), other);
         assert!(lang != Lang::Rust || calls.iter().any(|c| c.name == "r" && !c.receiver));
     }
