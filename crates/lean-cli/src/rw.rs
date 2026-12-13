@@ -17,7 +17,11 @@ pub struct RwArgs {
 
 /// Why no engine runs, and the next step that can help. `installs_inside_repo`: an installed
 /// engine would be rejected too.
-fn missing_message(st: &EngineStatus, installs_inside_repo: bool) -> String {
+fn missing_message(
+    st: &EngineStatus,
+    installs_inside_repo: bool,
+    data_dir_missing: bool,
+) -> String {
     let mut out = format!(
         "alean: no verified ripwire {} for {}\n",
         st.pin.version, st.pin.platform
@@ -31,12 +35,15 @@ fn missing_message(st: &EngineStatus, installs_inside_repo: bool) -> String {
     }
     if st.status == Status::Unsupported {
         out.push_str("alean: ripwire has no pinned release for this platform\n");
+    }
+    if data_dir_missing {
+        out.push_str("alean: no data directory: set HOME or an absolute XDG_DATA_HOME\n");
     } else if installs_inside_repo {
         out.push_str(
             "alean: the data directory is inside the current repository, and a binary there \
              is never used; run alean from outside it, or set XDG_DATA_HOME outside it\n",
         );
-    } else {
+    } else if st.status != Status::Unsupported {
         out.push_str("alean: install it with: alean engine install\n");
     }
     out
@@ -53,7 +60,11 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     let Some(mut cmd) = lean_engine::engine_command(&st, &args) else {
         eprint!(
             "{}",
-            missing_message(&st, lean_engine::installs_inside_repo(&ctx))
+            missing_message(
+                &st,
+                lean_engine::installs_inside_repo(&ctx),
+                ctx.data_dir.is_none(),
+            )
         );
         return ExitCode::from(3);
     };
@@ -100,6 +111,7 @@ mod tests {
                 ],
             ),
             false,
+            false,
         );
         assert!(m.contains("rejected /d/bin/ripwire (not-found)"), "{m}");
         assert!(
@@ -111,7 +123,7 @@ mod tests {
 
     #[test]
     fn unsupported_platform_does_not_suggest_install() {
-        let m = missing_message(&st(Status::Unsupported, &[]), false);
+        let m = missing_message(&st(Status::Unsupported, &[]), false, false);
         assert!(m.contains("no pinned release"), "{m}");
         assert!(!m.contains("engine install"), "{m}");
     }
@@ -124,8 +136,16 @@ mod tests {
                 &[("/repo/d/bin/ripwire", Reason::NotFound)],
             ),
             true,
+            false,
         );
         assert!(m.contains("XDG_DATA_HOME"), "{m}");
+        assert!(!m.contains("engine install"), "{m}");
+    }
+
+    #[test]
+    fn missing_data_directory_names_the_variables_to_set() {
+        let m = missing_message(&st(Status::Missing, &[]), false, true);
+        assert!(m.contains("set HOME or an absolute XDG_DATA_HOME"), "{m}");
         assert!(!m.contains("engine install"), "{m}");
     }
 }

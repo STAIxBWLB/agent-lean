@@ -45,6 +45,27 @@ fn without_a_verified_engine_it_prints_the_install_command() {
 }
 
 #[test]
+fn without_a_data_directory_it_names_the_variables_to_set() {
+    let dir = std::env::temp_dir().join(format!("alean-rw-no-data-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(BIN)
+        .args(["rw", "."])
+        .current_dir(&dir)
+        .env_clear()
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("set HOME or an absolute XDG_DATA_HOME"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("alean engine install"), "{stderr}");
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
 fn help_goes_to_the_engine_not_to_alean() {
     // --help is an engine argument: without an engine this is the missing-engine path.
     assert_eq!(rw(&["--help"]).status.code(), Some(3));
