@@ -5,17 +5,15 @@ use std::process::{Command, Output};
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
 fn rw(args: &[&str]) -> Output {
+    // Never created: nothing is read from or written to it, and the tests run in parallel.
     let dir = std::env::temp_dir().join(format!("alean-rw-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = Command::new(BIN)
+    Command::new(BIN)
         .arg("rw")
         .args(args)
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("PATH", dir.join("empty"))
         .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    out
+        .unwrap()
 }
 
 #[test]
