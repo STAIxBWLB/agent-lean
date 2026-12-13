@@ -94,11 +94,11 @@ cleanup() {
     # Put back every file this run replaced, and remove the ones it added.
     for pair in $placing; do
       src=${pair%%:*} rel=${pair#*:}
-      if [ "$stage/old/$rel" -ef "$data/$rel" ]; then
-        continue # not replaced yet, and GNU mv refuses two names of one file
-      elif [ -e "$stage/old/$rel" ]; then
+      # Not replaced yet. GNU mv would refuse the copy, a second name of the same file.
+      [ ! -e "$stage/unpack/$src" ] || continue
+      if [ -e "$stage/old/$rel" ]; then
         mv -f "$stage/old/$rel" "$data/$rel" || lost="$lost $rel"
-      elif [ ! -e "$stage/unpack/$src" ] && [ -e "$stage/new-$src" ]; then
+      elif [ -e "$stage/new-$src" ]; then
         rm -f "$data/$rel"
       fi
     done
@@ -178,7 +178,7 @@ mkdir -p "$data/bin"
 mount_of() {
   df_out=$(df -P "$1") || return 1
   printf '%s\n' "$df_out" |
-    awk 'NR == 2 && sub(/ +[-0-9]+ +[-0-9]+ +[-0-9]+ +[-0-9]+%? +/, "\n") { print; ok = 1 }
+    awk 'NR == 2 && sub(/ +[-0-9]+ +[-0-9]+ +[-0-9]+ +([0-9]+%|-) +/, "\n") { print; ok = 1 }
       END { exit !ok }'
 }
 { data_mount=$(mount_of "$data") && bin_mount=$(mount_of "$data/bin"); } ||

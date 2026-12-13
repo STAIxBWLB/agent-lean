@@ -351,12 +351,11 @@ fn a_partial_clone_does_not_fetch() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let real = git_path().display().to_string();
         let bin = Dir::new("partial-bin");
         let shim = bin.0.join("git");
         fs::write(
             &shim,
-            format!("#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '{real}' \"$@\"\n"),
+            "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec \"$REAL_GIT\" \"$@\"\n",
         )
         .unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
@@ -365,10 +364,15 @@ fn a_partial_clone_does_not_fetch() {
             .args(["delta", &format!("HEAD..{remote_only}"), "--json"])
             .current_dir(&c)
             .env("PATH", path)
+            .env("REAL_GIT", git_path())
             .env("GIT_CEILING_DIRECTORIES", &clone.0)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(3));
+        assert_eq!(
+            json(&out)["reason"],
+            format!("unknown-revision: {remote_only}")
+        );
         let present = command("git")
             .arg("-C")
             .arg(&c)

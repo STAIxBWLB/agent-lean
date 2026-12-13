@@ -104,8 +104,8 @@ def compare(pool, old, new, repo):
         lines.add(("at", f"{f}:{pick.randint(1, sizes[f])}"))
     # Few files: take the rest from all lines, numbered through the files, as far as there are any.
     ends = list(accumulate(sizes[f] for f in filled))
-    total = ends[-1] if ends and len(lines) < LINES else 0
-    for i in pick.sample(range(total), min(total, LINES)):
+    total = ends[-1] if ends else 0
+    for i in pick.sample(range(total), min(total, LINES)) if len(lines) < min(total, LINES) else ():
         if len(lines) == LINES:
             break
         k = bisect_right(ends, i)

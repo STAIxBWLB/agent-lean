@@ -218,6 +218,8 @@ df_refused() {
 # shellcheck disable=SC2016 # for the script to expand
 {
   df_refused "bin on another file system" 'another file system' 'echo "fs 1 1 1 1% $2"'
+  df_refused "device name with numbers" 'another file system' \
+    'case $2 in */bin) m=/b ;; *) m=/a ;; esac; echo "fs 1 2 3 4 /a 1 1 1 1% $m"'
   df_refused "mount points with one last word" 'another file system' \
     'case $2 in */bin) m=/b ;; *) m=/a ;; esac; echo "a fs 1 1 1 1% $m disk"'
 }
