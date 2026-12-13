@@ -11,6 +11,7 @@ The sample depends on the commit only.
 """
 
 import json
+import pathlib
 import random
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 EXTENSIONS = (".rs", ".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".go")
 LINES, SYMBOLS, SHOWN = 200, 50, 40
 # Commits back from HEAD. Further back, the engine's answer passes its 8 MiB limit.
+MAX_FILE_BYTES = 8 << 20  # as in `alean`
 BASES = (2, 5, 10, 20, 50, 100)
 
 other = Counter()
@@ -27,24 +29,37 @@ other = Counter()
 
 def git(repo, *args):
     run = subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True)
-    return run.stdout.decode()
+    return run.stdout.decode(errors="replace")
 
 
 def facts(alean, repo, verb, arg):
     run = subprocess.run([alean, "facts", "--root", repo, verb, arg], capture_output=True)
-    return json.loads(run.stdout)
+    # A usage error, as for a path that starts with a hyphen, prints no JSON.
+    return json.loads(run.stdout or f'{{"reason": "exit {run.returncode}"}}')
 
 
 def rows(answer):
-    """The rows as a set; a member's name without its type, which the engine puts before it."""
-    found = set()
+    """The rows in order; a member's name without its type, which the engine puts before it."""
+    found = []
     for s in answer.get("symbols", []):
         if not s["path"].endswith(EXTENSIONS):
             other[s["path"].rsplit(".", 1)[-1]] += 1
             continue
         name = s["name"].replace("::", ".").rsplit(".", 1)[-1]
-        found.add((s["path"], s["line"], s["kind"], name))
+        found.append((s["path"], s["line"], s["kind"], name))
     return found
+
+
+def line_count(path):
+    """0 for a file that `alean` does not read: no regular file, too large, or unreadable."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+            raise OSError("no regular file, or too large")
+        data = path.read_bytes()
+    except OSError as e:
+        print(f"  not sampled: {path}: {e}")
+        return 0
+    return data.count(b"\n") + (data[-1:] not in (b"", b"\n"))
 
 
 def failed(side, query, answer):
@@ -77,15 +92,20 @@ def compare(pool, old, new, repo):
     files = [f for f in git(repo, "ls-files", "-z").split("\0") if f.endswith(EXTENSIONS)]
 
     # at: the innermost definition of sampled lines.
+    sizes = {f: line_count(pathlib.Path(repo, f)) for f in files}
+    filled = [f for f in files if sizes[f]]
     lines = set()
-    while len(lines) < LINES:
-        f = pick.choice(files)
-        with open(f"{repo}/{f}", encoding="utf-8") as text:
-            size = len(text.readlines())
-        if size:
-            lines.add(("at", f"{f}:{pick.randint(1, size)}"))
-    answers = both(pool, old, new, repo, sorted(lines))
-    inner = lambda a: max(rows(a), key=lambda r: r[1]) if "symbols" in a else a["reason"]
+    for _ in range(20 * LINES if filled else 0):
+        if len(lines) == LINES:
+            break
+        f = pick.choice(filled)
+        lines.add(("at", f"{f}:{pick.randint(1, sizes[f])}"))
+    if len(lines) < LINES:  # few files: take the rest from all lines, as far as there are any
+        rest = {("at", f"{f}:{n}") for f in filled for n in range(1, sizes[f] + 1)} - lines
+        lines.update(pick.sample(sorted(rest), min(len(rest), LINES - len(lines))))
+    answers = [a for a in both(pool, old, new, repo, sorted(lines))
+               if not failed("engine", a[0], a[1]) | failed("native", a[0], a[2])]
+    inner = lambda a: rows(a)[-1] if "symbols" in a else a["reason"]  # outermost first
     differ = [(q[1], "engine", inner(o), "native", inner(n)) for q, o, n in answers
               if inner(o) != inner(n)]
     print(f"at: same innermost definition for {share(len(answers) - len(differ), len(answers))}")

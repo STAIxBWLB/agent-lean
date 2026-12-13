@@ -8,8 +8,8 @@ Use the narrowest command that answers the question:
 - `alean facts at <file>:<line>` finds enclosing definitions.
 - `alean facts callers <symbol>` and `alean facts callees <symbol>` show direct edges.
 - `alean facts pr-context <base>` lists symbols in changed files since the merge base.
-- `alean rw . --for="<question>"` gives a read-only code map when facts are not enough.
+- `alean rw . --for="<question>"` gives a read-only code map when facts are not enough. It needs the optional engine.
 
 `floor` is a lower bound, never a total. `unknown`, `truncated`, `partial`, and `symbol-not-found` do not mean none; `symbol-not-found` only means no definition was found. Check the source before stating a result as fact.
 
-If alean is missing, pass its printed install command to the person; do not run it. If another command is missing, report the exact error. Do not infer absence, invent a replacement command, or change files.
+If alean or the optional engine is missing, pass what it prints (the install command, or why an installed engine would not be used) to the person; do not run the command. If another command is missing, report the exact error. Do not infer absence, invent a replacement command, or change files.

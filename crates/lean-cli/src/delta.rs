@@ -219,6 +219,13 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         Status::Known if args.quality && !q.is_known() => {
             if let Quality::Unknown { reason, .. } = &q {
                 eprintln!("alean: quality: {reason}");
+                if reason == "engine-missing" {
+                    let ctx = Context {
+                        cwd: std::path::PathBuf::from(&d.root),
+                        ..Context::from_env()
+                    };
+                    crate::rw::explain_missing(&lean_engine::resolve(&PIN, &ctx), &ctx);
+                }
             }
             ExitCode::from(3)
         }

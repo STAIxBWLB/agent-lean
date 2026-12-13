@@ -4,6 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod common;
+use common::git_only_path;
+
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
 struct Dir(PathBuf);
@@ -105,16 +108,6 @@ fn fixture(name: &str) -> (Dir, String, String) {
 
 fn alean(dir: &Path, args: &[&str]) -> Output {
     alean_env(dir, args, &[])
-}
-
-/// A PATH holding only git's directory, so no `ripwire` on the person's PATH is found.
-fn git_only_path() -> PathBuf {
-    let out = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let git = String::from_utf8(out.stdout).unwrap();
-    Path::new(git.trim()).parent().unwrap().to_path_buf()
 }
 
 fn alean_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
@@ -602,7 +595,10 @@ fn quality_without_an_engine() {
     assert_eq!(v["status"], "known");
     assert_eq!(v["quality"]["status"], "unknown");
     assert_eq!(v["quality"]["reason"], "engine-missing");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("quality: engine-missing"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("quality: engine-missing"), "{stderr}");
+    // scripts/smoke.sh checks the install command, with a data directory outside the repository.
+    assert!(stderr.contains("no verified ripwire"), "{stderr}");
     let table = alean(&d.0, &["delta", &range, "--quality"]);
     assert!(String::from_utf8_lossy(&table.stdout).contains("quality: unknown (engine-missing)"));
 }

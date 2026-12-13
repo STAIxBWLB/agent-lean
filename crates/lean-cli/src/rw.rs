@@ -49,6 +49,18 @@ fn missing_message(
     out
 }
 
+/// Say on stderr why `st` has no engine to run and what to do about it.
+pub fn explain_missing(st: &EngineStatus, ctx: &Context) {
+    eprint!(
+        "{}",
+        missing_message(
+            st,
+            lean_engine::installs_inside_repo(ctx),
+            ctx.data_dir.is_none(),
+        )
+    );
+}
+
 /// Run with `args` exactly as given after `rw`; `main` passes them without parsing.
 pub fn run(args: Vec<OsString>) -> ExitCode {
     if let Some(flag) = lean_engine::refused_server_mode(&args) {
@@ -58,14 +70,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     let ctx = Context::from_env();
     let st = lean_engine::resolve(&PIN, &ctx);
     let Some(mut cmd) = lean_engine::engine_command(&st, &args) else {
-        eprint!(
-            "{}",
-            missing_message(
-                &st,
-                lean_engine::installs_inside_repo(&ctx),
-                ctx.data_dir.is_none(),
-            )
-        );
+        explain_missing(&st, &ctx);
         return ExitCode::from(3);
     };
     // exec replaces this process: output, exit code and signals are the engine's own.

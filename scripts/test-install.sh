@@ -1,6 +1,7 @@
 #!/bin/sh
-# Offline tests for plugin/install.sh (spec #15, criterion 6): every refused archive and every
-# stop halfway leaves the old installation as it was. A fake alean and engine are enough.
+# Offline tests for plugin/install.sh (spec #24, criterion 8): every refused archive and every
+# stop halfway leaves the old installation as it was, and no run touches an installed engine.
+# A fake alean is enough.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 installer=$root/plugin/install.sh
@@ -15,45 +16,24 @@ sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi
 }
 
-# A fake alean that reports $version and accepts the data-directory engine when it says GOOD.
-# For any other engine it claims one on PATH, as the real alean would when one is there.
 fake_alean() {
   cat <<EOF
 #!/bin/sh
 # build $1
 case "\$1" in
   version) echo "alean ${2:-$version}" ;;
-  engine)
-    e="\$XDG_DATA_HOME/alean/bin/ripwire"
-    root=\$(pwd -P)
-    while [ "\$root" != / ]; do
-      if [ -e "\$root/.git" ]; then
-        real=\$(cd "\$(dirname "\$e")" && pwd -P)/\$(basename "\$e")
-        for candidate in "\$e" "\$real"; do
-          case "\$candidate" in
-            "\$root"/* | "\$(pwd)"/*)
-              echo "ripwire 0.7.1 for test: missing"
-              echo "rejected \$e (inside-repo)"
-              exit 3 ;;
-          esac
-        done
-      fi
-      root=\$(dirname "\$root")
-    done
-    if grep -q GOOD "\$e" 2>/dev/null; then
-      echo "ripwire 0.7.1 for test: verified at \$e"
-    else
-      echo "ripwire 0.7.1 for test: verified at /usr/local/bin/ripwire"
-    fi ;;
-  rw)
-    if grep -q NORUN "\$XDG_DATA_HOME/alean/bin/ripwire" 2>/dev/null; then
-      echo "the fake bundled engine cannot run" >&2
-      exit 126
-    fi
-    echo "ripwire 0.7.1 for test" ;;
   *) exit 2 ;;
 esac
 EOF
+}
+
+# The files that 0.1.0 left in data directory $1: alean, the engine and both licences.
+old_installation() {
+  mkdir -p "$1/bin"
+  printf 'old alean\n' >"$1/bin/alean"
+  printf 'old engine\n' >"$1/bin/ripwire"
+  printf 'old ripwire license\n' >"$1/LICENSE"
+  printf 'old alean license\n' >"$1/LICENSE-alean"
 }
 
 # make_archive NAME BUILD [variant]: build NAME.tar.gz and NAME.sha256 in $work/dist.
@@ -63,17 +43,16 @@ make_archive() {
   rm -rf "$d"
   mkdir -p "$d" "$work/dist"
   fake_alean "$build" >"$d/alean"
-  echo "GOOD engine $build" >"$d/ripwire"
   echo "alean license $build" >"$d/LICENSE"
-  echo "ripwire license $build" >"$d/LICENSE-ripwire"
-  chmod 755 "$d/alean" "$d/ripwire"
-  files="LICENSE LICENSE-ripwire alean ripwire"
+  chmod 755 "$d/alean"
+  files="LICENSE alean"
   case $variant in
-    extra) echo x >"$d/extra"; files="$files extra" ;;
-    missing) files="LICENSE alean ripwire" ;;
-    symlink) rm "$d/ripwire"; ln -s /bin/sh "$d/ripwire" ;;
-    badengine) echo "BAD engine" >"$d/ripwire" ;;
-    badruntime) echo "GOOD NORUN engine" >"$d/ripwire" ;;
+    # The file list of a 0.1.0 archive.
+    engine) echo x >"$d/ripwire"; echo x >"$d/LICENSE-ripwire"; files="$files LICENSE-ripwire ripwire" ;;
+    missing) files=alean ;;
+    symlink) rm "$d/LICENSE"; ln -s /etc/hosts "$d/LICENSE" ;;
+    hardlink) rm "$d/LICENSE"; ln "$d/alean" "$d/LICENSE" ;;
+    norun) printf '#!/bin/sh\nexit 126\n' >"$d/alean" ;;
     oldversion) fake_alean "$build" 0.0.1 >"$d/alean" ;;
   esac
   # shellcheck disable=SC2086
@@ -114,15 +93,21 @@ no_staging_at() {
   for d in "$dir"/.bundle-*; do [ ! -e "$d" ] || return 1; done
 }
 
-# Fresh installation.
+engine_untouched() {
+  [ "$(cat "$data/bin/ripwire" "$data/LICENSE")" = "old engine
+old ripwire license" ]
+}
+
+# Fresh installation: alean and its licence, and no engine.
 make_archive good1 1
 if install_ "$work/dist/good1.tar.gz" && grep -q 'build 1' "$data/bin/alean" &&
-  grep -q 'GOOD engine 1' "$data/bin/ripwire" && grep -q 'ripwire license 1' "$data/LICENSE" &&
-  grep -q 'alean license 1' "$data/LICENSE-alean" && [ -x "$data/bin/alean" ] && no_staging; then
+  grep -q 'alean license 1' "$data/LICENSE-alean" && [ -x "$data/bin/alean" ] &&
+  [ ! -e "$data/bin/ripwire" ] && [ ! -e "$data/LICENSE" ] && no_staging; then
   check "fresh installation" ok
 else check "fresh installation" no; fi
 
-# Every refused archive leaves installation 1 unchanged.
+# Every refused archive leaves an installation of 0.1.0 unchanged.
+old_installation "$data"
 before=$(snapshot)
 refused() {
   label=$1
@@ -130,7 +115,7 @@ refused() {
   if install_ "$@"; then check "$label: refused" no; return; fi
   if [ "$(snapshot)" = "$before" ] && no_staging; then check "$label" ok; else check "$label" no; fi
 }
-for v in badsum extra missing symlink badengine badruntime oldversion; do
+for v in badsum engine missing symlink hardlink norun oldversion; do
   make_archive "bad-$v" 9 "$v"
   refused "$v" "$work/dist/bad-$v.tar.gz"
 done
@@ -166,17 +151,16 @@ done
 rm -rf "$work/xdg"
 if stopped fail "$work/dist/good2.tar.gz"; then
   check "stop halfway (fresh): refused" no
-elif [ ! -e "$data/bin/ripwire" ] && [ ! -e "$data/LICENSE" ] && no_staging; then
+elif [ ! -e "$data/bin/alean" ] && [ ! -e "$data/LICENSE-alean" ] && no_staging; then
   check "stop halfway (fresh)" ok
 else check "stop halfway (fresh)" no; fi
 
-# Update over an old installation.
-install_ "$work/dist/good1.tar.gz" || true
+# Update over an installation of 0.1.0: its engine stays.
+old_installation "$data"
 if install_ "$work/dist/good2.tar.gz" && grep -q 'build 2' "$data/bin/alean" &&
-  grep -q 'GOOD engine 2' "$data/bin/ripwire" && grep -q 'ripwire license 2' "$data/LICENSE" &&
-  no_staging; then
-  check "update over an old installation" ok
-else check "update over an old installation" no; fi
+  grep -q 'alean license 2' "$data/LICENSE-alean" && engine_untouched && no_staging; then
+  check "update over an installation with an engine" ok
+else check "update over an installation with an engine" no; fi
 
 # A failed success report must still roll an update back.
 make_archive good3 3
@@ -187,6 +171,32 @@ elif [ "$(snapshot)" = "$before_report" ] && no_staging; then
   check "closed stdout restores old installation" ok
 else check "closed stdout restores old installation" no; fi
 
+# The same when the reader of the report is gone: the pipe has no read end.
+mkfifo "$work/pipe"
+install_no_reader() (
+  # shellcheck disable=SC2094 # the point: open both ends, then close the read end
+  exec 3<>"$work/pipe" 4>"$work/pipe" 3>&-
+  XDG_DATA_HOME=$work/xdg "$shell" "$installer" "$@" >&4 2>"$work/out"
+)
+if install_no_reader "$work/dist/good3.tar.gz"; then
+  check "report without a reader: refused" no
+elif [ "$(snapshot)" = "$before_report" ] && no_staging; then
+  check "report without a reader restores old installation" ok
+else check "report without a reader restores old installation" no; fi
+
+# A bin directory on another file system, as a df on PATH reports it.
+mkdir "$work/dfbin"
+# shellcheck disable=SC2016 # for the script to expand
+printf '#!/bin/sh\necho head\necho "fs 1 1 1 1 $2"\n' >"$work/dfbin/df"
+chmod 755 "$work/dfbin/df"
+# shellcheck disable=SC2031
+if (PATH=$work/dfbin:$PATH install_ "$work/dist/good3.tar.gz"); then
+  check "bin on another file system: refused" no
+elif [ "$(snapshot)" = "$before_report" ] && no_staging &&
+  grep -q 'another file system' "$work/out"; then
+  check "bin on another file system" ok
+else check "bin on another file system" no; fi
+
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
 if (cd "$work/cwd" && HOME=$work/home XDG_DATA_HOME=rel "$shell" "$installer" \
@@ -195,19 +205,25 @@ if (cd "$work/cwd" && HOME=$work/home XDG_DATA_HOME=rel "$shell" "$installer" \
   check "relative XDG_DATA_HOME ignored" ok
 else check "relative XDG_DATA_HOME ignored" no; fi
 
-# An installation path inside the caller's repository would be rejected by alean at runtime.
+# `link/..` is the parent of the link's destination, as for the launcher.
+mkdir -p "$work/physical/sub" "$work/logical/alean"
+ln -s "$work/physical/sub" "$work/logical/link"
+if XDG_DATA_HOME="$work/logical/link/.." "$shell" "$installer" "$work/dist/good1.tar.gz" \
+  >"$work/out" 2>&1 &&
+  [ -x "$work/physical/alean/bin/alean" ] && [ -z "$(ls -A "$work/logical/alean")" ]; then
+  check "data directory through link/.." ok
+else check "data directory through link/.." no; fi
+
+# The launcher runs no alean inside the caller's repository, so none is installed there.
 repo=$work/repo-local
 mkdir -p "$repo/.git"
 repo=$(cd "$repo" && pwd -P)
 repo_data=$repo/xdg/alean
-mkdir -p "$repo_data/bin"
-printf 'old alean\n' >"$repo_data/bin/alean"
-printf 'old engine\n' >"$repo_data/bin/ripwire"
-printf 'old ripwire license\n' >"$repo_data/LICENSE"
-printf 'old alean license\n' >"$repo_data/LICENSE-alean"
+old_installation "$repo_data"
 before_repo=$(snapshot_at "$repo_data")
 make_archive repo-local 3
-if (cd "$repo" && XDG_DATA_HOME="$repo/xdg" "$shell" "$installer" \
+mkdir "$repo/sub"
+if (cd "$repo/sub" && XDG_DATA_HOME="$repo/xdg" "$shell" "$installer" \
   "$work/dist/repo-local.tar.gz" >"$work/out" 2>&1); then
   check "repository-local data directory: refused" no
 elif [ "$(snapshot_at "$repo_data")" = "$before_repo" ] && no_staging_at "$repo_data" &&
@@ -219,13 +235,10 @@ else check "repository-local data directory" no; fi
 repo_alias=$work/repo-alias
 outside=$work/outside-data
 alias_data=$outside/alean
-mkdir -p "$repo_alias/.git" "$outside" "$alias_data/bin"
+mkdir -p "$repo_alias/.git" "$outside"
 repo_alias=$(cd "$repo_alias" && pwd -P)
 ln -s "$outside" "$repo_alias/xdg"
-printf 'old alean\n' >"$alias_data/bin/alean"
-printf 'old engine\n' >"$alias_data/bin/ripwire"
-printf 'old ripwire license\n' >"$alias_data/LICENSE"
-printf 'old alean license\n' >"$alias_data/LICENSE-alean"
+old_installation "$alias_data"
 before_alias=$(snapshot_at "$alias_data")
 make_archive symlink-local 4
 if (cd "$repo_alias" && XDG_DATA_HOME="$repo_alias/xdg" "$shell" "$installer" \
@@ -235,6 +248,17 @@ elif [ "$(snapshot_at "$alias_data")" = "$before_alias" ] &&
   no_staging_at "$repo_alias/xdg/alean" && grep -q 'set XDG_DATA_HOME outside it' "$work/out"; then
   check "repository-local symlinked data directory" ok
 else check "repository-local symlinked data directory" no; fi
+
+# The same for a bin directory that is a link into the repository.
+mkdir -p "$work/linked-bin/alean" "$repo/bin"
+ln -s "$repo/bin" "$work/linked-bin/alean/bin"
+if (cd "$repo" && XDG_DATA_HOME="$work/linked-bin" "$shell" "$installer" \
+  "$work/dist/symlink-local.tar.gz" >"$work/out" 2>&1); then
+  check "bin linked into the repository: refused" no
+elif [ -z "$(ls -A "$repo/bin")" ] && no_staging_at "$work/linked-bin/alean" &&
+  grep -q 'set XDG_DATA_HOME outside it' "$work/out"; then
+  check "bin linked into the repository" ok
+else check "bin linked into the repository" no; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails install test(s) failed" >&2; exit 1; }
 echo "install tests passed (alean $version, $shell)"

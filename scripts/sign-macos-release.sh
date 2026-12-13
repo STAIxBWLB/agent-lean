@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sign the macOS alean with the Developer ID (hardened runtime, timestamp), notarize it and
-# verify the signature. ripwire is never signed: its sha256 is pinned in alean.
+# verify the signature. It is the only binary in the archive.
 #   scripts/sign-macos-release.sh <path to alean>
 #     All Apple values set: sign, notarize, verify; prints signed=true.
 #     None set: keep the linker's ad-hoc signature; prints signed=false.
