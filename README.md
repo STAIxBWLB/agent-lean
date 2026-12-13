@@ -1,24 +1,67 @@
 # agent-lean
 
-`alean` is a standalone command line tool for any git repository. It needs no
-agent-hub and no other tool from the same family. Its planned job is to list the
-repository's marked shortcuts as data and to install, verify and run a pinned
-ripwire engine. The specification is STAIxBWLB/agent-lean#1.
+`alean` helps coding agents write less code. It gives them a short set of rules
+(reuse before writing, the standard library before a dependency, the least code
+that works) and the facts to follow them: who calls a symbol, what a change
+added, and which shortcuts the repository has marked. It is one binary with a
+pinned [ripwire](https://github.com/redhat-et/ripwire) engine next to it, works
+in any git repository, and needs no agent-hub and no other tool of that family.
 
-## Build
+## Install
 
-Requires Rust 1.93 (pinned in `rust-toolchain.toml`).
+Platforms: macOS arm64, Linux x64 and Linux arm64. The Linux bundles need glibc
+2.28 or later, and x64 needs a CPU with x86-64-v3 (AVX2).
 
-```sh
-cargo build --release
-./target/release/alean version
-```
-
-Run all checks (format, clippy with warnings denied, tests):
+### As a Claude Code plugin
 
 ```sh
-scripts/check.sh
+claude plugin marketplace add STAIxBWLB/agent-lean
+claude plugin install alean@agent-lean
 ```
+
+The plugin holds no binary and downloads nothing by itself. Until `alean` is
+installed, a new session shows the one command to run, `sh "<plugin
+directory>/install.sh"`. After that the rules are given to each session and each
+subagent, the agent's shell finds `alean`, and three skills are available:
+
+| Skill | What it does |
+| --- | --- |
+| `/alean:use` | Answers a question about the code with the right `alean` command. |
+| `/alean:review` | Reviews one diff for code that need not exist. Changes nothing. |
+| `/alean:audit` | The same for the whole repository. Changes nothing. |
+
+### Without the plugin
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/STAIxBWLB/agent-lean/main/plugin/install.sh
+sh install.sh
+```
+
+For another agent, add the rules to its instruction file:
+`alean block >> AGENTS.md`.
+
+### What the installer does
+
+It downloads the release archive of its own version, checks its sha256, checks
+that the new `alean` runs and accepts the new engine, and only then moves the
+files into `$XDG_DATA_HOME/alean` or `~/.local/share/alean`. A failure leaves the
+old installation as it was. Running a newer `install.sh` is the way to update. It
+needs no root and changes no shell profile, so add the `bin` directory there to
+your `PATH` if you want `alean` in your own shell. `sh install.sh <archive>`
+installs a downloaded archive with its `.sha256` file next to it, without
+network.
+
+The checksum comes from the same release as the archive: it catches a damaged
+download, not a replaced release. To check that an archive was built by this
+repository's release workflow:
+
+```sh
+gh attestation verify alean-v0.1.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
+```
+
+To remove everything, delete that directory and run
+`claude plugin uninstall alean@agent-lean`. A cache that can be deleted at any
+time is in `$XDG_CACHE_HOME/alean` or `~/.cache/alean`.
 
 ## Commands
 
@@ -31,6 +74,8 @@ scripts/check.sh
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
 | `alean rw <arguments>` | Runs the verified engine with the arguments unchanged and returns its exit code. |
+| `alean block` | Prints the rules for an `AGENTS.md` or `CLAUDE.md` file. |
+| `alean hook session-start \| subagent-start` | Prints the same rules as Claude Code hook output. The plugin calls it. |
 
 ### `alean debt`
 
@@ -146,6 +191,42 @@ scripts are not installed. A mismatch removes what was unpacked and exits 1.
 code and signals are the engine's own. The server modes (`--mcp`, `--lsp`,
 `--listen`) are refused with exit 2; `alean` runs the engine one-shot only. Without a
 verified engine it prints the install command and exits 3.
+
+### `alean block` and `alean hook`
+
+Both give the same fixed text, at most 1,024 bytes. `hook` prints nothing when
+the rules are already in an instruction file, that is, when one of these has the
+exact line `## agent-lean rules`: `AGENTS.md` or `CLAUDE.md` in the current
+directory or a parent up to the repository root, `$CLAUDE_CONFIG_DIR/CLAUDE.md`
+or `~/.claude/CLAUDE.md`. Imports (`@file`) are not followed. A file that is
+missing, unreadable or over 1 MiB counts as "no rules". A hook always exits 0,
+starts no process, runs no engine and uses no network.
+
+## Build from source
+
+Requires Rust 1.93 (pinned in `rust-toolchain.toml`).
+
+```sh
+cargo build --release
+./target/release/alean version
+./target/release/alean engine install
+```
+
+Run all checks (format, clippy with warnings denied, tests):
+
+```sh
+scripts/check.sh
+```
+
+## Credits
+
+- [ponytail](https://github.com/DietrichGebert/ponytail) (MIT): the `ponytail:`
+  marker, the idea of the rules and the review vocabulary (`delete`, `stdlib`,
+  `native`, `yagni`, `shrink`).
+- [ripwire](https://github.com/redhat-et/ripwire) (Apache-2.0): the code facts.
+  The release archives carry its binary unchanged, with its license.
+
+The specifications are STAIxBWLB/agent-lean#1, #8 and #15.
 
 ## License
 
