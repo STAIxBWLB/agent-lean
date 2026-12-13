@@ -109,9 +109,10 @@ check "symlink resolving inside repository is skipped" "$result"
 
 mkdir -p "$work/outside-bin"
 make_echo_binary "$work/outside-bin/alean"
-ln -s "$work/outside-bin" "$repo_test/dir-link"
-if run_missing "$root" "$repo_test/dir-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
-check "binary named through a repository symlink is skipped" "$result"
+mkdir -p "$repo_test/file-link"
+ln -s "$work/outside-bin/alean" "$repo_test/file-link/alean"
+if run_missing "$root" "$repo_test/file-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "repository symlink to external binary is skipped" "$result"
 
 alias_repo=$work/alias-repo
 mkdir -p "$alias_repo/.git" "$alias_repo/cwd" "$alias_repo/repo/bin"
@@ -123,6 +124,20 @@ check "symlinked parent spelling of repository binary is skipped" "$result"
 
 if run_missing "$alias_repo/cwd" "$work/repo-parent/../repo-parent/repo/bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "parent/../parent spelling of repository binary is skipped" "$result"
+
+case_repo=$work/case-test/Real/Repo
+mkdir -p "$case_repo/.git" "$case_repo/bin" "$case_repo/cwd"
+if [ "$case_repo" -ef "$work/case-test/real/repo" ]; then
+  make_echo_binary "$work/case-external/alean"
+  ln -s "$work/case-external/alean" "$case_repo/bin/alean"
+  if run_missing "$case_repo/cwd" "$work/case-test/real/repo/bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "lowercase PATH spelling of repository binary is skipped" "$result"
+
+  if run_missing "$work/case-test/real/repo/cwd" "$case_repo/bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "lowercase cwd spelling rejects uppercase PATH binary" "$result"
+else
+  printf 'skip: case-alias launcher checks require a case-insensitive filesystem\n'
+fi
 
 if run_missing "$root" ".test-launcher-$$/direct:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "relative PATH entry is skipped" "$result"

@@ -52,31 +52,34 @@ find_repo_root() (
 )
 
 inside_repo() (
-  path=$1
+  candidate=$1
   root=$2
   [ -n "$root" ] || exit 1
-  if [ "$root" = / ]; then
-    case $path in /*) exit 0 ;; *) exit 1 ;; esac
-  fi
-  case $path in "$root"|"$root"/*) exit 0 ;; *) exit 1 ;; esac
+  case $candidate in
+    */*) directory=${candidate%/*}; [ -n "$directory" ] || directory=/ ;;
+    *) directory=. ;;
+  esac
+  case $directory in /*) ;; *) directory=$PWD/$directory ;; esac
+  while :; do
+    [ "$directory" -ef "$root" ] && exit 0
+    [ "$directory" != / ] || exit 1
+    directory=${directory%/*}
+    [ -n "$directory" ] || directory=/
+  done
 )
 
 usable_binary() (
   candidate=$1
   [ -f "$candidate" ] && [ -x "$candidate" ] || exit 1
-  spelled=$candidate
   given=$(physical_parent "$candidate") || exit 1
   resolved=$(resolve_file "$candidate") || exit 1
   [ -f "$resolved" ] && [ -x "$resolved" ] || exit 1
 
-  spelled_dir=${spelled%/*}
   given_dir=${given%/*}
   resolved_dir=${resolved%/*}
-  [ "$spelled_dir" != "$launcher_dir" ] || exit 1
-  [ "$given_dir" != "$launcher_dir" ] || exit 1
-  [ "$resolved_dir" != "$launcher_dir" ] || exit 1
+  [ "$given_dir" -ef "$launcher_dir" ] && exit 1
+  [ "$resolved_dir" -ef "$launcher_dir" ] && exit 1
   if [ -n "$repo_root" ]; then
-    inside_repo "$spelled" "$repo_root" && exit 1
     inside_repo "$given" "$repo_root" && exit 1
     inside_repo "$resolved" "$repo_root" && exit 1
   fi
