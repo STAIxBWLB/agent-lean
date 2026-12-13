@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 mod common;
-use common::{command, git_only_path};
+use common::{command, git_only_path, git_path};
 
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
@@ -351,11 +351,7 @@ fn a_partial_clone_does_not_fetch() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let real = command("sh")
-            .args(["-c", "command -v git"])
-            .output()
-            .unwrap();
-        let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+        let real = git_path().display().to_string();
         let bin = Dir::new("partial-bin");
         let shim = bin.0.join("git");
         fs::write(

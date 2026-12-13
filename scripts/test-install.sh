@@ -158,9 +158,10 @@ if stopped fail "$work/dist/good2.tar.gz"; then
 else
   kept=$(sed -n 's/.*; the old file is //p' "$work/out")
   install_ "$work/dist/good2.tar.gz" || :
-  if [ "$(cat "$kept")" = 'old alean license' ] && no_staging; then
+  if [ "$(cat "$kept")" = 'old alean license' ] && grep -q 'stopped halfway' "$work/out"; then
     check "restoring fails: the copy is kept" ok
   else check "restoring fails: the copy is kept" no; fi
+  rm -rf "$data"/.bundle-*
 fi
 
 # Stop halfway on a fresh installation removes what it added.
@@ -220,7 +221,7 @@ df_refused() {
   df_refused "mount points with one last word" 'another file system' \
     'case $2 in */bin) m=/b ;; *) m=/a ;; esac; echo "a fs 1 1 1 1% $m disk"'
 }
-df_refused "df that fails" 'df does not name' 'exit 1'
+df_refused "df that fails" 'df does not name' 'echo "fs 1 1 1 1% /"; exit 1'
 df_refused "df with another format" 'df does not name' 'echo "fs /"'
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().

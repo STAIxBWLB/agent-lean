@@ -65,15 +65,22 @@ if [ -e "$root/.git" ] || [ -L "$root/.git" ]; then
   done
 fi
 
-# Remove staging directories left by an install that was killed.
+# Remove staging directories left by an install that was killed, but not one that had begun to
+# replace files: it may hold the only copy of an old file.
 for old in "$data"/.bundle-*; do
   [ -d "$old" ] || continue
   pid=${old##*/.bundle-}
   case $pid in '' | *[!0-9]*) continue ;; esac
-  kill -0 "$pid" 2>/dev/null || rm -rf "$old"
+  ! kill -0 "$pid" 2>/dev/null || continue
+  if [ -e "$old/placing" ]; then
+    say "$old/old holds files of an installation that stopped halfway; remove $old when you do not need them"
+  else
+    rm -rf "$old"
+  fi
 done
 
 stage=$data/.bundle-$$
+[ ! -e "$stage/placing" ] || die "$stage is in use; run this again"
 placing=
 done_ok=
 cleanup() {
@@ -87,7 +94,9 @@ cleanup() {
     # Put back every file this run replaced, and remove the ones it added.
     for pair in $placing; do
       src=${pair%%:*} rel=${pair#*:}
-      if [ -e "$stage/old/$rel" ]; then
+      if [ "$stage/old/$rel" -ef "$data/$rel" ]; then
+        continue # not replaced yet, and GNU mv refuses two names of one file
+      elif [ -e "$stage/old/$rel" ]; then
         mv -f "$stage/old/$rel" "$data/$rel" || lost="$lost $rel"
       elif [ ! -e "$stage/unpack/$src" ] && [ -e "$stage/new-$src" ]; then
         rm -f "$data/$rel"
@@ -95,14 +104,8 @@ cleanup() {
     done
     [ "$status" -ne 0 ] || status=1
   fi
-  if [ -n "$lost" ]; then
-    # The only copies: keep them under a name that the next run does not remove.
-    kept=$data/kept-$(date +%Y%m%d%H%M%S)-$$
-    if mv "$stage/old" "$kept"; then rm -rf "$stage"; else kept=$stage/old; fi
-    for rel in $lost; do say "could not restore $data/$rel; the old file is $kept/$rel"; done
-  else
-    rm -rf "$stage"
-  fi
+  for rel in $lost; do say "could not restore $data/$rel; the old file is $stage/old/$rel"; done
+  [ -n "$lost" ] || rm -rf "$stage"
   exit "$status"
 }
 trap cleanup EXIT
@@ -173,8 +176,10 @@ chmod 644 "$stage/unpack/LICENSE"
 mkdir -p "$data/bin"
 # The device and the mount point, either of which may hold spaces: all but the four numbers.
 mount_of() {
-  df -P "$1" | awk 'NR == 2 && sub(/ +[-0-9]+ +[-0-9]+ +[-0-9]+ +[-0-9]+%? +/, "|") { print; ok = 1 }
-    END { exit !ok }'
+  df_out=$(df -P "$1") || return 1
+  printf '%s\n' "$df_out" |
+    awk 'NR == 2 && sub(/ +[-0-9]+ +[-0-9]+ +[-0-9]+ +[-0-9]+%? +/, "\n") { print; ok = 1 }
+      END { exit !ok }'
 }
 { data_mount=$(mount_of "$data") && bin_mount=$(mount_of "$data/bin"); } ||
   die "df does not name the file systems of $data and $data/bin; nothing was installed"
@@ -192,6 +197,7 @@ for pair in $pairs; do
     : >"$stage/new-$src"
   fi
 done
+: >"$stage/placing"
 placing=$pairs
 for pair in $pairs; do
   mv -f "$stage/unpack/${pair%%:*}" "$data/${pair#*:}"

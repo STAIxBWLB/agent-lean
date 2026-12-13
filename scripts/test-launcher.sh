@@ -69,7 +69,7 @@ check "missing binary subagent-start is silent" "$( [ "$status" -eq 0 ] && [ ! -
 
 if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
   "$shell" "$launcher" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
-expected_error=$(printf "alean is not installed. Run: sh '%s/plugin/install.sh'" "$root")
+expected_error="alean is not installed. Run: sh '$(printf '%s' "$root" | sed "s/'/'\\\\''/g")/plugin/install.sh'"
 check "missing binary normal command exits 3" "$( [ "$status" -eq 3 ] && [ ! -s "$work/out" ] && [ "$(cat "$work/err")" = "$expected_error" ] && echo yes || echo no )"
 
 # The printed command is pasted into a shell, so it must work for any path.
