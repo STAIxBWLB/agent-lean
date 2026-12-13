@@ -1,0 +1,92 @@
+# The engine lists no caller for most `recv` and `own` calls; here each one is kept.
+# The engine names a caller inside a type `Type.name`; here the name is plain.
+# In a group (`const (...)`) the engine ends each name at the closing line of the group; here a
+# definition ends where its own text ends.
+def 3-3 struct S
+def 4-7 iface I
+def 5-5 method M
+def 6-6 method N
+def 8-8 alias Alias
+def 9-9 type B
+def 10-10 struct G
+def 11-11 functype FT
+def 12-12 type MP
+def 14-14 struct P1
+def 15-15 type P2
+def 18-18 var V1
+def 19-19 var v2
+def 19-19 var v3
+def 21-21 var V4
+def 22-22 var v5
+def 25-25 var C1
+def 27-27 var C2
+def 28-28 var c3
+def 29-29 var C4
+def 32-37 fn main
+def 36-36 struct LT
+def 38-38 method M
+def 39-39 method N
+def 40-40 fn gen
+def 42-42 var fnv
+def 44-44 fn g01
+def 45-45 fn g02
+def 46-46 fn g03
+def 47-47 fn g04
+def 48-48 fn g05
+def 49-49 fn g06
+def 51-51 type G07
+def 53-53 fn g08
+def 54-54 fn g09
+def 56-56 struct G10
+def 58-58 fn uPlain
+def 59-59 fn uMethod
+def 60-60 fn uChain
+def 61-61 fn uGo
+def 62-62 fn uDefer
+def 63-63 fn uLiteral
+def 64-64 fn uConversion
+def 65-65 fn uParenthesised
+def 66-66 fn uGeneric
+def 67-67 fn uComposite
+def 68-68 method uOwn
+def 70-84 fn callForms
+def 86-94 fn qualifiedGeneric
+def 96-99 fn parenthesised
+def 101-101 var abc
+def 101-101 var zed
+def 103-103 functype AliasFunc
+def 104-104 struct AliasStruct
+def 105-105 iface AliasIface
+def 105-105 method AM
+def 106-106 type AliasOther
+def 108-108 type AliasNamed
+def 109-109 alias AliasPlain
+call 22 plain g01 in v5
+call 42 plain g02 in fnv
+call 58 plain g02 in uPlain
+call 59 recv g03 in uMethod
+call 60 recv g03 in uChain
+call 61 plain g04 in uGo
+call 62 plain g05 in uDefer
+call 63 plain g06 in uLiteral
+call 64 plain G07 in uConversion
+call 65 plain g08 in uParenthesised
+call 66 plain g09 in uGeneric
+call 68 recv M in uOwn
+call 71 plain one in callForms
+call 72 plain one in callForms
+call 73 plain one in callForms
+call 74 plain one in callForms
+call 75 plain one in callForms
+call 78 plain one in callForms
+call 81 plain one in callForms
+call 82 plain ptr in callForms
+call 83 plain next in callForms
+call 87 recv one in qualifiedGeneric
+call 88 recv one in qualifiedGeneric
+call 89 recv one in qualifiedGeneric
+call 92 plain ptr in qualifiedGeneric
+call 93 plain next in qualifiedGeneric
+call 97 recv one in parenthesised
+call 98 recv M in parenthesised
+call 101 plain one in zed

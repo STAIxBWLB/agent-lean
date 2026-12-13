@@ -40,5 +40,5 @@ This project runs agent-hub: other coding agents and the hub console user reach 
 ## Repository
 
 - Check: `scripts/check.sh` (format check, clippy with `-D warnings`, tests). `CARGO_BUILD_JOBS` defaults to 2 and tests run with `--test-threads=2`. CI runs it on ubuntu-latest and macos-latest.
-- Crates: `crates/lean-cli` builds the `alean` binary. Further crates are added by the tasks that fill them.
-- Spec: STAIxBWLB/agent-lean#1, the plan of record for phase L1.
+- Crates: `crates/lean-cli` builds the `alean` binary. `crates/lean-code` reads definitions and calls from source text (grammars, `queries/*.scm`); after a query change run `BLESS=1 cargo test -p lean-code` and read the diff of `tests/golden/*.txt`.
+- Spec: STAIxBWLB/agent-lean#24 for the current phase.

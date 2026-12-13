@@ -1,0 +1,85 @@
+# The engine gives `wrapped` the line of its name only; here it has the whole assignment, like every
+# other assigned function.
+# The engine also counts `j01.call()` and `j01.apply()` as calls of `j01`; here they are calls of the
+# method only.
+def 1-9 cls K
+def 2-2 method m
+def 3-3 method s
+def 4-4 method #p
+def 5-5 method f
+def 7-7 method constructor
+def 8-8 method q
+def 10-10 fn f1
+def 11-11 fn g1
+def 12-12 fn a1
+def 13-13 fn c1
+def 14-14 fn l1
+def 15-15 fn v1
+def 17-17 var K1
+def 20-20 var VAR4
+def 21-21 var CT
+def 22-22 fn foo
+def 23-23 fn bar
+def 24-24 method baz
+def 24-24 fn qux
+def 27-27 fn j01
+def 28-28 fn j02
+def 29-29 cls J03
+def 30-30 fn j04
+def 31-31 fn j05
+def 32-32 fn j06
+def 33-33 fn J07
+def 35-35 fn uPlain
+def 36-36 fn uMethod
+def 37-37 fn uNew
+def 38-38 fn uPair
+def 38-38 method uShort
+def 40-40 fn uJsx
+def 44-44 fn viaExports
+def 45-45 fn viaModule
+def 46-46 method viaPrototype
+def 48-48 fn ownName
+def 49-49 fn shownName
+def 50-50 fn boundName
+def 50-50 fn innerName
+def 51-51 cls PassedClass
+def 54-56 fn wrapped
+def 58-58 cls Builds
+def 58-58 method make
+def 59-59 fn Tags
+def 60-60 fn uBy
+def 61-61 fn pairA
+def 61-61 fn pairB
+def 62-62 fn pairC
+def 63-63 fn pairD
+call 35 plain j01 in uPlain
+call 36 recv j02 in uMethod
+call 37 plain J03 in uNew
+call 38 plain j04 in uPair
+call 38 plain j05 in uShort
+call 39 plain j06 in modscope <file-scope>
+call 40 plain J07 in uJsx
+call 41 plain j01 in modscope <file-scope>
+call 44 plain one in viaExports
+call 45 plain two in viaModule
+call 46 plain one in viaPrototype
+call 47 plain two in modscope <file-scope>
+call 48 plain one in ownName
+call 49 plain two in shownName
+call 51 plain register in modscope <file-scope>
+call 56 plain one in wrapped
+call 57 plain two in modscope <file-scope>
+call 58 own Widget in make
+call 58 recv Widget in make
+call 58 recv Widget in make
+call 58 own #Made in make
+call 59 plain _Foo in Tags
+call 59 plain $Bar in Tags
+call 60 recv call in uBy
+call 60 recv apply in uBy
+call 60 recv call in uBy
+call 60 recv bind in uBy
+call 61 plain one in pairA
+call 61 plain two in pairB
+call 62 plain one in pairC
+call 63 plain two in pairD

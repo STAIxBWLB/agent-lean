@@ -1,0 +1,29 @@
+# The engine names a caller inside a type `Type.name`; here the name is plain.
+def 1-1 fn Comp
+def 2-2 fn Parent
+def 3-3 fn go
+def 4-4 fn App
+def 5-5 fn Plain
+def 6-6 fn Member
+def 8-8 cls View
+def 8-8 method render
+def 8-8 method part
+def 9-9 cls Owns
+def 9-9 method render
+def 10-10 fn Tags
+call 4 plain Parent in App
+call 4 plain go in App
+call 4 plain go in App
+call 4 plain Comp in App
+call 4 recv Comp in App
+call 5 plain Comp in Plain
+call 6 recv Parent in Member
+call 7 plain Comp in modscope <file-scope>
+call 8 plain Parent in render
+call 8 own part in render
+call 9 own Widget in render
+call 9 own Pane in render
+call 9 recv Widget in render
+call 10 plain _Foo in Tags
+call 10 plain $Bar in Tags
+call 10 plain Él in Tags
