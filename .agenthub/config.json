@@ -30,6 +30,7 @@
   "local": { "deny": [], "bash_network": false, "max_steps": 30, "read_allow": [] },
   "approvals": { "timeout_s": 120 },
   "tasks": { "release_after_min": 30 },
+  "release": { "version": "none", "docs": "none" },
   "checks": { "timeout_s": 600 },
   "snapshots": { "enabled": true, "keep": 20 },
   "specs": { "enabled": true, "review": "report", "roots": [], "stamps_file": "" },
