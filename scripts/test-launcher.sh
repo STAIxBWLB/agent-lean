@@ -1,0 +1,157 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+root=$(pwd -P)
+launcher=$root/plugin/bin/alean
+shell=${TEST_SHELL:-/bin/sh}
+case $shell in
+  */*) ;;
+  *) shell=$(command -v "$shell") ;;
+esac
+
+base=${TMPDIR:-/tmp}
+work=$base/alean-launcher-test-$$
+repo_test=$root/.test-launcher-$$
+[ ! -e "$work" ] && [ ! -e "$repo_test" ] || exit 1
+mkdir -p "$work" "$repo_test" "$work/empty" "$work/home" "$work/cwd"
+work=$(CDPATH= cd -P "$work" && pwd -P)
+repo_test=$(CDPATH= cd -P "$repo_test" && pwd -P)
+failures=0
+sys_path=/usr/bin:/bin
+trap 'rm -rf "$work" "$repo_test"' 0
+trap 'exit 1' HUP INT TERM
+
+check() {
+  label=$1
+  if [ "$2" = yes ]; then
+    printf 'ok: %s\n' "$label"
+  else
+    printf 'not ok: %s\n' "$label" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+make_echo_binary() {
+  mkdir -p "${1%/*}"
+  cat >"$1" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$LABEL" >"$CALL_LOG"
+printf '<%s>\n' "$@" >>"$CALL_LOG"
+EOF
+  chmod 755 "$1"
+}
+
+run_missing() {
+  directory=$1
+  path=$2
+  log=$3
+  if (cd "$directory" && HOME="$work/home" XDG_DATA_HOME="$work/empty-xdg" \
+    CALL_LOG="$log" LABEL=unexpected PATH="$path" "$shell" "$launcher" version \
+    >"$work/out" 2>"$work/err"); then
+    status=0
+  else
+    status=$?
+  fi
+  [ "$status" -eq 3 ] && ! grep -q unexpected "$log" 2>/dev/null
+}
+
+no_binary_path=$work/empty:$sys_path
+if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" CLAUDE_CONFIG_DIR="$work/no-config" \
+  PATH="$no_binary_path" "$shell" "$launcher" hook session-start \
+  >"$work/out" 2>"$work/err"); then status=$?; else status=$?; fi
+expected='{"systemMessage":"alean is not installed. Use the included plugin installer to install it."}'
+check "missing binary session-start fallback" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "$expected" ] && [ ! -s "$work/err" ] && [ ! -e "$work/no-xdg" ] && [ ! -e "$work/no-config" ] && [ ! -e "$work/home/.local" ] && [ -z "$(ls -A "$work/cwd")" ] && echo yes || echo no )"
+
+if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" CLAUDE_CONFIG_DIR="$work/no-config" PATH="$no_binary_path" \
+  "$shell" "$launcher" hook subagent-start >"$work/out" 2>"$work/err"); then status=$?; else status=$?; fi
+check "missing binary subagent-start is silent" "$( [ "$status" -eq 0 ] && [ ! -s "$work/out" ] && [ ! -s "$work/err" ] && [ ! -e "$work/no-xdg" ] && [ ! -e "$work/no-config" ] && [ -z "$(ls -A "$work/cwd")" ] && echo yes || echo no )"
+
+if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
+  "$shell" "$launcher" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+expected_error=$(printf 'alean is not installed. Run: sh "%s/plugin/install.sh"' "$root")
+check "missing binary normal command exits 3" "$( [ "$status" -eq 3 ] && [ ! -s "$work/out" ] && [ "$(cat "$work/err")" = "$expected_error" ] && echo yes || echo no )"
+
+data_bin=$work/data-xdg/alean/bin/alean
+path_bin=$work/path-bin/alean
+make_echo_binary "$data_bin"
+make_echo_binary "$path_bin"
+if (HOME="$work/home" XDG_DATA_HOME="$work/data-xdg" PATH="$work/path-bin:$sys_path" \
+  CALL_LOG="$work/call.log" LABEL=data "$shell" "$launcher" version \
+  'two words' 'a "quoted" argument' >"$work/out" 2>"$work/err"); then status=$?; else status=$?; fi
+{
+  printf '%s\n' data '<version>' '<two words>' '<a "quoted" argument>'
+} >"$work/expected"
+check "data-directory binary wins and arguments stay intact" "$( [ "$status" -eq 0 ] && cmp -s "$work/call.log" "$work/expected" && echo yes || echo no )"
+
+if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$work/path-bin:$sys_path" \
+  CALL_LOG="$work/call.log" LABEL=path "$shell" "$launcher" version \
+  >"$work/out" 2>"$work/err"); then status=$?; else status=$?; fi
+check "absolute PATH binary is found" "$( [ "$status" -eq 0 ] && [ "$(sed -n '1p' "$work/call.log")" = path ] && echo yes || echo no )"
+
+home_fallback=$work/home-fallback
+home_bin=$home_fallback/.local/share/alean/bin/alean
+make_echo_binary "$home_bin"
+if (HOME="$home_fallback" XDG_DATA_HOME=relative PATH="$work/path-bin:$sys_path" \
+  CALL_LOG="$work/call.log" LABEL=home "$shell" "$launcher" version \
+  >"$work/out" 2>"$work/err"); then status=$?; else status=$?; fi
+check "relative XDG_DATA_HOME falls back to HOME data directory" "$( [ "$status" -eq 0 ] && [ "$(sed -n '1p' "$work/call.log")" = home ] && echo yes || echo no )"
+
+repo_direct=$repo_test/direct/alean
+make_echo_binary "$repo_direct"
+if run_missing "$root" "$repo_test/direct:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "binary named inside repository is skipped" "$result"
+
+mkdir -p "$work/symlink-bin"
+ln -s "$repo_direct" "$work/symlink-bin/alean"
+if run_missing "$root" "$work/symlink-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "symlink resolving inside repository is skipped" "$result"
+
+mkdir -p "$work/outside-bin"
+make_echo_binary "$work/outside-bin/alean"
+ln -s "$work/outside-bin" "$repo_test/dir-link"
+if run_missing "$root" "$repo_test/dir-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "binary named through a repository symlink is skipped" "$result"
+
+if run_missing "$root" ".test-launcher-$$/direct:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "relative PATH entry is skipped" "$result"
+
+repo_data=$repo_test/xdg/alean/bin/alean
+make_echo_binary "$repo_data"
+if (cd "$root" && HOME="$work/home" XDG_DATA_HOME="$repo_test/xdg" PATH="$sys_path" \
+  CALL_LOG="$work/call.log" LABEL=unexpected "$shell" "$launcher" version \
+  >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+check "data-directory binary inside repository is skipped" "$( [ "$status" -eq 3 ] && ! grep -q unexpected "$work/call.log" 2>/dev/null && echo yes || echo no )"
+
+old_bin=$work/old-xdg/alean/bin/alean
+mkdir -p "${old_bin%/*}"
+cat >"$old_bin" <<'EOF'
+#!/bin/sh
+printf 'unknown command\n' >&2
+exit 2
+EOF
+chmod 755 "$old_bin"
+if (HOME="$work/home" XDG_DATA_HOME="$work/old-xdg" PATH="$sys_path" \
+  "$shell" "$launcher" hook session-start >"$work/out" 2>"$work/err"); then status=$?; else status=$?; fi
+check "older binary without hook is silent and successful" "$( [ "$status" -eq 0 ] && [ ! -s "$work/out" ] && [ ! -s "$work/err" ] && echo yes || echo no )"
+
+mkdir -p "$work/one/bin" "$work/two/bin"
+cp "$launcher" "$work/one/bin/alean"
+cp "$launcher" "$work/two/bin/alean"
+chmod 755 "$work/one/bin/alean" "$work/two/bin/alean"
+if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$work/one/bin:$work/two/bin:$sys_path" \
+  "$shell" "$work/one/bin/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+check "two launchers stop at the recursion guard" "$( [ "$status" -eq 3 ] && [ "$(wc -l <"$work/err" | tr -d ' ')" -eq 1 ] && echo yes || echo no )"
+
+for skill in use review audit; do
+  file=plugin/skills/$skill/SKILL.md
+  bytes=$(wc -c <"$file" | tr -d ' ')
+  description=$(sed -n 's/^description: //p' "$file")
+  if [ "$bytes" -le 2500 ] && [ "${#description}" -le 300 ]; then result=yes; else result=no; fi
+  check "$skill skill size and description limits" "$result"
+done
+
+if [ "$failures" -ne 0 ]; then
+  printf '%s launcher check(s) failed\n' "$failures" >&2
+  exit 1
+fi
+printf 'launcher checks passed under %s\n' "$shell"

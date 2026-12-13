@@ -1,0 +1,15 @@
+---
+name: use
+description: Answer codebase questions with alean's checked facts and read-only views, treating unknown results as unknown and counts as lower bounds.
+---
+
+Use the narrowest command that answers the question:
+
+- `alean facts at <file>:<line>` finds enclosing definitions.
+- `alean facts callers <symbol>` and `alean facts callees <symbol>` show direct edges.
+- `alean facts pr-context <base>` lists symbols in changed files since the merge base.
+- `alean rw . --for="<question>"` gives a read-only code map when facts are not enough.
+
+`floor` is a lower bound, never a total. `unknown`, `truncated`, `partial`, and `symbol-not-found` do not mean none; `symbol-not-found` only means no definition was found. Check the source before stating a result as fact.
+
+If alean or a command is missing, report the exact error and stop. Do not infer absence, invent a replacement command, run an installer, or change files.

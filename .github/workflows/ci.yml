@@ -13,6 +13,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  validate-plugin:
+    name: strict Claude plugin validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-config
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: npm install --prefix "$RUNNER_TEMP/claude-cli" --no-save @anthropic-ai/claude-code@2.1.346
+      - run: |
+          mkdir -p "$CLAUDE_CONFIG_DIR"
+          "$RUNNER_TEMP/claude-cli/node_modules/.bin/claude" plugin validate --strict .
+          "$RUNNER_TEMP/claude-cli/node_modules/.bin/claude" plugin validate --strict plugin
+
   check:
     name: check (${{ matrix.os }})
     strategy:

@@ -8,3 +8,5 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace -- --test-threads=2
 scripts/test-install.sh
 if command -v dash >/dev/null; then TEST_SHELL=dash scripts/test-install.sh; fi
+scripts/test-launcher.sh
+if command -v dash >/dev/null; then TEST_SHELL=dash dash scripts/test-launcher.sh; fi
