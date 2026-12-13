@@ -124,3 +124,6 @@ macro_rules! r_rules {
     ($(Wrap($x:expr)),*) => { $( a01($x); )* a02(); };
     (Wrap($x:expr) => $y:expr) => { match $x { Wrap(_) => a03($y) } };
 }
+enum FnItem { Fn(u8), FnMut(u8), FnOnce(u8) }
+fn r_fn_item(f: &dyn Fn(u8)) { FnItem::Fn(1); m! { FnItem::FnMut(2) }; m! { => FnItem::FnOnce(3) } }
+fn r_fn_types() { m! { => f: Box<dyn Fn(u8)>, g: impl for<'a> FnMut(&'a u8), h: &dyn std::ops::FnOnce(u8) } }

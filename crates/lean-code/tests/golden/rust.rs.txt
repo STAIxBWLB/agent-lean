@@ -71,6 +71,9 @@ def 94-103 fn m_patterns
 def 106-113 fn r_code
 def 116-122 fn r_tokens
 def 123-126 macro r_rules
+def 127-127 cls FnItem
+def 128-128 fn r_fn_item
+def 129-129 fn r_fn_types
 call 65 plain a01 in u_plain
 call 66 recv a02 in u_method
 call 67 recv a03 in u_path
@@ -180,3 +183,9 @@ call 121 plain a02 in r_tokens
 call 124 plain a01 in r_rules
 call 124 plain a02 in r_rules
 call 125 plain a03 in r_rules
+call 128 recv Fn in r_fn_item
+call 128 plain m in r_fn_item
+call 128 recv FnMut in r_fn_item
+call 128 plain m in r_fn_item
+call 128 recv FnOnce in r_fn_item
+call 129 plain m in r_fn_types

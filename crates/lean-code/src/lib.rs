@@ -450,8 +450,8 @@ fn held_self<'t>(
     (n.kind() == "self").then_some(n)
 }
 
-/// Rust: a word that names no function and that a macro may have before a bracket: a keyword,
-/// which the grammar takes for a name where it expects none, or the type `Fn(T)`.
+/// Rust: a keyword that a macro may have before a bracket, and that the grammar takes for a name
+/// where it expects none.
 fn rust_word(name: &str) -> bool {
     matches!(
         name,
@@ -491,10 +491,13 @@ fn rust_word(name: &str) -> bool {
             | "where"
             | "while"
             | "yield"
-            | "Fn"
-            | "FnMut"
-            | "FnOnce"
     )
+}
+
+/// Rust: in a macro `Fn(T)` without a path is taken for the type; `Item::Fn(x)` is a call.
+// ponytail: so a call of a function or variant of that name is missed there, as no syntax tells.
+fn fn_trait(name: &str) -> bool {
+    matches!(name, "Fn" | "FnMut" | "FnOnce")
 }
 
 /// Rust: the names before a "(" or "!" in what a macro holds and is no Rust code, such as
@@ -537,7 +540,9 @@ fn token_calls(
             (_, "." | "::") => Some(How::Receiver),
             _ => Some(How::Plain),
         };
-        (!rust_word(text(last[i]))).then_some((n, how))
+        let path = matches!(by, "." | "::") && of != "ops";
+        let fn_type = !path && fn_trait(text(last[i]));
+        (!fn_type && !rust_word(text(last[i]))).then_some((n, how))
     };
     // Whether a bracket after this token holds what it is called with: all but a sign or keyword.
     let called = |n: Node| match text(Some(n)) {
@@ -798,6 +803,10 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 }
             }
             if let Some((n, how)) = call.filter(|_| index.is_none_or(go_type)) {
+                let of_type = lang == Lang::Rust && piece.depth > 0 && how == How::Plain;
+                if of_type && fn_trait(&code[n.byte_range()]) {
+                    continue;
+                }
                 let own = object.is_some_and(|o| itself(lang, o, code));
                 called.push(piece.found(n, before, if own { How::Own } else { how }));
             }

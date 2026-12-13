@@ -1,6 +1,4 @@
 # The engine names a caller inside a type `Type.name`; here the name is plain.
-# The engine also counts `j01.call()` and `j01.apply()` as calls of `j01`; here they are calls of the
-# method only.
 def 1-1 cls E
 def 2-2 cls DE
 def 3-3 fn inNs

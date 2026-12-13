@@ -218,6 +218,10 @@ fn a_macro_gives_its_calls_and_no_patterns() {
             "m!(in (x)); m!(; y as (T, U), in (x), dyn Fn(T)); m!(Fn(T), a())",
             "m m m a",
         ),
+        (
+            "Fn(1); I::FnMut(2); m!(I::Fn(a()), x.FnOnce(3)); m!(; I::Fn(a()), b: &dyn std::ops::Fn(T))",
+            "Fn FnMut m Fn a FnOnce m Fn a",
+        ),
         ("json!({\"a\": r#matches!(a(), P(_))})", "json r#matches a"),
         (
             "cfg_if! { if #[cfg(x)] { a(); } else if #[cfg(y)] { b(); } else { c(); } }",
