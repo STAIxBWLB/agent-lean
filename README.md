@@ -60,9 +60,14 @@ repository's release workflow:
 gh attestation verify alean-v0.1.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
 ```
 
-To remove everything, delete that directory and run
-`claude plugin uninstall alean@agent-lean`. A cache that can be deleted at any
-time is in `$XDG_CACHE_HOME/alean` or `~/.cache/alean`.
+To remove everything, delete that directory and the cache in
+`$XDG_CACHE_HOME/alean` or `~/.cache/alean` (the cache can be deleted at any
+time). If you use the plugin, also run:
+
+```sh
+claude plugin uninstall alean@agent-lean
+claude plugin marketplace remove agent-lean
+```
 
 ## Commands
 
