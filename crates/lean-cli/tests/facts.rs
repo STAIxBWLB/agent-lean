@@ -8,6 +8,8 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
+mod common;
+
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
 struct Dir(PathBuf);
@@ -62,18 +64,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// Run with an empty data directory and a PATH holding only git, so no engine is found.
 fn alean(dir: &Path, args: &[&str]) -> Output {
-    let git = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let git = String::from_utf8(git.stdout).unwrap();
-    let git_dir = Path::new(git.trim()).parent().unwrap().to_path_buf();
     Command::new(BIN)
         .arg("facts")
         .args(args)
         .current_dir(dir)
         .env("XDG_DATA_HOME", dir.join("no-data"))
-        .env("PATH", git_dir)
+        .env("PATH", common::git_only_path())
         .env(
             "GIT_CEILING_DIRECTORIES",
             std::env::temp_dir().canonicalize().unwrap(),

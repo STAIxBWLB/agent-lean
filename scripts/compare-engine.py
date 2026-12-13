@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 EXTENSIONS = (".rs", ".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", ".go")
 LINES, SYMBOLS, SHOWN = 200, 50, 40
 # Commits back from HEAD. Further back, the engine's answer passes its 8 MiB limit.
+MAX_FILE_BYTES = 8 << 20  # as in `alean`
 BASES = (2, 5, 10, 20, 50, 100)
 
 other = Counter()
@@ -50,11 +51,14 @@ def rows(answer):
 
 
 def line_count(path):
-    """0 for what is no regular file, which `alean` skips; its answers name the other skipped files."""
-    if path.is_symlink() or not path.is_file():
-        print(f"  not sampled: {path}")
+    """0 for a file that `alean` does not read: no regular file, too large, or unreadable."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+            raise OSError("no regular file, or too large")
+        data = path.read_bytes()
+    except OSError as e:
+        print(f"  not sampled: {path}: {e}")
         return 0
-    data = path.read_bytes()
     return data.count(b"\n") + (data[-1:] not in (b"", b"\n"))
 
 

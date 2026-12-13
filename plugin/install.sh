@@ -41,7 +41,8 @@ sha256() {
 
 data=$data_given
 mkdir -p "$data"
-data=$(cd "$data" && pwd -P)
+# -P as in plugin/bin/alean: without it, cd takes `link/..` for the directory that holds the link.
+data=$(cd -P "$data" && pwd -P)
 
 # plugin/bin/alean never runs an alean inside the repository it is called from, by the given name
 # or by the resolved path, so an installation there would be of no use here.
@@ -145,6 +146,8 @@ for f in $expected; do
   [ -f "$stage/unpack/$f" ] && [ ! -h "$stage/unpack/$f" ] ||
     die "$f is not a regular file in the archive; nothing was installed"
 done
+[ ! "$stage/unpack/LICENSE" -ef "$stage/unpack/alean" ] ||
+  die "LICENSE and alean are one file in the archive; nothing was installed"
 
 # 4. The new alean runs here and is this version, with a minimal environment.
 chmod 755 "$stage/unpack/alean"

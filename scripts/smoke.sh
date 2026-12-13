@@ -9,9 +9,10 @@ case $alean in /*) ;; *) echo "not an absolute path: $alean" >&2; exit 2 ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # None of the caller's git settings: GIT_DIR of a hook would put the commits below in its repository.
-git_env=$(git rev-parse --local-env-vars)
+git_env=$(env)
+git_env=$(printf '%s\n' "$git_env" | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 # shellcheck disable=SC2086 # a list of variable names
-unset $git_env GIT_TEMPLATE_DIR
+unset $git_env GIT_DIR
 export HOME="$work" XDG_CONFIG_HOME="$work/config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # No engine: not in a data directory, and alean's PATH holds git only.
 export XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
@@ -31,6 +32,8 @@ commit() {
   git -c user.name=smoke -c user.email=smoke@example.invalid commit -q -m "$1"
 }
 git init -q
+[ "$(git rev-parse --absolute-git-dir)" -ef "$work/repo/.git" ] ||
+  { echo "git does not use the repository in $work" >&2; exit 1; }
 printf 'fn callee() {}\n\nfn caller() {\n    callee();\n}\n' >a.rs
 commit one
 printf '// ponytail: smoke\nfn added() {}\n' >b.rs

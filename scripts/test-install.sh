@@ -51,6 +51,7 @@ make_archive() {
     engine) echo x >"$d/ripwire"; echo x >"$d/LICENSE-ripwire"; files="$files LICENSE-ripwire ripwire" ;;
     missing) files=alean ;;
     symlink) rm "$d/LICENSE"; ln -s /etc/hosts "$d/LICENSE" ;;
+    hardlink) rm "$d/LICENSE"; ln "$d/alean" "$d/LICENSE" ;;
     norun) printf '#!/bin/sh\nexit 126\n' >"$d/alean" ;;
     oldversion) fake_alean "$build" 0.0.1 >"$d/alean" ;;
   esac
@@ -114,7 +115,7 @@ refused() {
   if install_ "$@"; then check "$label: refused" no; return; fi
   if [ "$(snapshot)" = "$before" ] && no_staging; then check "$label" ok; else check "$label" no; fi
 }
-for v in badsum engine missing symlink norun oldversion; do
+for v in badsum engine missing symlink hardlink norun oldversion; do
   make_archive "bad-$v" 9 "$v"
   refused "$v" "$work/dist/bad-$v.tar.gz"
 done
@@ -177,6 +178,15 @@ if (cd "$work/cwd" && HOME=$work/home XDG_DATA_HOME=rel "$shell" "$installer" \
   [ -x "$work/home/.local/share/alean/bin/alean" ] && [ ! -e "$work/cwd/rel" ]; then
   check "relative XDG_DATA_HOME ignored" ok
 else check "relative XDG_DATA_HOME ignored" no; fi
+
+# `link/..` is the parent of the link's destination, as for the launcher.
+mkdir -p "$work/physical/sub" "$work/logical/alean"
+ln -s "$work/physical/sub" "$work/logical/link"
+if XDG_DATA_HOME="$work/logical/link/.." "$shell" "$installer" "$work/dist/good1.tar.gz" \
+  >"$work/out" 2>&1 &&
+  [ -x "$work/physical/alean/bin/alean" ] && [ -z "$(ls -A "$work/logical/alean")" ]; then
+  check "data directory through link/.." ok
+else check "data directory through link/.." no; fi
 
 # The launcher runs no alean inside the caller's repository, so none is installed there.
 repo=$work/repo-local
