@@ -65,15 +65,25 @@ if [ -e "$root/.git" ] || [ -L "$root/.git" ]; then
   done
 fi
 
-# Remove staging directories left by an install that was killed.
+# Remove staging directories left by an install that was killed, but not one that had begun to
+# replace files: it may hold the only copy of an old file.
 for old in "$data"/.bundle-*; do
   [ -d "$old" ] || continue
   pid=${old##*/.bundle-}
   case $pid in '' | *[!0-9]*) continue ;; esac
-  kill -0 "$pid" 2>/dev/null || rm -rf "$old"
+  ! kill -0 "$pid" 2>/dev/null || continue
+  rm -f "$data/bin/.alean-$pid"
+  if [ -e "$old/placing" ]; then
+    say "$old/old holds files of an installation that stopped halfway; remove $old when you do not need them"
+  else
+    rm -rf "$old"
+  fi
 done
 
 stage=$data/.bundle-$$
+new=$data/bin/.alean-$$
+[ ! -e "$stage/placing" ] || die "$stage is in use; run this again"
+[ ! -e "$new" ] && [ ! -h "$new" ] || die "$new exists; run this again"
 placing=
 done_ok=
 cleanup() {
@@ -82,19 +92,24 @@ cleanup() {
   # Nothing may end the restoring early, not even a message that nobody reads.
   trap '' PIPE
   set +e
+  lost=
   if [ -z "$done_ok" ]; then
     # Put back every file this run replaced, and remove the ones it added.
     for pair in $placing; do
       src=${pair%%:*} rel=${pair#*:}
+      # Not replaced yet: a rename on one file system happens as a whole or not at all.
+      [ ! -e "$data/$src" ] || continue
       if [ -e "$stage/old/$rel" ]; then
-        mv -f "$stage/old/$rel" "$data/$rel" || say "could not restore $data/$rel"
-      elif [ ! -e "$stage/unpack/$src" ] && [ -e "$stage/new-$src" ]; then
+        mv -f "$stage/old/$rel" "$data/$rel" || [ ! -e "$stage/old/$rel" ] || lost="$lost $rel"
+      elif [ -e "$stage/new-${rel#*/}" ]; then
         rm -f "$data/$rel"
       fi
     done
     [ "$status" -ne 0 ] || status=1
   fi
-  rm -rf "$stage"
+  for rel in $lost; do say "could not restore $data/$rel; the old file is $stage/old/$rel"; done
+  rm -f "$new"
+  [ -n "$lost" ] || rm -rf "$stage"
   exit "$status"
 }
 trap cleanup EXIT
@@ -153,34 +168,35 @@ done
 [ ! "$stage/unpack/LICENSE" -ef "$stage/unpack/alean" ] ||
   die "LICENSE and alean are one file in the archive; nothing was installed"
 
-# 4. The new alean runs here and is this version, with a minimal environment.
+# 4. The new alean runs in bin and is this version, with a minimal environment. bin may be a
+# link to another file system: one that runs no programs, or that a file enters only by a copy.
 chmod 755 "$stage/unpack/alean"
-got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$stage/unpack/alean" version 2>&1) ||
+mkdir -p "$data/bin"
+cp -p "$stage/unpack/alean" "$new"
+got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$new" version 2>&1) ||
   die "the new alean does not run: $got"
 [ "$got" = "alean $VERSION" ] || die "the new alean reports '$got', expected 'alean $VERSION'"
 
 # 5. Move into place, alean last. Each replaced file is kept until the end.
 # $data/LICENSE belongs to the engine: `alean engine install` writes it.
 chmod 644 "$stage/unpack/LICENSE"
-mkdir -p "$data/bin"
-mount_of() { df -P "$1" | awk 'NR == 2 { print $NF }'; }
-[ "$(mount_of "$data")" = "$(mount_of "$data/bin")" ] ||
-  die "$data/bin is on another file system, so alean cannot be replaced in one step; nothing was installed"
-pairs="LICENSE:LICENSE-alean alean:bin/alean"
+pairs=".bundle-$$/unpack/LICENSE:LICENSE-alean bin/.alean-$$:bin/alean"
 # Keep a copy of each old file first; each new file then replaces its old one in one rename,
 # so the old installation stays whole until the last rename.
 for pair in $pairs; do
-  src=${pair%%:*} rel=${pair#*:}
-  if [ -e "$data/$rel" ]; then
-    [ -f "$data/$rel" ] || die "$data/$rel is not a file; nothing was installed"
+  rel=${pair#*:}
+  if [ -e "$data/$rel" ] || [ -h "$data/$rel" ]; then
+    [ -f "$data/$rel" ] && [ ! -h "$data/$rel" ] ||
+      die "$data/$rel is not a regular file; nothing was installed"
     ln "$data/$rel" "$stage/old/$rel" 2>/dev/null || cp -p "$data/$rel" "$stage/old/$rel"
   else
-    : >"$stage/new-$src"
+    : >"$stage/new-${rel#*/}"
   fi
 done
+: >"$stage/placing"
 placing=$pairs
 for pair in $pairs; do
-  mv -f "$stage/unpack/${pair%%:*}" "$data/${pair#*:}"
+  mv -f "$data/${pair%%:*}" "$data/${pair#*:}"
 done
 printf 'alean install: installed alean %s:\n%s\n%s\n' \
   "$VERSION" "$data/bin/alean" "$data/LICENSE-alean"

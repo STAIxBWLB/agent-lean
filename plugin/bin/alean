@@ -94,7 +94,7 @@ esac
 case $script_path in /*) ;; *) script_path=$PWD/$script_path ;; esac
 launcher_file=$(resolve_file "$script_path" 2>/dev/null || physical_parent "$script_path")
 launcher_dir=${launcher_file%/*}
-plugin_dir=$(CDPATH= cd -P "$launcher_dir/.." 2>/dev/null && pwd -P)
+plugin_dir=${launcher_dir%/*}
 repo_root=$(find_repo_root 2>/dev/null || :)
 
 binary=
@@ -136,7 +136,15 @@ if [ -z "$binary" ]; then
     fi
     exit 0
   fi
-  printf 'alean is not installed. Run: sh "%s/install.sh"\n' "$plugin_dir" >&2
+  # In single quotes, each one in the path as '\'', so that the command can be pasted.
+  quoted='' rest=$plugin_dir/install.sh
+  while :; do
+    case $rest in
+      *\'*) quoted=$quoted${rest%%\'*}"'\\''"; rest=${rest#*\'} ;;
+      *) break ;;
+    esac
+  done
+  printf "alean is not installed. Run: sh '%s'\n" "$quoted$rest" >&2
   exit 3
 fi
 
