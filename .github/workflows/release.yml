@@ -1,0 +1,234 @@
+name: Release
+
+# A v* tag builds the three archives, signs the macOS alean when the Apple values are set,
+# installs each archive with plugin/install.sh on its platform and runs a first query, then
+# attests, uploads to a draft, checks the draft byte for byte against the tested files and
+# publishes. A tag with a prerelease suffix (v0.1.0-rc.1) leaves the draft unpublished.
+# Linux alean is built for glibc 2.17, but the unchanged pinned ripwire sets the bundle floor:
+# RHEL 8 / glibc 2.28, plus x86-64-v3 on x86-64. The smoke job runs the engine at that floor.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: 2
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Match the tag to the crate and installer versions
+        run: scripts/check-versions.sh "$GITHUB_REF_NAME"
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal --target "$TARGET"
+          rustup default 1.93.0
+          cargo fetch --locked
+      - name: Prepare Linux cross-build tools
+        if: runner.os == 'Linux'
+        run: pip3 install --break-system-packages cargo-zigbuild==0.23.4 ziglang==0.16.0
+      - name: Build alean
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cargo zigbuild --locked --offline --release --bin alean --target "$TARGET.2.17"
+          else
+            cargo build --locked --offline --release --bin alean --target "$TARGET"
+          fi
+      - name: Sign and notarize alean, or keep the ad-hoc signature
+        id: sign
+        if: runner.os == 'macOS'
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          scripts/sign-macos-release.sh "target/$TARGET/release/alean"
+          mkdir -p signing
+          grep '^signed=' "$GITHUB_OUTPUT" | tail -n 1 > signing/macos
+      - name: Package the archive with the pinned engine
+        run: scripts/package-release.sh "$GITHUB_REF_NAME" "$TARGET" "target/$TARGET/release/alean" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alean-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: signing
+          path: signing/macos
+          if-no-files-found: error
+
+  smoke:
+    name: smoke (${{ matrix.target }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alean-${{ matrix.target }}
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: signing
+          path: signing
+      - name: Verify the Developer ID signature when the archive is signed
+        if: runner.os == 'macOS'
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          if grep -qx 'signed=true' signing/macos; then
+            scripts/sign-macos-release.sh --verify-archive "dist/alean-$GITHUB_REF_NAME-$TARGET.tar.gz"
+          fi
+      - name: Install with plugin/install.sh, then query an empty repository
+        run: |
+          set -euo pipefail
+          export XDG_DATA_HOME="$RUNNER_TEMP/xdg"
+          sh plugin/install.sh "dist/alean-$GITHUB_REF_NAME-$TARGET.tar.gz"
+          alean="$XDG_DATA_HOME/alean/bin/alean"
+          repo="$RUNNER_TEMP/empty"
+          mkdir "$repo"
+          cd "$repo"
+          git init -q
+          "$alean" version
+          "$alean" debt
+          status="$("$alean" engine status --json)"
+          echo "$status"
+          grep -q '"status": "verified"' <<<"$status"
+          grep -qF "\"path\": \"$XDG_DATA_HOME/alean/bin/ripwire\"" <<<"$status"
+          "$alean" rw --version
+      - name: Run the Linux bundle at the engine runtime floor
+        if: runner.os == 'Linux'
+        env:
+          ALMALINUX_IMAGE: almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+        run: |
+          set -euo pipefail
+          floor="$RUNNER_TEMP/linux-floor"
+          rm -rf "$floor"
+          mkdir -p "$floor/unpack" "$floor/xdg/alean/bin"
+          tar -xzf "dist/alean-$GITHUB_REF_NAME-$TARGET.tar.gz" -C "$floor/unpack"
+          install -m 755 "$floor/unpack/alean" "$floor/xdg/alean/bin/alean"
+          install -m 755 "$floor/unpack/ripwire" "$floor/xdg/alean/bin/ripwire"
+          docker run --rm \
+            --volume "$floor/xdg:/xdg" \
+            --env XDG_DATA_HOME=/xdg \
+            --env TARGET="$TARGET" \
+            "$ALMALINUX_IMAGE" /bin/sh -ec '
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+              case "$TARGET" in
+                x86_64-unknown-linux-gnu) test "$(uname -m)" = x86_64 ;;
+                aarch64-unknown-linux-gnu) test "$(uname -m)" = aarch64 ;;
+                *) exit 2 ;;
+              esac
+              cd /tmp
+              status="$(/xdg/alean/bin/alean engine status --json)"
+              printf "%s\n" "$status"
+              printf "%s\n" "$status" | grep -q "\"status\": \"verified\""
+              printf "%s\n" "$status" | grep -Fq "\"path\": \"/xdg/alean/bin/ripwire\""
+              /xdg/alean/bin/alean rw --version
+            '
+
+  release:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: alean-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signing
+          path: signing
+      - name: Check the tested archives
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            stem="alean-$GITHUB_REF_NAME-$target"
+            sha256sum -c "$stem.sha256"
+            test "$(tar -tzf "$stem.tar.gz" | LC_ALL=C sort | tr '\n' ' ')" = \
+              "LICENSE LICENSE-ripwire alean ripwire "
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Upload to a draft release
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          Linux bundles require glibc 2.28 or later. The x86-64 bundle also requires x86-64-v3.
+          EOF
+          if ! grep -qx 'signed=true' signing/macos; then
+            echo "The macOS alean in this release has only the linker's ad-hoc signature: it runs when installed with install.sh, but macOS blocks it when the archive is downloaded in a browser." >> notes.md
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+            --notes-file notes.md dist/*
+      - name: Check the draft byte for byte against the tested files
+        run: |
+          set -euo pipefail
+          mkdir draft
+          gh release download "$GITHUB_REF_NAME" --dir draft
+          test "$(find draft -type f | wc -l)" -eq "$(find dist -type f | wc -l)"
+          for f in dist/*; do
+            cmp "$f" "draft/$(basename "$f")"
+          done
+      - name: Publish
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
