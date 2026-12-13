@@ -99,3 +99,12 @@ func parenthesised() {
 }
 
 var zed, abc = one()
+
+type AliasFunc[T any] = func(T)
+type AliasStruct[T any] = struct{ v T }
+type AliasIface[T any] = interface{ AM() }
+type AliasOther[T any] = []T
+type (
+	AliasNamed[T any] = G[T]
+	AliasPlain        = func()
+)

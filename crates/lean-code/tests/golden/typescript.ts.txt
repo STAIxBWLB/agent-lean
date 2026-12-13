@@ -81,6 +81,7 @@ def 105-105 fn pairA
 def 105-105 fn pairB
 def 106-106 fn pairC
 def 106-106 fn pairD
+def 108-108 fn uNoFunction
 call 32 plain memo in modscope <file-scope>
 call 33 plain memo in WRAPPED
 call 71 plain t01 in uPlain
@@ -109,9 +110,9 @@ call 102 own Widget in make
 call 102 recv Widget in make
 call 102 recv Widget in make
 call 102 own #Made in make
-call 103 plain j01 in uBy
+call 103 through j01 in uBy
 call 103 recv call in uBy
-call 103 plain j01 in uBy
+call 103 through j01 in uBy
 call 103 recv apply in uBy
 call 103 recv call in uBy
 call 103 recv bind in uBy
@@ -125,3 +126,6 @@ call 105 plain one in pairA
 call 105 plain two in pairB
 call 106 plain one in pairC
 call 106 plain two in pairD
+call 108 recv apply in uNoFunction
+call 108 recv call in uNoFunction
+call 108 recv call in uNoFunction

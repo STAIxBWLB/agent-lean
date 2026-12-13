@@ -61,3 +61,10 @@ function uBy(x) { j01.call(x, 1); j01?.apply(x, []); x.j02.call(x); j01.bind(x);
 const pairA = () => one(), pairB = () => two();
 var pairC = () => one(),
   pairD = function () { two(); };
+import defaultIn, { namedIn, otherIn as renamedIn } from './in';
+import * as space from './in';
+const { requiredIn, longIn: shortIn } = require('./in');
+const wholeIn = require('./in');
+const client = { call() {}, apply() {} };
+function uThrough(param) { defaultIn.call(1); namedIn.apply(1); renamedIn.call(1); requiredIn.call(1); shortIn.apply(1); wholeIn.call(1); }
+function uNoFunction(param) { Reflect.apply(param, null, []); client.call(); param.call(1); J03.call(1); space.call(1); otherIn.call(1); longIn.call(1); }

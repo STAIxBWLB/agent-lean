@@ -1,5 +1,6 @@
 //! Definitions and call references from source text, one file at a time.
 
+use std::collections::HashSet;
 use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -38,6 +39,9 @@ pub struct Call {
     pub receiver: bool,
     /// Called on the object itself: `this.f()`, `(this as T).f()`, `self.f()`, `Self::f()`.
     pub own: bool,
+    /// Called as `f.call()` or `f.apply()`, where `f` is a function of this file or imported. An
+    /// imported one may be an object with a method of that name: then this is no call of it.
+    pub through: bool,
     pub line: usize,
     /// The innermost definition around the call, as an index into `File::defs`.
     pub inside: Option<usize>,
@@ -97,7 +101,9 @@ impl Lang {
             };
             let mut query = Query::new(&lang, &query).expect("the query fits its grammar");
             if !calls {
-                for c in ["call", "recv", "object", "index", "tokens", "of"] {
+                for c in [
+                    "call", "recv", "through", "import", "object", "index", "tokens", "of",
+                ] {
                     query.disable_capture(c);
                 }
                 for i in 0..query.pattern_count() {
@@ -190,9 +196,10 @@ fn python_enum(class: Node, src: &str) -> bool {
     })
 }
 
-/// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last.
+/// How a call names its function: `f.call()`, `f()`, `x.f()` or `self.f()`, the more specific last.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum How {
+    Through,
     Plain,
     Receiver,
     Own,
@@ -248,6 +255,10 @@ struct Text {
 /// So many macros or brackets in one another are read as code, deeper ones as bare tokens: each
 /// level reads what it holds again.
 const DEPTH: usize = 8;
+
+/// So many bytes are parsed at most to find the parts of one `matches!`, or `DEPTH` times what it
+/// holds if that is more.
+const ARM: usize = 16 * 1024;
 
 impl Piece {
     /// What the brackets of `n`, a node of the text this piece is read as, hold.
@@ -346,43 +357,35 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
         Held::Arm => {}
     }
     let tokens = as_tokens(parser, held, until)?;
-    // The commas outside all brackets, each after how many "<" are open there, and where the last
-    // token ends that is no comma.
-    let (mut commas, mut open, mut end) = (Vec::new(), 0i32, 0);
+    // The commas outside all brackets, and where the last token ends that is no comma.
+    let (mut commas, mut end) = (Vec::new(), 0);
     if let Some(bracket) = tokens.bracket() {
         let mut walk = bracket.walk();
         let last = tokens.before + held.len();
         let inside = |n: &Node| n.start_byte() < last;
         for n in bracket.children(&mut walk).skip(1).take_while(inside) {
-            match n.kind() {
-                "," => commas.push((open, n.start_byte() - tokens.before)),
-                "<" => open += 1,
-                ">" => open -= 1,
-                ">>" => open -= 2,
-                _ => {}
-            }
-            if n.kind() != "," && !n.is_extra() {
+            if n.kind() == "," {
+                commas.push(n.start_byte() - tokens.before);
+            } else if !n.is_extra() {
                 end = n.end_byte().min(last) - tokens.before;
             }
         }
     }
-    commas.retain(|(_, at)| *at < end);
-    // Those to try: first each with fewer "<" open than all before it, for the others may be in
-    // the `<..>` of a type.
-    let to_try = |from: usize| {
-        let mut low = i32::MAX;
-        let after = commas.iter().filter(|(_, at)| *at >= from);
-        let (lows, others): (Vec<_>, Vec<_>) = after.partition(|(open, _)| {
-            let lower = *open < low;
-            low = low.min(*open);
-            lower
-        });
-        let all = lows.into_iter().chain(others);
-        all.map(|(_, at)| at).take(DEPTH).collect::<Vec<_>>()
+    commas.retain(|at| *at < end);
+    // Only a parse tells a comma in the `<..>` of a type from one that ends something, so each is
+    // tried, as far as `ARM` bytes go.
+    let mut left = ARM.max(DEPTH * held.len());
+    let mut to_try = |len: usize| {
+        let fits = len <= left;
+        left = left.saturating_sub(len);
+        fits
     };
     // The value ends at the comma that leaves an expression before it ..
     let mut value = None;
-    for at in to_try(0) {
+    for at in commas.iter().copied() {
+        if !to_try(at) {
+            break;
+        }
         let code = around(parser, ["fn f(){match ", &held[..at], "{}}"], until)?;
         if !code.tree.root_node().has_error() {
             value = Some(at);
@@ -393,7 +396,11 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
         return Some(None);
     };
     // .. and the pattern at the end, or at a comma that a message follows.
-    for to in [end].into_iter().chain(to_try(value + 1)) {
+    let after = commas.iter().copied().filter(|at| *at > value);
+    for to in [end].into_iter().chain(after) {
+        if to < end && !to_try(to) {
+            break;
+        }
         let arm = [&held[..value], "{", &held[value + 1..to]].concat();
         let mut text = around(parser, ["fn f(){match ", &arm, "=>{}}}"], until)?;
         if !text.tree.root_node().has_error() {
@@ -726,6 +733,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     // (start of the name, definition)
     let mut defs: Vec<(usize, Def)> = Vec::new();
     let mut called: Vec<Found> = Vec::new();
+    // What `f.call()` can call.
+    let mut functions: HashSet<String> = HashSet::new();
     let mut cursor = QueryCursor::new();
     // What a macro holds has no syntax in the file's tree: it is read as a text of its own.
     let mut todo = vec![Piece {
@@ -777,6 +786,10 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 match names[c.index as usize] {
                     "name" => name.push(c.node),
                     "call" => call = Some((c.node, How::Plain)),
+                    "through" => call = Some((c.node, How::Through)),
+                    "import" => {
+                        functions.insert(code[c.node.byte_range()].to_string());
+                    }
                     "recv" => call = Some((c.node, How::Receiver)),
                     "object" => object = Some(c.node),
                     "tokens" => tokens = Some(c.node),
@@ -835,6 +848,9 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
 
     let word = |c: &Found| lang == Lang::Rust && rust_word(&src[c.at.clone()]);
     called.retain(|c| !c.at.is_empty() && !word(c));
+    let local = defs.iter().filter(|d| d.kind == "fn");
+    functions.extend(local.map(|d| d.name.clone()));
+    called.retain(|c| c.how != How::Through || functions.contains(&src[c.at.clone()]));
     called.sort_by_key(|c| (c.at.start, std::cmp::Reverse(c.how)));
     called.dedup_by_key(|c| c.at.start);
     // Definitions nest, so a stack of the open ones gives the innermost.
@@ -858,8 +874,9 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             }
             Call {
                 name: src[call.at].to_string(),
-                receiver: call.how != How::Plain,
+                receiver: matches!(call.how, How::Receiver | How::Own),
                 own: call.how == How::Own,
+                through: call.how == How::Through,
                 line: call.line,
                 inside: open.last().copied(),
             }

@@ -22,9 +22,10 @@ fn listing(lang: Lang, src: &str) -> String {
         writeln!(out, "def {}-{} {} {}", d.line, d.end_line, d.kind, d.name).unwrap();
     }
     for c in &file.calls {
-        let how = match (c.own, c.receiver) {
-            (true, _) => "own",
-            (_, true) => "recv",
+        let how = match (c.through, c.own, c.receiver) {
+            (true, ..) => "through",
+            (_, true, _) => "own",
+            (_, _, true) => "recv",
             _ => "plain",
         };
         let inside = c.inside.map(|i| file.defs[i].name.clone());
@@ -250,6 +251,14 @@ fn a_macro_gives_its_calls_and_no_patterns() {
             "assert_matches a b",
         ),
         ("assert_matches!(a(), P(x) => b(x))", "assert_matches a b"),
+        (
+            "matches!(if a::<A, B, C, D, E, F, G, H, I>() < b { c() } else { d() }, P(_))",
+            "matches a c d",
+        ),
+        (
+            "assert_matches!(if a::<A, B, C, D, E, F, G, H, I>() < b && c < d { e() } else { f() }, P(_), \"\", g())",
+            "assert_matches a e f g",
+        ),
         (
             "assert_matches!(a::<A, B, C, D, E, F, G, H, I, J>(), P(_), \"{}\", b::<A, B>())",
             "assert_matches a b",

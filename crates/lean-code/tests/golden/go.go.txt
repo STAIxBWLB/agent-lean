@@ -54,6 +54,13 @@ def 86-94 fn qualifiedGeneric
 def 96-99 fn parenthesised
 def 101-101 var abc
 def 101-101 var zed
+def 103-103 functype AliasFunc
+def 104-104 struct AliasStruct
+def 105-105 iface AliasIface
+def 105-105 method AM
+def 106-106 type AliasOther
+def 108-108 type AliasNamed
+def 109-109 alias AliasPlain
 call 22 plain g01 in v5
 call 42 plain g02 in fnv
 call 58 plain g02 in uPlain

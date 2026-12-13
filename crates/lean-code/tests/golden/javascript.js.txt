@@ -50,6 +50,10 @@ def 61-61 fn pairA
 def 61-61 fn pairB
 def 62-62 fn pairC
 def 63-63 fn pairD
+def 68-68 method call
+def 68-68 method apply
+def 69-69 fn uThrough
+def 70-70 fn uNoFunction
 call 35 plain j01 in uPlain
 call 36 recv j02 in uMethod
 call 37 plain J03 in uNew
@@ -73,9 +77,9 @@ call 58 recv Widget in make
 call 58 own #Made in make
 call 59 plain _Foo in Tags
 call 59 plain $Bar in Tags
-call 60 plain j01 in uBy
+call 60 through j01 in uBy
 call 60 recv call in uBy
-call 60 plain j01 in uBy
+call 60 through j01 in uBy
 call 60 recv apply in uBy
 call 60 recv call in uBy
 call 60 recv bind in uBy
@@ -83,3 +87,24 @@ call 61 plain one in pairA
 call 61 plain two in pairB
 call 62 plain one in pairC
 call 63 plain two in pairD
+call 66 plain require in modscope <file-scope>
+call 67 plain require in modscope <file-scope>
+call 69 through defaultIn in uThrough
+call 69 recv call in uThrough
+call 69 through namedIn in uThrough
+call 69 recv apply in uThrough
+call 69 through renamedIn in uThrough
+call 69 recv call in uThrough
+call 69 through requiredIn in uThrough
+call 69 recv call in uThrough
+call 69 through shortIn in uThrough
+call 69 recv apply in uThrough
+call 69 through wholeIn in uThrough
+call 69 recv call in uThrough
+call 70 recv apply in uNoFunction
+call 70 recv call in uNoFunction
+call 70 recv call in uNoFunction
+call 70 recv call in uNoFunction
+call 70 recv call in uNoFunction
+call 70 recv call in uNoFunction
+call 70 recv call in uNoFunction
