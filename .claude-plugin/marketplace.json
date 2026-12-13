@@ -1,0 +1,15 @@
+{
+  "name": "agent-lean",
+  "owner": {
+    "name": "agent-lean maintainers"
+  },
+  "description": "Checked code facts and concise, read-only code review skills.",
+  "plugins": [
+    {
+      "name": "alean",
+      "source": "./plugin",
+      "description": "Checked code facts, debt tracking and read-only repository lenses.",
+      "category": "development"
+    }
+  ]
+}

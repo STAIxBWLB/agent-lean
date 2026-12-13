@@ -1,0 +1,151 @@
+#!/bin/sh
+
+# Launch the installed alean without ever executing one from the repository being
+# inspected or recursing through another copy of this launcher.
+
+physical_parent() (
+  given=$1
+  case $given in
+    */*) directory=${given%/*}; basename=${given##*/}; [ -n "$directory" ] || directory=/ ;;
+    *) directory=.; basename=$given ;;
+  esac
+  case $directory in /*) ;; *) directory=$PWD/$directory ;; esac
+  CDPATH= cd -P "$directory" 2>/dev/null || exit 1
+  parent=$(pwd -P) || exit 1
+  if [ "$parent" = / ]; then
+    printf '/%s\n' "$basename"
+  else
+    printf '%s/%s\n' "$parent" "$basename"
+  fi
+)
+
+resolve_file() (
+  path=$1
+  links=0
+  while :; do
+    physical=$(physical_parent "$path") || exit 1
+    if [ ! -L "$physical" ]; then
+      printf '%s\n' "$physical"
+      exit 0
+    fi
+    links=$((links + 1))
+    [ "$links" -le 40 ] || exit 1
+    target=$(readlink "$physical" 2>/dev/null) || exit 1
+    case $target in
+      /*) path=$target ;;
+      *) path=${physical%/*}/$target ;;
+    esac
+  done
+)
+
+find_repo_root() (
+  directory=$(pwd -P 2>/dev/null) || exit 1
+  while :; do
+    if [ -e "$directory/.git" ] || [ -L "$directory/.git" ]; then
+      printf '%s\n' "$directory"
+      exit 0
+    fi
+    [ "$directory" != / ] || exit 1
+    directory=${directory%/*}
+    [ -n "$directory" ] || directory=/
+  done
+)
+
+inside_repo() (
+  candidate=$1
+  root=$2
+  [ -n "$root" ] || exit 1
+  case $candidate in
+    */*) directory=${candidate%/*}; [ -n "$directory" ] || directory=/ ;;
+    *) directory=. ;;
+  esac
+  case $directory in /*) ;; *) directory=$PWD/$directory ;; esac
+  while :; do
+    [ "$directory" -ef "$root" ] && exit 0
+    [ "$directory" != / ] || exit 1
+    directory=${directory%/*}
+    [ -n "$directory" ] || directory=/
+  done
+)
+
+usable_binary() (
+  candidate=$1
+  [ -f "$candidate" ] && [ -x "$candidate" ] || exit 1
+  given=$(physical_parent "$candidate") || exit 1
+  resolved=$(resolve_file "$candidate") || exit 1
+  [ -f "$resolved" ] && [ -x "$resolved" ] || exit 1
+
+  given_dir=${given%/*}
+  resolved_dir=${resolved%/*}
+  [ "$given_dir" -ef "$launcher_dir" ] && exit 1
+  [ "$resolved_dir" -ef "$launcher_dir" ] && exit 1
+  if [ -n "$repo_root" ]; then
+    inside_repo "$candidate" "$repo_root" && exit 1
+    inside_repo "$given" "$repo_root" && exit 1
+    inside_repo "$resolved" "$repo_root" && exit 1
+  fi
+  printf '%s\n' "$resolved"
+)
+
+case $0 in
+  */*) script_path=$0 ;;
+  *) script_path=$(command -v "$0" 2>/dev/null || printf '%s\n' "$0") ;;
+esac
+case $script_path in /*) ;; *) script_path=$PWD/$script_path ;; esac
+launcher_file=$(resolve_file "$script_path" 2>/dev/null || physical_parent "$script_path")
+launcher_dir=${launcher_file%/*}
+plugin_dir=$(CDPATH= cd -P "$launcher_dir/.." 2>/dev/null && pwd -P)
+repo_root=$(find_repo_root 2>/dev/null || :)
+
+binary=
+if [ "${ALEAN_LAUNCHER_ACTIVE+x}" != x ]; then
+  case ${XDG_DATA_HOME:-} in
+    /*) data_home=$XDG_DATA_HOME ;;
+    *)
+      case ${HOME:-} in
+        /*) data_home=$HOME/.local/share ;;
+        *) data_home= ;;
+      esac
+      ;;
+  esac
+  if [ -n "$data_home" ]; then
+    binary=$(usable_binary "$data_home/alean/bin/alean" 2>/dev/null || :)
+  fi
+
+  if [ -z "$binary" ]; then
+    path_list=${PATH:-}
+    while :; do
+      case $path_list in
+        *:*) path_entry=${path_list%%:*}; path_list=${path_list#*:}; more=yes ;;
+        *) path_entry=$path_list; more=no ;;
+      esac
+      case $path_entry in
+        /*) binary=$(usable_binary "$path_entry/alean" 2>/dev/null || :) ;;
+        *) binary= ;;
+      esac
+      [ -z "$binary" ] || break
+      [ "$more" = yes ] || break
+    done
+  fi
+fi
+
+if [ -z "$binary" ]; then
+  if [ "${1:-}" = hook ]; then
+    if [ "${2:-}" = session-start ]; then
+      printf '%s\n' '{"systemMessage":"alean is not installed. Ask for `alean version` to be run; it prints the install command."}'
+    fi
+    exit 0
+  fi
+  printf 'alean is not installed. Run: sh "%s/install.sh"\n' "$plugin_dir" >&2
+  exit 3
+fi
+
+export ALEAN_LAUNCHER_ACTIVE=1
+if [ "${1:-}" = hook ]; then
+  if output=$("$binary" "$@" 2>/dev/null); then
+    [ -z "$output" ] || printf '%s\n' "$output"
+  fi
+  exit 0
+fi
+
+exec "$binary" "$@"
