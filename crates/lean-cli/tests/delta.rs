@@ -602,7 +602,10 @@ fn quality_without_an_engine() {
     assert_eq!(v["status"], "known");
     assert_eq!(v["quality"]["status"], "unknown");
     assert_eq!(v["quality"]["reason"], "engine-missing");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("quality: engine-missing"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("quality: engine-missing"), "{stderr}");
+    // scripts/smoke.sh checks the install command, with a data directory outside the repository.
+    assert!(stderr.contains("no verified ripwire"), "{stderr}");
     let table = alean(&d.0, &["delta", &range, "--quality"]);
     assert!(String::from_utf8_lossy(&table.stdout).contains("quality: unknown (engine-missing)"));
 }

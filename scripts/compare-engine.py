@@ -78,13 +78,17 @@ def compare(pool, old, new, repo):
 
     # at: the innermost definition of sampled lines.
     lines = set()
-    while len(lines) < LINES:
+    # A small repository can have fewer lines than that.
+    for _ in range(20 * LINES if files else 0):
+        if len(lines) == LINES:
+            break
         f = pick.choice(files)
         with open(f"{repo}/{f}", encoding="utf-8") as text:
             size = len(text.readlines())
         if size:
             lines.add(("at", f"{f}:{pick.randint(1, size)}"))
-    answers = both(pool, old, new, repo, sorted(lines))
+    answers = [a for a in both(pool, old, new, repo, sorted(lines))
+               if not failed("engine", a[0], a[1]) | failed("native", a[0], a[2])]
     inner = lambda a: max(rows(a), key=lambda r: r[1]) if "symbols" in a else a["reason"]
     differ = [(q[1], "engine", inner(o), "native", inner(n)) for q, o, n in answers
               if inner(o) != inner(n)]

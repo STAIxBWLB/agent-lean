@@ -1,11 +1,11 @@
 #!/bin/sh
-# Install the alean release bundle (alean and its pinned ripwire engine) into the data
-# directory. No argument: download this version's archive from the release. One argument:
-# install that local archive, with its .sha256 next to it. Running it again updates.
+# Install alean into the data directory. No argument: download this version's archive from the
+# release. One argument: install that local archive, with its .sha256 next to it. Running it
+# again updates. It installs no engine and leaves one that is already there alone.
 # It changes no shell profile and no Claude settings, and needs no root.
 set -eu
 
-VERSION=0.1.0
+VERSION=0.2.0
 REPO_URL=https://github.com/STAIxBWLB/agent-lean
 
 say() { printf 'alean install: %s\n' "$*" >&2; }
@@ -42,7 +42,25 @@ sha256() {
 data=$data_given
 mkdir -p "$data"
 data=$(cd "$data" && pwd -P)
-caller_pwd=$(pwd -P)
+
+# plugin/bin/alean never runs an alean inside the repository it is called from, by the given name
+# or by the resolved path, so an installation there would be of no use here.
+root=$(pwd -P)
+while [ "$root" != / ] && [ ! -e "$root/.git" ] && [ ! -L "$root/.git" ]; do
+  root=${root%/*}
+  root=${root:-/}
+done
+if [ -e "$root/.git" ] || [ -L "$root/.git" ]; then
+  for dir in "$data_given" "$data"; do
+    while :; do
+      [ ! "$dir" -ef "$root" ] ||
+        die "the data directory is inside the current repository; set XDG_DATA_HOME outside it"
+      [ "$dir" != / ] || break
+      dir=${dir%/*}
+      dir=${dir:-/}
+    done
+  done
+fi
 
 # Remove staging directories left by an install that was killed.
 for old in "$data"/.bundle-*; do
@@ -110,9 +128,9 @@ have=$(sha256 "$archive")
 [ -n "$want" ] && [ "$want" = "$have" ] ||
   die "checksum mismatch for $archive: expected $want, got $have; nothing was installed"
 
-# 2. Exactly the four expected names.
+# 2. Exactly the two expected names.
 list=$(tar -tzf "$archive" | LC_ALL=C sort) || die "cannot read $archive"
-expected=$(printf '%s\n' LICENSE LICENSE-ripwire alean ripwire)
+expected=$(printf '%s\n' LICENSE alean)
 [ "$list" = "$expected" ] ||
   die "unexpected file list in $archive; nothing was installed"
 
@@ -126,63 +144,17 @@ for f in $expected; do
     die "$f is not a regular file in the archive; nothing was installed"
 done
 
-# 4. The new alean is this version and accepts the new engine. The staged files form a data
-# directory of their own, and alean runs with a minimal PATH from outside any repository:
-# alean also accepts a ripwire on PATH, so only the reported path proves which one it took.
-cand=$stage/cand/alean
-mkdir -p "$cand/bin"
-cp "$stage/unpack/alean" "$cand/bin/alean"
-cp "$stage/unpack/ripwire" "$cand/bin/ripwire"
-chmod 755 "$cand/bin/alean" "$cand/bin/ripwire"
-run_staged() {
-  (cd / && env -i HOME="$stage/cand" PATH=/usr/bin:/bin XDG_DATA_HOME="$stage/cand" \
-    "$cand/bin/alean" "$@")
-}
-caller_cand=$data_given/.bundle-$$/cand/alean
-run_from_caller() {
-  (cd "$caller_pwd" && env -i HOME="$stage/cand" PATH=/usr/bin:/bin \
-    XDG_DATA_HOME="$data_given/.bundle-$$/cand" \
-    "$cand/bin/alean" "$@")
-}
-got=$(run_staged version 2>&1) || die "the new alean does not run: $got"
+# 4. The new alean runs here and is this version, with a minimal environment.
+chmod 755 "$stage/unpack/alean"
+got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$stage/unpack/alean" version 2>&1) ||
+  die "the new alean does not run: $got"
 [ "$got" = "alean $VERSION" ] || die "the new alean reports '$got', expected 'alean $VERSION'"
-got=$(run_staged engine status 2>&1) || die "the new alean does not accept the new engine: $got"
-case $got in
-  *": verified at $cand/bin/ripwire") ;;
-  *) die "the new alean did not verify the bundled engine: $got" ;;
-esac
-got=$(run_staged rw --version 2>&1) || {
-  case $(uname -s)-$(uname -m) in
-    Linux-x86_64 | Linux-amd64)
-      die "the bundled engine cannot run here; Linux bundles require glibc 2.28 or later and x86-64-v3: $got" ;;
-    Linux-*) die "the bundled engine cannot run here; Linux bundles require glibc 2.28 or later: $got" ;;
-    *) die "the bundled engine cannot run here: $got" ;;
-  esac
-}
-case $got in
-  ripwire*) ;;
-  *) die "the bundled engine returned unexpected output: $got" ;;
-esac
-if got=$(run_from_caller engine status 2>&1); then
-  caller_status=0
-else
-  caller_status=$?
-fi
-case $got in
-  *"(inside-repo)"*) die "the data directory is inside the current repository; set XDG_DATA_HOME outside it" ;;
-esac
-[ "$caller_status" -eq 0 ] || die "the new alean failed from the caller's directory: $got"
-case $got in
-  *": verified at $caller_cand/bin/ripwire") ;;
-  *) die "the staged engine is not usable from its data directory: $got" ;;
-esac
-rm -rf "$stage/cand"
 
 # 5. Move into place, alean last. Each replaced file is kept until the end.
-chmod 755 "$stage/unpack/alean" "$stage/unpack/ripwire"
-chmod 644 "$stage/unpack/LICENSE" "$stage/unpack/LICENSE-ripwire"
+# $data/LICENSE belongs to the engine: `alean engine install` writes it.
+chmod 644 "$stage/unpack/LICENSE"
 mkdir -p "$data/bin"
-pairs="ripwire:bin/ripwire LICENSE-ripwire:LICENSE LICENSE:LICENSE-alean alean:bin/alean"
+pairs="LICENSE:LICENSE-alean alean:bin/alean"
 # Keep a copy of each old file first; each new file then replaces its old one in one rename,
 # so the old installation stays whole until the last rename.
 for pair in $pairs; do
@@ -198,6 +170,6 @@ placing=$pairs
 for pair in $pairs; do
   mv -f "$stage/unpack/${pair%%:*}" "$data/${pair#*:}"
 done
-printf 'alean install: installed alean %s:\n%s\n%s\n%s\n%s\n' \
-  "$VERSION" "$data/bin/alean" "$data/bin/ripwire" "$data/LICENSE" "$data/LICENSE-alean"
+printf 'alean install: installed alean %s:\n%s\n%s\n' \
+  "$VERSION" "$data/bin/alean" "$data/LICENSE-alean"
 done_ok=1

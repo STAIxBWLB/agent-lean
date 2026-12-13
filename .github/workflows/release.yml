@@ -4,8 +4,8 @@ name: Release
 # installs each archive with plugin/install.sh on its platform and runs a first query, then
 # attests, uploads to a draft, checks the draft byte for byte against the tested files and
 # publishes. A tag with a prerelease suffix (v0.1.0-rc.1) leaves the draft unpublished.
-# Linux alean is built for glibc 2.17, but the unchanged pinned ripwire sets the bundle floor:
-# RHEL 8 / glibc 2.28, plus x86-64-v3 on x86-64. The smoke job runs the engine at that floor.
+# The archive holds alean and LICENSE, no engine. Linux alean is built for glibc 2.17, and the
+# smoke job runs it there.
 
 on:
   push:
@@ -72,7 +72,7 @@ jobs:
           scripts/sign-macos-release.sh "target/$TARGET/release/alean"
           mkdir -p signing
           grep '^signed=' "$GITHUB_OUTPUT" | tail -n 1 > signing/macos
-      - name: Package the archive with the pinned engine
+      - name: Package the archive
         run: scripts/package-release.sh "$GITHUB_REF_NAME" "$TARGET" "target/$TARGET/release/alean" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,52 +126,30 @@ jobs:
           if grep -qx 'signed=true' signing/macos; then
             scripts/sign-macos-release.sh --verify-archive "dist/alean-$GITHUB_REF_NAME-$TARGET.tar.gz"
           fi
-      - name: Install with plugin/install.sh, then query an empty repository
+      - name: Install with plugin/install.sh, then query a repository without an engine
         run: |
           set -euo pipefail
           export XDG_DATA_HOME="$RUNNER_TEMP/xdg"
           sh plugin/install.sh "dist/alean-$GITHUB_REF_NAME-$TARGET.tar.gz"
-          alean="$XDG_DATA_HOME/alean/bin/alean"
-          repo="$RUNNER_TEMP/empty"
-          mkdir "$repo"
-          cd "$repo"
-          git init -q
-          "$alean" version
-          "$alean" debt
-          status="$("$alean" engine status --json)"
-          echo "$status"
-          grep -q '"status": "verified"' <<<"$status"
-          grep -qF "\"path\": \"$XDG_DATA_HOME/alean/bin/ripwire\"" <<<"$status"
-          "$alean" rw --version
-      - name: Run the Linux bundle at the engine runtime floor
+          test ! -e "$XDG_DATA_HOME/alean/bin/ripwire"
+          scripts/smoke.sh "$XDG_DATA_HOME/alean/bin/alean"
+      - name: Run the Linux alean on glibc 2.17 without network
         if: runner.os == 'Linux'
-        env:
-          ALMALINUX_IMAGE: almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
         run: |
           set -euo pipefail
-          floor="$RUNNER_TEMP/linux-floor"
-          rm -rf "$floor"
-          mkdir -p "$floor/unpack" "$floor/xdg/alean/bin"
-          tar -xzf "dist/alean-$GITHUB_REF_NAME-$TARGET.tar.gz" -C "$floor/unpack"
-          install -m 755 "$floor/unpack/alean" "$floor/xdg/alean/bin/alean"
-          install -m 755 "$floor/unpack/ripwire" "$floor/xdg/alean/bin/ripwire"
-          docker run --rm \
-            --volume "$floor/xdg:/xdg" \
-            --env XDG_DATA_HOME=/xdg \
-            --env TARGET="$TARGET" \
-            "$ALMALINUX_IMAGE" /bin/sh -ec '
-              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
-              case "$TARGET" in
-                x86_64-unknown-linux-gnu) test "$(uname -m)" = x86_64 ;;
-                aarch64-unknown-linux-gnu) test "$(uname -m)" = aarch64 ;;
-                *) exit 2 ;;
-              esac
-              cd /tmp
-              status="$(/xdg/alean/bin/alean engine status --json)"
-              printf "%s\n" "$status"
-              printf "%s\n" "$status" | grep -q "\"status\": \"verified\""
-              printf "%s\n" "$status" | grep -Fq "\"path\": \"/xdg/alean/bin/ripwire\""
-              /xdg/alean/bin/alean rw --version
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu)
+              image=quay.io/pypa/manylinux2014_x86_64@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35 ;;
+            aarch64-unknown-linux-gnu)
+              image=quay.io/pypa/manylinux2014_aarch64@sha256:3f24d3bca8d61e80cd0fe38806b5f437115066c743d535629ab5c8fa81c4092c ;;
+            *) exit 2 ;;
+          esac
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/xdg/alean/bin/alean:/opt/alean:ro" \
+            --volume "$PWD/scripts/smoke.sh:/opt/smoke.sh:ro" \
+            "$image" /bin/sh -ec '
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
+              /bin/sh /opt/smoke.sh /opt/alean
             '
 
   release:
@@ -204,7 +182,7 @@ jobs:
             stem="alean-$GITHUB_REF_NAME-$target"
             sha256sum -c "$stem.sha256"
             test "$(tar -tzf "$stem.tar.gz" | LC_ALL=C sort | tr '\n' ' ')" = \
-              "LICENSE LICENSE-ripwire alean ripwire "
+              "LICENSE alean "
           done
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -213,7 +191,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<'EOF'
-          Linux bundles require glibc 2.28 or later. The x86-64 bundle also requires x86-64-v3.
+          On Linux, alean needs glibc 2.17 or later. The optional engine (alean engine install) needs glibc 2.28 or later and, on x86-64, a CPU with x86-64-v3.
           EOF
           if ! grep -qx 'signed=true' signing/macos; then
             echo "The macOS alean in this release has only the linker's ad-hoc signature: it runs when installed with install.sh, but macOS blocks it when the archive is downloaded in a browser." >> notes.md

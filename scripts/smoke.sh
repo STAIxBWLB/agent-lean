@@ -1,0 +1,51 @@
+#!/bin/sh
+# Run a released alean without an engine (spec #24, criterion 2).
+#   scripts/smoke.sh <absolute path to alean>
+# The four fact verbs, debt and delta answer; what needs the engine exits 3 and names the command
+# that installs it.
+set -eu
+alean=${1:?absolute path to alean is required}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# No engine in a data directory, and none of the caller's git settings.
+export XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" HOME="$work" GIT_CONFIG_NOSYSTEM=1
+mkdir "$work/repo"
+cd "$work/repo"
+
+commit() {
+  git add -A
+  git -c user.name=smoke -c user.email=smoke@example.invalid commit -q -m "$1"
+}
+git init -q
+printf 'fn callee() {}\n\nfn caller() {\n    callee();\n}\n' >a.rs
+commit one
+printf '// ponytail: smoke\nfn added() {}\n' >b.rs
+commit two
+
+# answers TEXT ARGUMENTS...: exit 0 and TEXT in the output.
+answers() {
+  text=$1
+  shift
+  out=$("$alean" "$@") || { echo "alean $*: exit $?" >&2; exit 1; }
+  case $out in *"$text"*) ;; *) echo "alean $*: no $text in: $out" >&2; exit 1 ;; esac
+}
+# needs_engine ARGUMENTS...: exit 3 and the install command.
+needs_engine() {
+  status=0
+  out=$("$alean" "$@" 2>&1) || status=$?
+  case $status:$out in
+    3:*"alean engine install"*) ;;
+    *) echo "alean $*: exit $status: $out" >&2; exit 1 ;;
+  esac
+}
+
+answers 'alean ' version
+answers '"name": "caller"' facts at a.rs:4
+answers '"name": "caller"' facts callers callee
+answers '"name": "callee"' facts callees caller
+answers '"name": "added"' facts pr-context HEAD^
+answers 'b.rs' debt
+answers 'b.rs' delta HEAD^..HEAD
+needs_engine rw --version
+needs_engine delta HEAD^..HEAD --quality
+echo "smoke passed: $("$alean" version)"

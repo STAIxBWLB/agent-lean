@@ -3,14 +3,14 @@
 `alean` helps coding agents write less code. It gives them a short set of rules
 (reuse before writing, the standard library before a dependency, the least code
 that works) and the facts to follow them: who calls a symbol, what a change
-added, and which shortcuts the repository has marked. It is one binary with a
-pinned [ripwire](https://github.com/redhat-et/ripwire) engine next to it, works
-in any git repository, and needs no agent-hub and no other tool of that family.
+added, and which shortcuts the repository has marked. It is one binary, works in
+any git repository, and needs no agent-hub and no other tool of that family. A
+pinned [ripwire](https://github.com/redhat-et/ripwire) engine can be added for
+the code map and the quality report; nothing else needs it.
 
 ## Install
 
-Platforms: macOS arm64, Linux x64 and Linux arm64. The Linux bundles need glibc
-2.28 or later, and x64 needs a CPU with x86-64-v3 (AVX2).
+Platforms: macOS arm64, Linux x64 and Linux arm64, with glibc 2.17 or later.
 
 ### As a Claude Code plugin
 
@@ -41,27 +41,34 @@ sh install.sh
 For another agent, add the rules to its instruction file:
 `alean block >> AGENTS.md`.
 
+### The optional engine
+
+```sh
+alean engine install
+```
+
+`alean rw` and `alean delta --quality` run ripwire, which the archive does not
+hold; without it they exit 3 and name this command. On Linux the engine needs
+glibc 2.28 or later, and on x64 a CPU with x86-64-v3 (AVX2).
+
 ### What the installer does
 
 It downloads the release archive of its own version, checks its sha256, checks
-that the new `alean` runs and accepts the new engine, and only then moves the
-files into `$XDG_DATA_HOME/alean` or `~/.local/share/alean`. A failure leaves the
-old installation as it was. Running a newer `install.sh` is the way to update. It
+that the new `alean` runs, and only then moves it and its licence into
+`$XDG_DATA_HOME/alean` or `~/.local/share/alean`. It installs no engine and
+leaves one that is already there alone. A failure leaves the old installation as
+it was. Running a newer `install.sh` is the way to update. It
 needs no root and changes no shell profile, so add the `bin` directory there to
 your `PATH` if you want `alean` in your own shell. `sh install.sh <archive>`
 installs a downloaded archive with its `.sha256` file next to it, without
 network.
-
-On macOS, use `install.sh` and do not download the archive in a browser. A
-browser marks the file as quarantined, and macOS may then block `ripwire`: it is
-the upstream binary, unchanged, and upstream does not notarize it.
 
 The checksum comes from the same release as the archive: it catches a damaged
 download, not a replaced release. To check that an archive was built by this
 repository's release workflow:
 
 ```sh
-gh attestation verify alean-v0.1.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
+gh attestation verify alean-v0.2.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
 ```
 
 To remove everything, delete that directory and the cache in
@@ -80,11 +87,11 @@ claude plugin marketplace remove agent-lean
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
-| `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and the engine's quality report. |
+| `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
 | `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
-| `alean rw <arguments>` | Runs the verified engine with the arguments unchanged and returns its exit code. |
+| `alean rw <arguments>` | Runs the engine, once installed, with the arguments unchanged and returns its exit code. |
 | `alean block` | Prints the rules for an `AGENTS.md` or `CLAUDE.md` file. |
 | `alean hook session-start \| subagent-start` | Prints the same rules as Claude Code hook output. The plugin calls it. |
 
@@ -126,7 +133,7 @@ manifests and a manifest that does not parse are listed as `unread`), and
 `ponytail:` markers added and removed, compared as a multiset of text per file,
 so a marker that only moved is neither. `--json` prints `lean.delta/v1`.
 
-`--quality` runs the verified engine once as `--quality-delta=<base>..<head>`
+`--quality` needs the optional engine. It runs the verified engine once as `--quality-delta=<base>..<head>`
 with the two full hashes (never the form without a range, which can rewrite a
 baseline file in the work tree), within 30 s and 8 MiB, and adds its report:
 `regressions`, `gating`, `minor` and one row per finding the change made worse
@@ -196,7 +203,8 @@ variable, flag or file selects another binary or pin. `--json` prints the
 
 ### `alean engine install` and `alean rw`
 
-`engine install` is the only network use in the tool. It downloads the pinned
+The release archive holds no engine; `engine install` fetches it and is the only
+network use in the tool. It downloads the pinned
 archive from the upstream GitHub release with the system `curl`, checks its
 sha256, unpacks only `ripwire` and `LICENSE` with the system `tar`, checks the
 binary's sha256 and moves both into the data directory. Upstream skills and hook
@@ -224,7 +232,6 @@ Requires Rust 1.93 (pinned in `rust-toolchain.toml`).
 ```sh
 cargo build --release
 ./target/release/alean version
-./target/release/alean engine install
 ```
 
 Run all checks (format, clippy with warnings denied, tests):
@@ -239,10 +246,13 @@ scripts/check.sh
   2026 DietrichGebert): the `ponytail:` marker, the idea of the rules and the
   review vocabulary (`delete`, `stdlib`, `native`, `yagni`, `shrink`). The full
   notice is in `plugin/LICENSE`.
-- [ripwire](https://github.com/redhat-et/ripwire) (Apache-2.0): the code facts.
-  The release archives carry its binary unchanged, with its license.
+- [ripwire](https://github.com/redhat-et/ripwire) (Apache-2.0): the optional
+  engine, and the model for which definitions and calls `alean facts` finds.
+- [tree-sitter](https://github.com/tree-sitter/tree-sitter) and its grammars for
+  Rust, TypeScript, JavaScript, Python and Go (all MIT): the parsers behind
+  `alean facts`.
 
-The specifications are STAIxBWLB/agent-lean#1, #8 and #15.
+The specifications are STAIxBWLB/agent-lean#1, #8, #15 and #24.
 
 ## License
 

@@ -1,4 +1,4 @@
-//! `alean`: code facts, a repository's marked shortcuts, and the pinned ripwire engine.
+//! `alean`: code facts, a repository's marked shortcuts, and an optional pinned ripwire engine.
 
 use std::process::ExitCode;
 
@@ -15,7 +15,7 @@ mod rw;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser)]
-#[command(name = "alean", version = VERSION, about = "Code facts, repository shortcuts and the pinned ripwire engine")]
+#[command(name = "alean", version = VERSION, about = "Code facts, repository shortcuts and an optional pinned ripwire engine")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -29,7 +29,7 @@ enum Command {
     Debt(debt::DebtArgs),
     /// Facts about a committed range A..B: files, dependencies, markers.
     Delta(delta::DeltaArgs),
-    /// The pinned ripwire engine.
+    /// The optional ripwire engine that `rw` and `delta --quality` use.
     Engine(engine::EngineArgs),
     /// Print the agent rules block.
     Block,
