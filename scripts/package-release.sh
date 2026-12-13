@@ -51,5 +51,6 @@ if (( size > max_bytes )); then
   echo "$stem.tar.gz is $size bytes, above the budget of $max_bytes" >&2
   exit 1
 fi
-(cd "$output" && printf '%s  %s\n' "$(sha256 "$stem.tar.gz")" "$stem.tar.gz" >"$stem.sha256")
+sum="$(sha256 "$output/$stem.tar.gz")"
+printf '%s  %s\n' "$sum" "$stem.tar.gz" >"$output/$stem.sha256"
 echo "$output/$stem.tar.gz: $size bytes"

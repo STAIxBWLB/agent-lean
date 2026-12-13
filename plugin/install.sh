@@ -79,6 +79,9 @@ done_ok=
 cleanup() {
   status=$?
   trap - EXIT HUP INT TERM
+  # Nothing may end the restoring early, not even a message that nobody reads.
+  trap '' PIPE
+  set +e
   if [ -z "$done_ok" ]; then
     # Put back every file this run replaced, and remove the ones it added.
     for pair in $placing; do
@@ -98,6 +101,7 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 141' PIPE
 
 rm -rf "$stage"
 mkdir -m 700 "$stage" "$stage/old" "$stage/old/bin" "$stage/unpack"
@@ -159,6 +163,9 @@ got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$stage/unpack/alean" vers
 # $data/LICENSE belongs to the engine: `alean engine install` writes it.
 chmod 644 "$stage/unpack/LICENSE"
 mkdir -p "$data/bin"
+mount_of() { df -P "$1" | awk 'NR == 2 { print $NF }'; }
+[ "$(mount_of "$data")" = "$(mount_of "$data/bin")" ] ||
+  die "$data/bin is on another file system, so alean cannot be replaced in one step; nothing was installed"
 pairs="LICENSE:LICENSE-alean alean:bin/alean"
 # Keep a copy of each old file first; each new file then replaces its old one in one rename,
 # so the old installation stays whole until the last rename.

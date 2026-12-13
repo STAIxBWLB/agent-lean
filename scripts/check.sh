@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Under a git hook, GIT_DIR would make the fixtures' git commands write to the hook's repository.
-git_env=$(env)
-git_env=$(printf '%s\n' "$git_env" | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+git_env=$(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^GIT_[A-Za-z0-9_]*$/) print name }')
 # shellcheck disable=SC2086 # a list of variable names
 unset $git_env GIT_DIR
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null

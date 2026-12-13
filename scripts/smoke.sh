@@ -9,8 +9,7 @@ case $alean in /*) ;; *) echo "not an absolute path: $alean" >&2; exit 2 ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # None of the caller's git settings: GIT_DIR of a hook would put the commits below in its repository.
-git_env=$(env)
-git_env=$(printf '%s\n' "$git_env" | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+git_env=$(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^GIT_[A-Za-z0-9_]*$/) print name }')
 # shellcheck disable=SC2086 # a list of variable names
 unset $git_env GIT_DIR
 export HOME="$work" XDG_CONFIG_HOME="$work/config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null

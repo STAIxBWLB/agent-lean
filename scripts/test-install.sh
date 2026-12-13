@@ -171,6 +171,32 @@ elif [ "$(snapshot)" = "$before_report" ] && no_staging; then
   check "closed stdout restores old installation" ok
 else check "closed stdout restores old installation" no; fi
 
+# The same when the reader of the report is gone: the pipe has no read end.
+mkfifo "$work/pipe"
+install_no_reader() (
+  # shellcheck disable=SC2094 # the point: open both ends, then close the read end
+  exec 3<>"$work/pipe" 4>"$work/pipe" 3>&-
+  XDG_DATA_HOME=$work/xdg "$shell" "$installer" "$@" >&4 2>"$work/out"
+)
+if install_no_reader "$work/dist/good3.tar.gz"; then
+  check "report without a reader: refused" no
+elif [ "$(snapshot)" = "$before_report" ] && no_staging; then
+  check "report without a reader restores old installation" ok
+else check "report without a reader restores old installation" no; fi
+
+# A bin directory on another file system, as a df on PATH reports it.
+mkdir "$work/dfbin"
+# shellcheck disable=SC2016 # for the script to expand
+printf '#!/bin/sh\necho head\necho "fs 1 1 1 1 $2"\n' >"$work/dfbin/df"
+chmod 755 "$work/dfbin/df"
+# shellcheck disable=SC2031
+if (PATH=$work/dfbin:$PATH install_ "$work/dist/good3.tar.gz"); then
+  check "bin on another file system: refused" no
+elif [ "$(snapshot)" = "$before_report" ] && no_staging &&
+  grep -q 'another file system' "$work/out"; then
+  check "bin on another file system" ok
+else check "bin on another file system" no; fi
+
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
 if (cd "$work/cwd" && HOME=$work/home XDG_DATA_HOME=rel "$shell" "$installer" \

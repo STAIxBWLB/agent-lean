@@ -93,14 +93,16 @@ def compare(pool, old, new, repo):
 
     # at: the innermost definition of sampled lines.
     sizes = {f: line_count(pathlib.Path(repo, f)) for f in files}
+    filled = [f for f in files if sizes[f]]
     lines = set()
-    # A small repository can have fewer lines than that.
-    for _ in range(20 * LINES if files else 0):
+    for _ in range(20 * LINES if filled else 0):
         if len(lines) == LINES:
             break
-        f = pick.choice(files)
-        if sizes[f]:
-            lines.add(("at", f"{f}:{pick.randint(1, sizes[f])}"))
+        f = pick.choice(filled)
+        lines.add(("at", f"{f}:{pick.randint(1, sizes[f])}"))
+    if len(lines) < LINES:  # few files: take the rest from all lines, as far as there are any
+        rest = {("at", f"{f}:{n}") for f in filled for n in range(1, sizes[f] + 1)} - lines
+        lines.update(pick.sample(sorted(rest), min(len(rest), LINES - len(lines))))
     answers = [a for a in both(pool, old, new, repo, sorted(lines))
                if not failed("engine", a[0], a[1]) | failed("native", a[0], a[2])]
     inner = lambda a: rows(a)[-1] if "symbols" in a else a["reason"]  # outermost first
