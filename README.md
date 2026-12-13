@@ -62,7 +62,8 @@ gh attestation verify alean-v0.1.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/
 
 To remove everything, delete that directory and the cache in
 `$XDG_CACHE_HOME/alean` or `~/.cache/alean` (the cache can be deleted at any
-time). If you use the plugin, also run:
+time). Remove the `## agent-lean rules` section from every instruction file you
+added it to. If you use the plugin, also run:
 
 ```sh
 claude plugin uninstall alean@agent-lean
@@ -205,8 +206,8 @@ the rules are already in an instruction file, that is, when one of these has the
 exact line `## agent-lean rules`: `AGENTS.md` or `CLAUDE.md` in the current
 directory or a parent up to the repository root, `$CLAUDE_CONFIG_DIR/CLAUDE.md`
 or `~/.claude/CLAUDE.md`. Imports (`@file`) are not followed. A file that is
-missing, unreadable or over 1 MiB counts as "no rules". A hook always exits 0,
-starts no process, runs no engine and uses no network.
+missing, unreadable, a symlink or over 1 MiB counts as "no rules". A hook always
+exits 0, starts no process, runs no engine and uses no network.
 
 ## Build from source
 
