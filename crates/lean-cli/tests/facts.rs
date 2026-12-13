@@ -364,8 +364,9 @@ fn file_names() {
     // A name that is not UTF-8 is left out: two of them would look the same in an answer.
     let script = r#"b=$(printf 'fn b() { a(); }' | git hash-object -w --stdin) &&
         printf "100644 $b\tb\377.rs\0" | git update-index -z --index-info"#;
-    let mut sh = command("sh");
+    let mut sh = command("/bin/sh");
     let sh = sh.args(["-c", script]).current_dir(&d.0);
+    sh.env("PATH", common::git_only_path());
     assert!(sh.status().unwrap().success());
     git(&d.0, &["commit", "-q", "-m", "name"]);
     for rev in [&[][..], &["--rev", "HEAD"]] {

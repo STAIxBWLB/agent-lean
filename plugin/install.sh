@@ -72,6 +72,7 @@ for old in "$data"/.bundle-*; do
   pid=${old##*/.bundle-}
   case $pid in '' | *[!0-9]*) continue ;; esac
   ! kill -0 "$pid" 2>/dev/null || continue
+  rm -f "$data/bin/.alean-$pid"
   if [ -e "$old/placing" ]; then
     say "$old/old holds files of an installation that stopped halfway; remove $old when you do not need them"
   else
@@ -80,6 +81,7 @@ for old in "$data"/.bundle-*; do
 done
 
 stage=$data/.bundle-$$
+new=$data/bin/.alean-$$
 [ ! -e "$stage/placing" ] || die "$stage is in use; run this again"
 placing=
 done_ok=
@@ -94,17 +96,18 @@ cleanup() {
     # Put back every file this run replaced, and remove the ones it added.
     for pair in $placing; do
       src=${pair%%:*} rel=${pair#*:}
-      # Not replaced yet. GNU mv would refuse the copy, a second name of the same file.
-      [ ! -e "$stage/unpack/$src" ] || continue
+      # Not replaced yet: a rename on one file system happens as a whole or not at all.
+      [ ! -e "$data/$src" ] || continue
       if [ -e "$stage/old/$rel" ]; then
         mv -f "$stage/old/$rel" "$data/$rel" || lost="$lost $rel"
-      elif [ -e "$stage/new-$src" ]; then
+      elif [ -e "$stage/new-${rel#*/}" ]; then
         rm -f "$data/$rel"
       fi
     done
     [ "$status" -ne 0 ] || status=1
   fi
   for rel in $lost; do say "could not restore $data/$rel; the old file is $stage/old/$rel"; done
+  rm -f "$new"
   [ -n "$lost" ] || rm -rf "$stage"
   exit "$status"
 }
@@ -114,7 +117,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 141' PIPE
 
-rm -rf "$stage"
+rm -rf "$stage" "$new"
 mkdir -m 700 "$stage" "$stage/old" "$stage/old/bin" "$stage/unpack"
 
 if [ -z "$archive" ]; then
@@ -174,33 +177,25 @@ got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$stage/unpack/alean" vers
 # $data/LICENSE belongs to the engine: `alean engine install` writes it.
 chmod 644 "$stage/unpack/LICENSE"
 mkdir -p "$data/bin"
-# The device and the mount point, either of which may hold spaces: all but the four numbers.
-mount_of() {
-  df_out=$(df -P "$1") || return 1
-  printf '%s\n' "$df_out" |
-    awk 'NR == 2 && sub(/ +[-0-9]+ +[-0-9]+ +[-0-9]+ +([0-9]+%|-) +/, "\n") { print; ok = 1 }
-      END { exit !ok }'
-}
-{ data_mount=$(mount_of "$data") && bin_mount=$(mount_of "$data/bin"); } ||
-  die "df does not name the file systems of $data and $data/bin; nothing was installed"
-[ "$data_mount" = "$bin_mount" ] ||
-  die "$data/bin is on another file system, so alean cannot be replaced in one step; nothing was installed"
-pairs="LICENSE:LICENSE-alean alean:bin/alean"
+# bin may be a link to another file system, so the new alean is renamed from inside it.
+cp -p "$stage/unpack/alean" "$new"
+pairs=".bundle-$$/unpack/LICENSE:LICENSE-alean bin/.alean-$$:bin/alean"
 # Keep a copy of each old file first; each new file then replaces its old one in one rename,
 # so the old installation stays whole until the last rename.
 for pair in $pairs; do
-  src=${pair%%:*} rel=${pair#*:}
-  if [ -e "$data/$rel" ]; then
-    [ -f "$data/$rel" ] || die "$data/$rel is not a file; nothing was installed"
+  rel=${pair#*:}
+  if [ -e "$data/$rel" ] || [ -h "$data/$rel" ]; then
+    [ -f "$data/$rel" ] && [ ! -h "$data/$rel" ] ||
+      die "$data/$rel is not a regular file; nothing was installed"
     ln "$data/$rel" "$stage/old/$rel" 2>/dev/null || cp -p "$data/$rel" "$stage/old/$rel"
   else
-    : >"$stage/new-$src"
+    : >"$stage/new-${rel#*/}"
   fi
 done
 : >"$stage/placing"
 placing=$pairs
 for pair in $pairs; do
-  mv -f "$stage/unpack/${pair%%:*}" "$data/${pair#*:}"
+  mv -f "$data/${pair%%:*}" "$data/${pair#*:}"
 done
 printf 'alean install: installed alean %s:\n%s\n%s\n' \
   "$VERSION" "$data/bin/alean" "$data/LICENSE-alean"

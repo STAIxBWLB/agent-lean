@@ -543,6 +543,7 @@ fn alternate_object_directories_from_the_environment_are_used() {
         .current_dir(&user.0)
         .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
         .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &rel)
+        .env("PATH", git_only_path())
         .output()
         .unwrap();
     assert_eq!(
@@ -570,6 +571,7 @@ fn relative_alternates_are_resolved_from_the_work_tree_top() {
         .current_dir(user.0.join("sub"))
         .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
         .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &rel)
+        .env("PATH", git_only_path())
         .output()
         .unwrap();
     assert_eq!(
@@ -619,6 +621,7 @@ fn quoted_alternates_with_a_colon_are_left_to_git() {
             .current_dir(user.0.join("sub"))
             .env("GIT_CEILING_DIRECTORIES", user.0.parent().unwrap())
             .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &entry)
+            .env("PATH", git_only_path())
             .output()
             .unwrap();
         assert_eq!(

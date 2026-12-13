@@ -90,7 +90,7 @@ no_staging() {
 }
 no_staging_at() {
   dir=$1
-  for d in "$dir"/.bundle-*; do [ ! -e "$d" ] || return 1; done
+  for d in "$dir"/.bundle-* "$dir"/bin/.alean-*; do [ ! -e "$d" ] || return 1; done
 }
 
 engine_untouched() {
@@ -125,7 +125,7 @@ mkdir -p "$work/stopbin"
 cat >"$work/stopbin/mv" <<'EOF'
 #!/bin/sh
 case "$*" in
-  */unpack/alean*)
+  */bin/.alean-*)
     if [ "$STOP_MODE" = signal ]; then kill -TERM "$PPID"; fi
     exit 1 ;;
 esac
@@ -150,15 +150,15 @@ done
 # When the old licence cannot be put back either, its copy stays, also after the next run.
 cat >"$work/stopbin/mv" <<'EOF'
 #!/bin/sh
-case "$*" in */unpack/alean* | */old/LICENSE-alean*) exit 1 ;; esac
+case "$*" in */bin/.alean-* | */old/LICENSE-alean*) exit 1 ;; esac
 exec /bin/mv "$@"
 EOF
 if stopped fail "$work/dist/good2.tar.gz"; then
   check "restoring fails: refused" no
 else
   kept=$(sed -n 's/.*; the old file is //p' "$work/out")
-  install_ "$work/dist/good2.tar.gz" || :
-  if [ "$(cat "$kept")" = 'old alean license' ] && grep -q 'stopped halfway' "$work/out"; then
+  if install_ "$work/dist/good2.tar.gz" && grep -q 'build 2' "$data/bin/alean" &&
+    [ "$(cat "$kept")" = 'old alean license' ] && grep -q 'stopped halfway' "$work/out"; then
     check "restoring fails: the copy is kept" ok
   else check "restoring fails: the copy is kept" no; fi
   rm -rf "$data"/.bundle-*
@@ -201,30 +201,38 @@ elif [ "$(snapshot)" = "$before_report" ] && no_staging; then
   check "report without a reader restores old installation" ok
 else check "report without a reader restores old installation" no; fi
 
-# A bin directory on another file system, as a df on PATH reports it: by mount point, by mount
-# points with the same last word, and by a df that fails or prints something else.
-mkdir "$work/dfbin"
-df_refused() {
-  label=$1 text=$2
-  printf '#!/bin/sh\necho head\n%s\n' "$3" >"$work/dfbin/df"
-  chmod 755 "$work/dfbin/df"
-  # shellcheck disable=SC2031
-  if (PATH=$work/dfbin:$PATH install_ "$work/dist/good3.tar.gz"); then
-    check "$label: refused" no
-  elif [ "$(snapshot)" = "$before_report" ] && no_staging && grep -q "$text" "$work/out"; then
-    check "$label" ok
-  else check "$label" no; fi
-}
-# shellcheck disable=SC2016 # for the script to expand
-{
-  df_refused "bin on another file system" 'another file system' 'echo "fs 1 1 1 1% $2"'
-  df_refused "device name with numbers" 'another file system' \
-    'case $2 in */bin) m=/b ;; *) m=/a ;; esac; echo "fs 1 2 3 4 /a 1 1 1 1% $m"'
-  df_refused "mount points with one last word" 'another file system' \
-    'case $2 in */bin) m=/b ;; *) m=/a ;; esac; echo "a fs 1 1 1 1% $m disk"'
-}
-df_refused "df that fails" 'df does not name' 'echo "fs 1 1 1 1% /"; exit 1'
-df_refused "df with another format" 'df does not name' 'echo "fs /"'
+# Files are replaced inside their directory: an mv that copies from another one, and has removed
+# the old file when that fails, as between two file systems.
+cat >"$work/stopbin/mv" <<'EOF'
+#!/bin/sh
+case "$*" in */bin/.alean-*) ;; */bin/alean) rm -f "$data/bin/alean"; exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+export data
+if stopped fail "$work/dist/good3.tar.gz" && grep -q 'build 3' "$data/bin/alean" && no_staging; then
+  check "alean is replaced from inside bin" ok
+else check "alean is replaced from inside bin" no; fi
+
+# A link in the place of a file is the person's own, so it is refused and stays.
+for f in LICENSE-alean bin/alean; do
+  mv "$data/$f" "$work/target"
+  ln -s "$work/target" "$data/$f"
+  if install_ "$work/dist/good2.tar.gz"; then check "$f is a link: refused" no
+  elif [ -h "$data/$f" ] && grep -q 'not a regular file' "$work/out" && no_staging; then
+    check "$f is a link" ok
+  else check "$f is a link" no; fi
+  rm "$data/$f"
+  mv "$work/target" "$data/$f"
+done
+
+# What a killed run left in bin goes with its staging directory.
+(exit 0) & dead=$!
+wait "$dead"
+mkdir "$data/.bundle-$dead"
+: >"$data/bin/.alean-$dead"
+if install_ "$work/dist/good3.tar.gz" && no_staging; then
+  check "leftovers of a killed run" ok
+else check "leftovers of a killed run" no; fi
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"

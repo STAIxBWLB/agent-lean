@@ -103,6 +103,8 @@ def compare(pool, old, new, repo):
         f = pick.choice(filled)
         lines.add(("at", f"{f}:{pick.randint(1, sizes[f])}"))
     # Few files: take the rest from all lines, numbered through the files, as far as there are any.
+    # What is drawn here also moves the symbol samples below, so compare two reports only when
+    # one version of this script wrote both.
     ends = list(accumulate(sizes[f] for f in filled))
     total = ends[-1] if ends else 0
     for i in pick.sample(range(total), min(total, LINES)) if len(lines) < min(total, LINES) else ():
