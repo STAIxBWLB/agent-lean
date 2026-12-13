@@ -13,6 +13,6 @@
 (call_expression function: (selector_expression field: (field_identifier) @recv))
 (call_expression function: (parenthesized_expression (identifier) @call))
 (call_expression function: (parenthesized_expression (selector_expression field: (field_identifier) @recv)))
-; `f[T]()` with one plain type argument parses as an index.
-(call_expression function: (index_expression operand: (identifier) @call index: [(identifier) (selector_expression) (unary_expression operator: "*")]))
-(call_expression function: (index_expression operand: (selector_expression field: (field_identifier) @recv) index: [(identifier) (selector_expression) (unary_expression operator: "*")]))
+; `f[T]()` with one plain type argument parses as an index; the code decides by `@index`.
+(call_expression function: (index_expression operand: (identifier) @call index: (_) @index))
+(call_expression function: (index_expression operand: (selector_expression field: (field_identifier) @recv) index: (_) @index))

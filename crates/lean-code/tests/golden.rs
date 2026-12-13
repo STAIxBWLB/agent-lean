@@ -170,9 +170,167 @@ fn deep_nesting_ends_in_time() {
         true,
     );
     assert_eq!(file.calls.len(), 20_001);
+    // The same for brackets only, in what is no code.
+    let brackets = format!("{}f(){}", "(".repeat(50_000), ")".repeat(50_000));
+    let file = read(
+        Lang::Rust,
+        &format!("fn g() {{ m!(=> {brackets}); }}"),
+        true,
+    );
+    assert_eq!(file.calls.len(), 2);
     // The parser itself is slower than linear on far deeper text: the deadline stops it.
     let start = Instant::now();
     let until = start + Duration::from_millis(200);
     assert!(lean_code::read(Lang::Ts, &nest(1_000_000), true, until).is_none());
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// The names of the calls, in order.
+fn called(lang: Lang, src: &str) -> String {
+    let calls = read(lang, src, true).calls;
+    let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+    names.join(" ")
+}
+
+#[test]
+fn a_macro_gives_its_calls_and_no_patterns() {
+    for (held, calls) in [
+        ("cfg!(all(unix, not(test)))", "cfg"),
+        ("core::cfg!(all(unix, not(test)))", "cfg"),
+        ("m!(a(), std :: cfg!(any(unix)))", "m a cfg"),
+        ("json!({\"a\": core::cfg!(any(unix))})", "json cfg"),
+        ("matches!(a(), P(_), /* P(_), */)", "matches a"),
+        ("matches!(a(), P(_) // , P(_)\n)", "matches a"),
+        ("matches!(a(\"1,2,3,4,5,6,7,8,9\"), P(_))", "matches a"),
+        (
+            "matches!(a::<A, B, C, D, E, F, G, H, I, J>(), P(_),)",
+            "matches a",
+        ),
+        (
+            "core::matches!(/* , */ a(), P(_, _) | P(_) if b(),)",
+            "matches a b",
+        ),
+        ("matches!(a(), P(_) if b::<A, B>())", "matches a b"),
+        ("m!(matches!(a(), P(_),/**/), b())", "m matches a b"),
+        (
+            "json!({\"a\": std::matches!(a(), P(_),/**/)})",
+            "json matches a",
+        ),
+    ] {
+        assert_eq!(
+            called(Lang::Rust, &format!("fn f() {{ {held}; }}")),
+            calls,
+            "{held}"
+        );
+    }
+}
+
+#[test]
+fn the_object_itself_where_a_macro_holds_no_code() {
+    let own = "(self).a(), (*self).b(), (&mut *self).c(), (self as &dyn T).d(), ((*self)).e(),
+        (*self /* x */).f::<T>(), !(*self).g(), <Self as T>::h(), <Self>::i(), <Self as A<B>>::j(),
+        x > (*self).k()";
+    let other = "(*other).a(), (&self.x).b(), f(self).c(), (self, x).d(), <T as Self>::e(),
+        x[0](self).f(), m!(self).g(), f::<T>(self).h(), (self as T + 1).i(), (-self).j(),
+        <T<Self> as U>::k(), (*self).x.l(), f(x)(self).m(), <Vec<Self>>::n(),
+        1 < Self::X && f::<T>(), <T>::o()";
+    for (held, is_own, names) in [
+        (own, true, "abcdefghijk"),
+        (other, false, "abcdefghijklmno"),
+    ] {
+        let src = format!("fn f(&self) {{ json!({{\"x\": [=> {held}]}}); }}");
+        let file = read(Lang::Rust, &src, true);
+        let calls = file.calls.iter().filter(|c| c.receiver);
+        let (mut got, mut wrong) = (String::new(), Vec::new());
+        for c in calls {
+            got.push_str(&c.name);
+            if c.own != is_own {
+                wrong.push(&c.name);
+            }
+        }
+        assert_eq!(got, names);
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn an_index_is_a_type_argument_only_when_it_can_be_a_type() {
+    for (index, is_type) in [
+        ("T", true),
+        ("p.T", true),
+        ("*T", true),
+        ("**p.T", true),
+        ("(T)", true),
+        ("*(T)", true),
+        ("(*p.T)", true),
+        ("* /* x */ T", true),
+        ("*ptr()", false),
+        ("(*ptr())", false),
+        ("next().index", false),
+        ("a.b.c", false),
+        ("(next())", false),
+        ("*next().index", false),
+        ("-i", false),
+        ("*&i", false),
+        ("0", false),
+    ] {
+        let src = format!("package p\nfunc a() {{ one[{index}](); p.two[{index}]() }}\n");
+        let calls = called(Lang::Go, &src);
+        assert_eq!(calls.contains("one"), is_type, "{index}: {calls}");
+        assert_eq!(calls.contains("two"), is_type, "{index}: {calls}");
+    }
+}
+
+#[test]
+fn an_element_of_this_costs_javascript_no_definition() {
+    let rest = "
+exports.a = () => one();
+module.exports.b = function () {};
+T.prototype.c = function () {};
+var d = function () {};
+var E1 = 1;
+x = { f: () => two() };
+x = class G { h = () => {}; #i = () => {}; j() {} };
+class K { l = function () {}; static m() {} }
+function* n() {}
+";
+    let plain = read(Lang::Js, rest, true);
+    let names: String = plain.defs.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, "abcdE1fGh#ijKlmn");
+    for first in [
+        "for (; n<this.limit;);",
+        "// <this.X />",
+        "'<this.X>';",
+        "o = () => <this.X />;",
+        "o = () => <this.X a={1}>b</this.X>;",
+    ] {
+        let file = read(Lang::Js, &format!("{first}{rest}"), true);
+        let of = |f: &File| -> Vec<(String, &str, usize)> {
+            let defs = f.defs.iter();
+            defs.map(|d| (d.name.clone(), d.kind, d.line)).collect()
+        };
+        assert_eq!(of(&file), of(&plain), "{first}");
+        let calls = |f: &File| f.calls.iter().filter(|c| !c.receiver).count();
+        assert_eq!(calls(&file), calls(&plain), "{first}");
+        let element = file.calls.iter().any(|c| c.name == "X" && c.own);
+        assert_eq!(element, first.starts_with('o'), "{first}");
+    }
+}
+
+#[test]
+fn many_small_macros_end_in_time() {
+    let src = format!("fn f() {{ {} }}", "m!(f());".repeat(40_000));
+    // Parsing the file is a small part of the time; each macro alone is too short for the parser
+    // to look at the clock.
+    let start = Instant::now();
+    assert_eq!(read(Lang::Rust, &src, true).calls.len(), 80_000);
+    let full = start.elapsed();
+    let start = Instant::now();
+    let end = lean_code::read(Lang::Rust, &src, true, start + full / 2);
+    assert!(end.is_none());
+    assert!(
+        start.elapsed() < full * 4 / 5,
+        "{:?} {full:?}",
+        start.elapsed()
+    );
 }

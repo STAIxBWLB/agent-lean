@@ -1,3 +1,5 @@
+# The engine gives `wrapped` the line of its name only; here it has the whole assignment, like every
+# other assigned function.
 def 1-9 cls K
 def 2-2 method m
 def 3-3 method s
