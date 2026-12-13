@@ -199,6 +199,13 @@ fn a_macro_gives_its_calls_and_no_patterns() {
         ("core::cfg!(all(unix, not(test)))", "cfg"),
         ("m!(a(), std :: cfg!(any(unix)))", "m a cfg"),
         ("json!({\"a\": core::cfg!(any(unix))})", "json cfg"),
+        ("core::r#cfg!(all(unix, not(test)))", "r#cfg"),
+        ("json!({\"a\": r#cfg!(any(unix))})", "json r#cfg"),
+        ("::core::stringify!(a())", "stringify"),
+        ("m!(std::stringify!(a()), b())", "m stringify b"),
+        ("json!({\"a\": stringify!(a())})", "json stringify"),
+        ("r#matches!(a(), P(_))", "r#matches a"),
+        ("json!({\"a\": r#matches!(a(), P(_))})", "json r#matches a"),
         ("matches!(a(), P(_), /* P(_), */)", "matches a"),
         ("matches!(a(), P(_) // , P(_)\n)", "matches a"),
         ("matches!(a(\"1,2,3,4,5,6,7,8,9\"), P(_))", "matches a"),
@@ -229,14 +236,16 @@ fn a_macro_gives_its_calls_and_no_patterns() {
 fn the_object_itself_where_a_macro_holds_no_code() {
     let own = "(self).a(), (*self).b(), (&mut *self).c(), (self as &dyn T).d(), ((*self)).e(),
         (*self /* x */).f::<T>(), !(*self).g(), <Self as T>::h(), <Self>::i(), <Self as A<B>>::j(),
-        x > (*self).k()";
+        x > (*self).k(), (self as *const T).l(), (self as &T<U>).m(), ((self as A) as B).n(),
+        (*self as <T as U>::V).o()";
     let other = "(*other).a(), (&self.x).b(), f(self).c(), (self, x).d(), <T as Self>::e(),
         x[0](self).f(), m!(self).g(), f::<T>(self).h(), (self as T + 1).i(), (-self).j(),
         <T<Self> as U>::k(), (*self).x.l(), f(x)(self).m(), <Vec<Self>>::n(),
-        1 < Self::X && f::<T>(), <T>::o()";
+        1 < Self::X && f::<T>(), <T>::o(), (self as i32 * 2).p(), (self as i32 & 1).q(),
+        (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t()";
     for (held, is_own, names) in [
-        (own, true, "abcdefghijk"),
-        (other, false, "abcdefghijklmno"),
+        (own, true, "abcdefghijklmno"),
+        (other, false, "abcdefghijklmnopqrst"),
     ] {
         let src = format!("fn f(&self) {{ json!({{\"x\": [=> {held}]}}); }}");
         let file = read(Lang::Rust, &src, true);
@@ -293,16 +302,19 @@ x = { f: () => two() };
 x = class G { h = () => {}; #i = () => {}; j() {} };
 class K { l = function () {}; static m() {} }
 function* n() {}
+o = a < b > (c);
 ";
     let plain = read(Lang::Js, rest, true);
     let names: String = plain.defs.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, "abcdE1fGh#ijKlmn");
+    assert_eq!(plain.calls.len(), 2);
     for first in [
         "for (; n<this.limit;);",
         "// <this.X />",
         "'<this.X>';",
         "o = () => <this.X />;",
         "o = () => <this.X a={1}>b</this.X>;",
+        "o = () => < this\t.X a={1}>b</ this.X>;",
     ] {
         let file = read(Lang::Js, &format!("{first}{rest}"), true);
         let of = |f: &File| -> Vec<(String, &str, usize)> {

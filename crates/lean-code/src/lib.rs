@@ -63,15 +63,12 @@ impl Lang {
         })
     }
 
-    /// `by_tsx`: JavaScript read with the grammar of TSX.
-    fn compiled(self, by_tsx: bool, calls: bool) -> &'static (Language, Query) {
-        static TABLE: [OnceLock<(Language, Query)>; 14] = [const { OnceLock::new() }; 14];
-        let row = if by_tsx { 6 } else { self as usize };
-        TABLE[row * 2 + usize::from(calls)].get_or_init(|| {
+    fn compiled(self, calls: bool) -> &'static (Language, Query) {
+        static TABLE: [OnceLock<(Language, Query)>; 12] = [const { OnceLock::new() }; 12];
+        TABLE[self as usize * 2 + usize::from(calls)].get_or_init(|| {
             let ecma = include_str!("../queries/ecma.scm");
             let ts = include_str!("../queries/typescript.scm");
             let jsx = include_str!("../queries/jsx.scm");
-            let js = include_str!("../queries/javascript.scm");
             let (lang, query): (Language, String) = match self {
                 Lang::Rust => (
                     tree_sitter_rust::LANGUAGE.into(),
@@ -85,26 +82,9 @@ impl Lang {
                     tree_sitter_typescript::LANGUAGE_TSX.into(),
                     [ecma, ts, jsx].concat(),
                 ),
-                Lang::Js if by_tsx => (
-                    tree_sitter_typescript::LANGUAGE_TSX.into(),
-                    [
-                        ecma,
-                        ts,
-                        js,
-                        "(class name: (type_identifier) @name) @cls",
-                        jsx,
-                    ]
-                    .concat(),
-                ),
                 Lang::Js => (
                     tree_sitter_javascript::LANGUAGE.into(),
-                    [
-                        ecma,
-                        js,
-                        include_str!("../queries/javascript_class.scm"),
-                        jsx,
-                    ]
-                    .concat(),
+                    [ecma, include_str!("../queries/javascript.scm"), jsx].concat(),
                 ),
                 Lang::Python => (
                     tree_sitter_python::LANGUAGE.into(),
@@ -271,6 +251,11 @@ fn late(until: Instant) -> ControlFlow<()> {
     }
 }
 
+/// Whether what a macro holds is text to it and no code: `cfg!(all(a, not(b)))`.
+fn holds_no_code(name: &str) -> bool {
+    matches!(name.strip_prefix("r#").unwrap_or(name), "cfg" | "stringify")
+}
+
 /// What a macro holds, with `start` and `end` put around it.
 fn around(parser: &mut Parser, [start, held, end]: [&str; 3], until: Instant) -> Option<Text> {
     let whole = [start, held, end].concat();
@@ -338,8 +323,13 @@ fn as_code(parser: &mut Parser, held: &str, matches: bool, until: Instant) -> Op
 }
 
 /// The `self` that a bracket holds, also behind `*` or `&` or under another type. Looks only so
-/// many brackets deep: it is asked again for each of them.
-fn held_self<'t>(mut n: Node<'t>, src: &str) -> Option<Node<'t>> {
+/// many brackets deep, and at a type only so long: it is asked again for each bracket.
+fn held_self<'t>(
+    parser: &mut Parser,
+    mut n: Node<'t>,
+    src: &str,
+    until: Instant,
+) -> Option<Node<'t>> {
     for _ in 0..DEPTH {
         if n.kind() != "token_tree" {
             break;
@@ -351,14 +341,20 @@ fn held_self<'t>(mut n: Node<'t>, src: &str) -> Option<Node<'t>> {
             .skip(1)
             .skip_while(|c| matches!(c.kind(), "*" | "&" | "&&" | "mutable_specifier"));
         let first = inner.next()?;
-        let alone = match inner.next()?.kind() {
-            ")" => true,
-            // No operator after the type.
-            "as" => !inner.any(|c| src[c.byte_range()].starts_with(['+', '-', '/', '%', '=', '|'])),
-            _ => false,
+        let cast = match inner.next()?.kind() {
+            ")" => false,
+            "as" if n.byte_range().len() < 1024 => true,
+            _ => return None,
         };
-        if !alone {
-            return None;
+        if cast {
+            // Where the type ends, only the grammar knows: `(self as i32 * 2)`.
+            let code = around(parser, ["fn f(){", &src[n.byte_range()], "}"], until)?;
+            let body = code.tree.root_node();
+            let whole = code.before..code.before + n.byte_range().len();
+            let held = body.descendant_for_byte_range(whole.start, whole.end)?;
+            if body.has_error() || !itself(Lang::Rust, held, &code.whole) {
+                return None;
+            }
         }
         n = first;
     }
@@ -439,12 +435,12 @@ fn token_calls(
                 found.push(piece.found(n, before, how));
             } else if first == b'(' && !text(last[0]).ends_with([')', ']', '?']) {
                 // Not what a call is given: `f(self).g()`.
-                stands_for = held_self(n, whole).unwrap_or(n);
+                stands_for = held_self(parser, n, whole, until).unwrap_or(n);
             }
             let called = by_macro.map_or("", |(n, _)| text(Some(n)));
             let attribute = first == b'['
                 && (text(last[0]) == "#" || (text(last[0]), text(last[1])) == ("!", "#"));
-            if called != "cfg" && !attribute {
+            if !holds_no_code(called) && !attribute {
                 enter = piece.depth >= DEPTH;
                 if !enter {
                     todo.push(piece.inner(n, before, called.ends_with("matches")));
@@ -515,6 +511,23 @@ fn token_calls(
     None
 }
 
+/// The JavaScript grammar does not know `<this.X />` and loses the class around it: the text with
+/// a plain name of the same length there. `None` when it holds no such element.
+fn this_as_a_name(src: &str) -> Option<String> {
+    let mut named = String::new();
+    let mut from = 0;
+    for (at, this) in src.match_indices("this") {
+        let before = src[from..at].trim_end();
+        let before = before.strip_suffix('/').unwrap_or(before).trim_end();
+        if before.ends_with('<') && src[at + this.len()..].trim_start().starts_with('.') {
+            named.push_str(&src[from..at]);
+            named.push_str("thIs");
+            from = at + this.len();
+        }
+    }
+    (from > 0).then(|| named + &src[from..])
+}
+
 /// Go: whether the index in `f[i]()` can be a type, so that the call is one of `f`: a name, also
 /// of a package, behind `*` or in brackets. All other types have a syntax of their own.
 fn go_type(mut n: Node) -> bool {
@@ -567,16 +580,15 @@ fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
 /// up to half a second past `until` on 8 MiB of nothing but calls. Not found, as by the engine: a
 /// call under tens of thousands of nested expressions.
 pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<File> {
+    let (language, query) = lang.compiled(with_calls);
     let mut parser = Parser::new();
-    let mut whole = |by_tsx| {
-        let (language, query) = lang.compiled(by_tsx, with_calls);
-        parser.set_language(language).expect("a supported grammar");
-        Some((parse(&mut parser, src, until)?, query))
-    };
-    let (mut file, mut query) = whole(false)?;
-    // The JavaScript grammar does not know `<this.X />` and loses the class around it.
-    if lang == Lang::Js && file.root_node().has_error() && src.contains("<this.") {
-        (file, query) = whole(true)?;
+    parser.set_language(language).expect("a supported grammar");
+    let mut file = parse(&mut parser, src, until)?;
+    if lang == Lang::Js
+        && file.root_node().has_error()
+        && let Some(named) = this_as_a_name(src)
+    {
+        file = parse(&mut parser, &named, until)?;
     }
     let names = query.capture_names();
     // (start of the name, definition)
@@ -641,8 +653,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 let own = object.is_some_and(|o| itself(lang, o, code));
                 called.push(piece.found(n, before, if own { How::Own } else { how }));
             }
-            // `cfg!(all(a, not(b)))` holds no calls.
-            if let Some(n) = tokens.filter(|_| of != "cfg") {
+            if let Some(n) = tokens.filter(|_| !holds_no_code(of)) {
                 todo.push(piece.inner(n, before, of.ends_with("matches")));
             }
             let Some((node, kind)) = def.filter(|_| piece.depth == 0) else {
