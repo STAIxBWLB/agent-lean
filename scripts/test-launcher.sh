@@ -109,6 +109,10 @@ check "symlink resolving inside repository is skipped" "$result"
 
 mkdir -p "$work/outside-bin"
 make_echo_binary "$work/outside-bin/alean"
+ln -s "$work/outside-bin" "$repo_test/dir-link"
+if run_missing "$root" "$repo_test/dir-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "binary named through a repository directory symlink is skipped" "$result"
+
 mkdir -p "$repo_test/file-link"
 ln -s "$work/outside-bin/alean" "$repo_test/file-link/alean"
 if run_missing "$root" "$repo_test/file-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi

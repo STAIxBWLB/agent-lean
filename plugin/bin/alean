@@ -80,6 +80,7 @@ usable_binary() (
   [ "$given_dir" -ef "$launcher_dir" ] && exit 1
   [ "$resolved_dir" -ef "$launcher_dir" ] && exit 1
   if [ -n "$repo_root" ]; then
+    inside_repo "$candidate" "$repo_root" && exit 1
     inside_repo "$given" "$repo_root" && exit 1
     inside_repo "$resolved" "$repo_root" && exit 1
   fi
