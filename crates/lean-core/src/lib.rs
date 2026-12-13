@@ -1,6 +1,7 @@
 //! Marker ledger: the marked shortcuts of a git work tree, as `lean.debt/v1` data.
 
 pub mod delta;
+pub mod rules;
 pub mod scan;
 
 use std::collections::BTreeMap;
