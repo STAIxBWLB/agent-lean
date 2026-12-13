@@ -52,6 +52,10 @@ your `PATH` if you want `alean` in your own shell. `sh install.sh <archive>`
 installs a downloaded archive with its `.sha256` file next to it, without
 network.
 
+On macOS, use `install.sh` and do not download the archive in a browser. A
+browser marks the file as quarantined, and macOS may then block `ripwire`: it is
+the upstream binary, unchanged, and upstream does not notarize it.
+
 The checksum comes from the same release as the archive: it catches a damaged
 download, not a replaced release. To check that an archive was built by this
 repository's release workflow:
