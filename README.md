@@ -48,7 +48,8 @@ alean engine install
 ```
 
 `alean rw` and `alean delta --quality` run ripwire, which the archive does not
-hold; without it they exit 3 and name this command. On Linux the engine needs
+hold; without it they exit 3 and name this command, except that a quality report
+already in the cache is still shown. On Linux the engine needs
 glibc 2.28 or later, and on x64 a CPU with x86-64-v3 (AVX2).
 
 ### What the installer does
@@ -133,7 +134,8 @@ manifests and a manifest that does not parse are listed as `unread`), and
 `ponytail:` markers added and removed, compared as a multiset of text per file,
 so a marker that only moved is neither. `--json` prints `lean.delta/v1`.
 
-`--quality` needs the optional engine. It runs the verified engine once as `--quality-delta=<base>..<head>`
+`--quality` needs the optional engine unless the report is in the cache. It runs
+the verified engine once as `--quality-delta=<base>..<head>`
 with the two full hashes (never the form without a range, which can rewrite a
 baseline file in the work tree), within 30 s and 8 MiB, and adds its report:
 `regressions`, `gating`, `minor` and one row per finding the change made worse
@@ -257,3 +259,6 @@ The specifications are STAIxBWLB/agent-lean#1, #8, #15 and #24.
 ## License
 
 MIT
+
+The `LICENSE` in a release archive also holds the notices of the software linked
+into `alean`, collected by `scripts/notices.py`.

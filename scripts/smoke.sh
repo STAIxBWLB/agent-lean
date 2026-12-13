@@ -5,11 +5,19 @@
 # that installs it.
 set -eu
 alean=${1:?absolute path to alean is required}
+case $alean in /*) ;; *) echo "not an absolute path: $alean" >&2; exit 2 ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# No engine in a data directory, and none of the caller's git settings.
-export XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" HOME="$work" GIT_CONFIG_NOSYSTEM=1
-mkdir "$work/repo"
+# None of the caller's git settings: GIT_DIR of a hook would put the commits below in its repository.
+# shellcheck disable=SC2046 # a list of variable names
+unset $(git rev-parse --local-env-vars)
+export HOME="$work" XDG_CONFIG_HOME="$work/config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+# No engine: not in a data directory, and alean's PATH holds git only.
+export XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
+mkdir "$work/bin" "$work/repo"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v git)" >"$work/bin/git"
+chmod 755 "$work/bin/git"
+run() { PATH="$work/bin" "$alean" "$@"; }
 cd "$work/repo"
 
 commit() {
@@ -26,13 +34,13 @@ commit two
 answers() {
   text=$1
   shift
-  out=$("$alean" "$@") || { echo "alean $*: exit $?" >&2; exit 1; }
+  out=$(run "$@") || { echo "alean $*: exit $?" >&2; exit 1; }
   case $out in *"$text"*) ;; *) echo "alean $*: no $text in: $out" >&2; exit 1 ;; esac
 }
 # needs_engine ARGUMENTS...: exit 3 and the install command.
 needs_engine() {
   status=0
-  out=$("$alean" "$@" 2>&1) || status=$?
+  out=$(run "$@" 2>&1) || status=$?
   case $status:$out in
     3:*"alean engine install"*) ;;
     *) echo "alean $*: exit $status: $out" >&2; exit 1 ;;
@@ -48,4 +56,4 @@ answers 'b.rs' debt
 answers 'b.rs' delta HEAD^..HEAD
 needs_engine rw --version
 needs_engine delta HEAD^..HEAD --quality
-echo "smoke passed: $("$alean" version)"
+echo "smoke passed: $(run version)"

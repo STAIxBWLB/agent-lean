@@ -32,18 +32,19 @@ def git(repo, *args):
 
 def facts(alean, repo, verb, arg):
     run = subprocess.run([alean, "facts", "--root", repo, verb, arg], capture_output=True)
-    return json.loads(run.stdout)
+    # A usage error, as for a path that starts with a hyphen, prints no JSON.
+    return json.loads(run.stdout or f'{{"reason": "exit {run.returncode}"}}')
 
 
 def rows(answer):
-    """The rows as a set; a member's name without its type, which the engine puts before it."""
-    found = set()
+    """The rows in order; a member's name without its type, which the engine puts before it."""
+    found = []
     for s in answer.get("symbols", []):
         if not s["path"].endswith(EXTENSIONS):
             other[s["path"].rsplit(".", 1)[-1]] += 1
             continue
         name = s["name"].replace("::", ".").rsplit(".", 1)[-1]
-        found.add((s["path"], s["line"], s["kind"], name))
+        found.append((s["path"], s["line"], s["kind"], name))
     return found
 
 
@@ -89,7 +90,7 @@ def compare(pool, old, new, repo):
             lines.add(("at", f"{f}:{pick.randint(1, size)}"))
     answers = [a for a in both(pool, old, new, repo, sorted(lines))
                if not failed("engine", a[0], a[1]) | failed("native", a[0], a[2])]
-    inner = lambda a: max(rows(a), key=lambda r: r[1]) if "symbols" in a else a["reason"]
+    inner = lambda a: rows(a)[-1] if "symbols" in a else a["reason"]  # outermost first
     differ = [(q[1], "engine", inner(o), "native", inner(n)) for q, o, n in answers
               if inner(o) != inner(n)]
     print(f"at: same innermost definition for {share(len(answers) - len(differ), len(answers))}")

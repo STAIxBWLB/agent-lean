@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pack one release archive: alean and LICENSE.
+# Pack one release archive: alean, and LICENSE with the notices of what is linked into it.
 #   scripts/package-release.sh <tag> <rust target> <path to alean> <output directory>
 set -euo pipefail
 
@@ -33,7 +33,9 @@ export COPYFILE_DISABLE=1
 
 mkdir "$work/pack"
 install -m 755 "$binary" "$work/pack/alean"
-install -m 644 "$project/LICENSE" "$work/pack/LICENSE"
+notices="$("$project/scripts/notices.py" "$target")"
+printf '%s\n%s\n' "$(cat "$project/LICENSE")" "$notices" >"$work/pack/LICENSE"
+chmod 644 "$work/pack/LICENSE"
 
 stem="alean-$tag-$target"
 # No builder's user name in the archive. bsdtar would also store extended attributes that

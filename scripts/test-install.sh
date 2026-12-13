@@ -213,5 +213,16 @@ elif [ "$(snapshot_at "$alias_data")" = "$before_alias" ] &&
   check "repository-local symlinked data directory" ok
 else check "repository-local symlinked data directory" no; fi
 
+# The same for a bin directory that is a link into the repository.
+mkdir -p "$work/linked-bin/alean" "$repo/bin"
+ln -s "$repo/bin" "$work/linked-bin/alean/bin"
+if (cd "$repo" && XDG_DATA_HOME="$work/linked-bin" "$shell" "$installer" \
+  "$work/dist/symlink-local.tar.gz" >"$work/out" 2>&1); then
+  check "bin linked into the repository: refused" no
+elif [ -z "$(ls -A "$repo/bin")" ] && no_staging_at "$work/linked-bin/alean" &&
+  grep -q 'set XDG_DATA_HOME outside it' "$work/out"; then
+  check "bin linked into the repository" ok
+else check "bin linked into the repository" no; fi
+
 [ "$fails" -eq 0 ] || { echo "$fails install test(s) failed" >&2; exit 1; }
 echo "install tests passed (alean $version, $shell)"

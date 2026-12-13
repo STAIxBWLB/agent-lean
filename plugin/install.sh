@@ -51,7 +51,9 @@ while [ "$root" != / ] && [ ! -e "$root/.git" ] && [ ! -L "$root/.git" ]; do
   root=${root:-/}
 done
 if [ -e "$root/.git" ] || [ -L "$root/.git" ]; then
-  for dir in "$data_given" "$data"; do
+  bin=$data/bin
+  [ ! -d "$bin" ] || bin=$(cd "$bin" && pwd -P)
+  for dir in "$data_given" "$data" "$bin"; do
     while :; do
       [ ! "$dir" -ef "$root" ] ||
         die "the data directory is inside the current repository; set XDG_DATA_HOME outside it"
