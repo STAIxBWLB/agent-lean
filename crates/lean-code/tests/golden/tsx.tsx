@@ -6,3 +6,4 @@ function Plain() { return <Comp />; }
 function Member() { return <ns.Parent>x</ns.Parent>; }
 const top = <Comp />;
 class View { render() { return <Parent>{this.part()}</Parent>; } part() { return null; } }
+class Owns { render() { return <this.Widget a={<this.Pane>x</this.Pane>}><this.ns.Widget /></this.Widget>; } }

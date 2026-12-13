@@ -56,6 +56,8 @@ def 106-106 var left_b
 def 109-114 cls Fields
 def 111-111 var typed
 def 112-112 fn made
+def 117-117 var abc
+def 117-117 var zed
 call 40 plain dec in -
 call 66 plain p01 in u_plain
 call 67 recv p02 in u_method
@@ -70,3 +72,4 @@ call 80 plain p09 in u_self
 call 101 plain one in -
 call 103 plain two in -
 call 112 plain one in made
+call 117 plain one in zed

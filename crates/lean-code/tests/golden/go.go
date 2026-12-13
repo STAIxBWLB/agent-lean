@@ -82,3 +82,10 @@ func qualifiedGeneric() {
 	pkg.one[*pkg.T]()
 	pkg.one[int, string]()
 }
+
+func parenthesised() {
+	(pkg.one)()
+	(s.M)()
+}
+
+var zed, abc = one()

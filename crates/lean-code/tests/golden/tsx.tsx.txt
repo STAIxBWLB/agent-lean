@@ -8,6 +8,8 @@ def 6-6 fn Member
 def 8-8 cls View
 def 8-8 method render
 def 8-8 method part
+def 9-9 cls Owns
+def 9-9 method render
 call 4 plain Parent in App
 call 4 plain go in App
 call 4 plain go in App
@@ -18,3 +20,6 @@ call 6 recv Parent in Member
 call 7 plain Comp in -
 call 8 plain Parent in render
 call 8 own part in render
+call 9 own Widget in render
+call 9 own Pane in render
+call 9 recv Widget in render

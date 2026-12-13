@@ -60,6 +60,11 @@ def 78-78 var U_CONST
 def 80-80 method u_self
 def 84-84 fn u_attribute
 def 85-88 fn u_turbofish_in_macro
+def 90-90 fn m_nested
+def 91-91 fn m_declares
+def 92-92 fn m_interpolates
+def 93-93 fn m_words
+def 94-103 fn m_patterns
 call 65 plain a01 in u_plain
 call 66 recv a02 in u_method
 call 67 recv a03 in u_path
@@ -90,3 +95,36 @@ call 87 plain m in u_turbofish_in_macro
 call 87 own a09 in u_turbofish_in_macro
 call 87 plain a07 in u_turbofish_in_macro
 call 87 recv new in u_turbofish_in_macro
+call 90 plain assert_eq in m_nested
+call 90 plain format in m_nested
+call 90 plain a07 in m_nested
+call 90 plain vec in m_nested
+call 90 plain a08 in m_nested
+call 90 plain m in m_nested
+call 90 plain mac in m_nested
+call 90 plain a09 in m_nested
+call 91 plain m in m_declares
+call 91 plain a07 in m_declares
+call 92 plain quote in m_interpolates
+call 92 plain m in m_interpolates
+call 92 plain a07 in m_interpolates
+call 92 plain a08 in m_interpolates
+call 92 plain a09 in m_interpolates
+call 93 plain m in m_words
+call 93 plain a07 in m_words
+call 95 plain m in m_patterns
+call 96 plain a01 in m_patterns
+call 96 plain Some in m_patterns
+call 98 plain a02 in m_patterns
+call 98 plain a03 in m_patterns
+call 99 plain a04 in m_patterns
+call 101 plain m in m_patterns
+call 101 plain a05 in m_patterns
+call 101 plain a06 in m_patterns
+call 101 plain a07 in m_patterns
+call 101 plain a08 in m_patterns
+call 102 plain assert in m_patterns
+call 102 plain matches in m_patterns
+call 102 plain a09 in m_patterns
+call 102 plain a01 in m_patterns
+call 102 plain a02 in m_patterns

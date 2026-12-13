@@ -33,6 +33,7 @@ pub struct Def {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
+    /// As written at the call: an import's other name (`a as b`) is not followed.
     pub name: String,
     pub receiver: bool,
     /// Called on the object itself: `this.f()`, `self.f()`, `Self::f()`.
@@ -171,49 +172,141 @@ enum How {
     Own,
 }
 
-/// Rust: the names before a "(" among a macro's tokens. A cursor keeps this linear: a query on
-/// `token_tree`, or a step to a parent, costs more with every level of nesting.
+/// One open group of tokens: which of the calls found in it may prove to be a pattern.
+#[derive(Default)]
+struct Group {
+    /// The first call of this match arm or argument.
+    start: usize,
+    /// The first call after its `if`.
+    guard: Option<usize>,
+    /// The first call after `let` or `for`.
+    binding: Option<usize>,
+    /// How many commas were seen in the arguments of `matches!`.
+    matches: Option<usize>,
+}
+
+impl Group {
+    fn next(&mut self, found: usize) {
+        (self.start, self.guard) = (found, None);
+    }
+
+    /// What the arm holds before its guard is a pattern, not calls.
+    fn pattern(&mut self, found: &mut Vec<(Node, How)>) {
+        found.drain(self.start..self.guard.unwrap_or(found.len()));
+    }
+}
+
+/// Rust: the names before a "(" or "!" among a macro's tokens, which have no syntax. Left out are
+/// declarations, attributes, words the grammar takes for names, interpolated names (`$f`, `#f`)
+/// and the patterns of `let`, `for`, `matches!` and match arms.
+/// A cursor keeps this linear: a query on `token_tree`, or a step to a parent, costs more with
+/// every level of nesting.
+// ponytail: a pattern in a closure's or function's parameters and an enum's variants still count;
+// parsing the tokens again as code would tell them apart.
 fn token_calls<'t>(tokens: Node<'t>, src: &str, until: Instant, found: &mut Vec<(Node<'t>, How)>) {
     let mut at = tokens.walk();
+    let mut groups: Vec<Group> = Vec::new();
     // The four tokens before this one, the nearest first.
     let mut last: [Option<Node>; 4] = [None; 4];
     // The name of `f::<T>` and how many "<" are still open.
-    let mut generic: Option<(Node, How, usize)> = None;
+    let mut generic: Option<((Node, How), usize)> = None;
     let text = |n: Option<Node>| n.map_or("", |n| &src[n.byte_range()]);
-    let how = |of, by| match (text(of), text(by)) {
-        ("self", ".") | ("Self", "::") => How::Own,
-        (_, "." | "::") => How::Receiver,
-        _ => How::Plain,
+    // The token `i` back, when it can name a function.
+    let name = |last: &[Option<Node<'t>>; 4], i: usize| {
+        let (by, of) = (text(last[i + 1]), text(last.get(i + 2).copied().flatten()));
+        let n = last[i].filter(|n| n.kind() == "identifier")?;
+        let word = matches!(
+            text(last[i]),
+            "in" | "else"
+                | "move"
+                | "dyn"
+                | "ref"
+                | "extern"
+                | "yield"
+                | "box"
+                | "Fn"
+                | "FnMut"
+                | "FnOnce"
+        );
+        let how = match (of, by) {
+            (_, "fn" | "struct" | "$" | "#") => return None,
+            ("self", ".") | ("Self", "::") => How::Own,
+            (_, "." | "::") => How::Receiver,
+            _ => How::Plain,
+        };
+        (!word).then_some((n, how))
     };
-    let named = |n: &Node| n.kind() == "identifier";
     while Instant::now() < until {
         let n = at.node();
-        // A comment can hold tokens of its own.
+        // A comment can hold tokens of its own, and so does an attribute.
         let comment = n.kind().ends_with("_comment");
-        if !comment && at.goto_first_child() {
+        let attribute = n.kind() == "token_tree"
+            && src[n.byte_range()].starts_with('[')
+            && (text(last[0]) == "#" || (text(last[0]), text(last[1])) == ("!", "#"));
+        // A block ends a match arm without a comma, unless it belongs to the pattern.
+        if !comment
+            && text(last[0]) == "}"
+            && !matches!(n.kind(), "=>" | "|" | "if")
+            && let Some(group) = groups.last_mut()
+        {
+            group.next(found.len());
+        }
+        if !comment && !attribute && at.goto_first_child() {
+            let before = src[..n.start_byte()].trim_end().strip_suffix('!');
+            groups.push(Group {
+                start: found.len(),
+                matches: before
+                    .is_some_and(|b| b.trim_end().ends_with("matches"))
+                    .then_some(0),
+                ..Group::default()
+            });
             continue;
         }
         if !comment {
-            if n.kind() == "(" {
-                if let Some(name) = last[0].filter(named) {
-                    found.push((name, how(last[2], last[1])));
-                } else if let Some((name, how, 0)) = generic {
-                    found.push((name, how));
+            let calls = found.len();
+            if let Some(group) = groups.last_mut() {
+                match n.kind() {
+                    "=>" => {
+                        group.pattern(found);
+                        group.next(found.len());
+                    }
+                    "," | ";" => {
+                        if group.matches == Some(1) {
+                            group.pattern(found);
+                        }
+                        group.matches = group.matches.map(|commas| commas + 1);
+                        group.binding = None;
+                        group.next(found.len());
+                    }
+                    "if" => group.guard = group.guard.or(Some(calls)),
+                    "let" | "for" => group.binding = Some(calls),
+                    _ if matches!(text(Some(n)), "=" | "in") => {
+                        if let Some(binding) = group.binding.take() {
+                            found.truncate(binding);
+                            group.start = group.start.min(binding);
+                            group.guard = group.guard.map(|g| g.min(binding));
+                        }
+                    }
+                    _ => {}
                 }
             }
+            if matches!(n.kind(), "(" | "[" | "{") && text(last[0]) == "!" {
+                found.extend(name(&last, 1));
+            } else if n.kind() == "(" {
+                let turbofish = generic.filter(|(_, open)| *open == 0).map(|(call, _)| call);
+                found.extend(name(&last, 0).or(turbofish));
+            }
             generic = match (generic, n.kind()) {
-                (Some((name, how, open @ 1..)), kind) => {
+                (Some((call, open @ 1..)), kind) => {
                     let open = match kind {
                         "<" => open + 1,
                         ">" => open - 1,
                         ">>" => open.saturating_sub(2),
                         _ => open,
                     };
-                    Some((name, how, open))
+                    Some((call, open))
                 }
-                (_, "<") if text(last[0]) == "::" => last[1]
-                    .filter(named)
-                    .map(|name| (name, how(last[3], last[2]), 1)),
+                (_, "<") if text(last[0]) == "::" => name(&last, 1).map(|call| (call, 1)),
                 _ => None,
             };
             last = [Some(n), last[0], last[1], last[2]];
@@ -222,13 +315,19 @@ fn token_calls<'t>(tokens: Node<'t>, src: &str, until: Instant, found: &mut Vec<
             if !at.goto_parent() {
                 return;
             }
+            if let Some(mut group) = groups.pop()
+                && group.matches == Some(1)
+            {
+                group.pattern(found);
+            }
         }
     }
 }
 
 /// Read one file, its calls only when asked. Syntax errors leave holes, never a failure; `None`
 /// means the file was not read to its end by `until`. Sorting the rows is not cut short: it ran
-/// at most 0.35 s past `until` on 8 MiB of nothing but calls.
+/// at most 0.35 s past `until` on 8 MiB of nothing but calls. Not found, as by the engine: a call
+/// under tens of thousands of nested expressions.
 pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<File> {
     let (language, query) = lang.compiled(with_calls);
     let mut parser = Parser::new();
@@ -276,7 +375,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         if lang == Lang::Python && node.kind() == "assignment" && !python_assignment(node, kind) {
             continue;
         }
-        for n in name {
+        // A name the parser put in to repair the text is empty.
+        for n in name.into_iter().filter(|n| !n.byte_range().is_empty()) {
             defs.push((
                 n.start_byte(),
                 Def {
@@ -292,8 +392,14 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     defs.sort_by_key(|(at, d)| (*at, rank(d.kind)));
     defs.dedup_by_key(|(at, _)| *at);
     let mut defs: Vec<Def> = defs.into_iter().map(|(_, d)| d).collect();
-    defs.sort_by_key(|d| (d.span.start, std::cmp::Reverse(d.span.end)));
+    // Of several names for one value (`a, b = f()`) the last by name makes the call, as in the
+    // engine.
+    defs.sort_by(|a, b| {
+        let outer_first = |d: &Def| (d.span.start, std::cmp::Reverse(d.span.end));
+        (outer_first(a), &a.name).cmp(&(outer_first(b), &b.name))
+    });
 
+    called.retain(|(n, _)| !n.byte_range().is_empty());
     called.sort_by_key(|(n, how)| (n.start_byte(), std::cmp::Reverse(*how)));
     called.dedup_by_key(|(n, _)| n.start_byte());
     // Definitions nest, so a stack of the open ones gives the innermost.

@@ -73,6 +73,8 @@ def 87-87 var U_MEMO
 def 91-91 var SCOPED_OUT
 def 97-97 fn castAs
 def 98-98 fn castSatisfies
+def 102-102 cls Builds
+def 102-102 method make
 call 32 plain memo in -
 call 33 plain memo in WRAPPED
 call 71 plain t01 in uPlain
@@ -97,3 +99,7 @@ call 87 plain memo in U_MEMO
 call 87 plain t18 in U_MEMO
 call 97 plain one in castAs
 call 98 plain two in castSatisfies
+call 102 own Widget in make
+call 102 recv Widget in make
+call 102 recv Widget in make
+call 102 own #Made in make

@@ -107,6 +107,21 @@ fn a_syntax_error_leaves_the_rest() {
         "호출"
     );
     read(Lang::Ts, "\u{0}\u{1}((((((\n\"", true);
+    // The parser repairs these with a name of no length: that is no definition and no call.
+    for (lang, src) in [
+        (Lang::Ts, "class X { () { one(); } }\nthis.();\nnew ();\n"),
+        (Lang::Rust, "fn () { one(); }\nfn f() { self.(); }\n"),
+        (Lang::Python, "def (): one()\nself.()\n"),
+        (
+            Lang::Go,
+            "package p\nfunc () { one() }\nfunc f() { s.() }\n",
+        ),
+    ] {
+        let file = read(lang, src, true);
+        assert!(file.defs.iter().all(|d| !d.name.is_empty()), "{lang:?}");
+        assert!(file.calls.iter().all(|c| !c.name.is_empty()), "{lang:?}");
+        assert!(file.calls.iter().any(|c| c.name == "one"), "{lang:?}");
+    }
 }
 
 #[test]

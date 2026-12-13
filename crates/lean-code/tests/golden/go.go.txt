@@ -1,5 +1,7 @@
 # The engine lists no caller for most `recv` and `own` calls; here each one is kept.
 # The engine names a caller inside a type `Type.name`; here the name is plain.
+# In a group (`const (...)`) the engine ends each name at the closing line of the group; here a
+# definition ends where its own text ends.
 def 3-3 struct S
 def 4-7 iface I
 def 5-5 method M
@@ -49,6 +51,9 @@ def 67-67 fn uComposite
 def 68-68 method uOwn
 def 70-78 fn callForms
 def 80-84 fn qualifiedGeneric
+def 86-89 fn parenthesised
+def 91-91 var abc
+def 91-91 var zed
 call 22 plain g01 in v5
 call 42 plain g02 in fnv
 call 58 plain g02 in uPlain
@@ -69,3 +74,6 @@ call 75 plain one in callForms
 call 81 recv one in qualifiedGeneric
 call 82 recv one in qualifiedGeneric
 call 83 recv one in qualifiedGeneric
+call 87 recv one in parenthesised
+call 88 recv M in parenthesised
+call 91 plain one in zed

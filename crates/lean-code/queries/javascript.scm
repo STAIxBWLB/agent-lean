@@ -5,7 +5,7 @@
 (variable_declaration (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)]) @fn)
 ((program (variable_declaration (variable_declarator name: (identifier) @name) @var)) (#match? @name "^[A-Z][A-Z0-9_]+$"))
 ((assignment_expression left: (member_expression object: (identifier) @_exports property: (property_identifier) @name) right: [(arrow_function) (function_expression !name)]) @fn (#eq? @_exports "exports"))
-((assignment_expression left: (member_expression object: (member_expression) @_exports property: (property_identifier) @name) right: [(arrow_function) (function_expression !name)]) @fn (#eq? @_exports "module.exports"))
+((assignment_expression left: (member_expression object: (member_expression object: (identifier) @_module property: (property_identifier) @_exports) property: (property_identifier) @name) right: [(arrow_function) (function_expression !name)]) @fn (#eq? @_module "module") (#eq? @_exports "exports"))
 ((assignment_expression left: (member_expression object: (member_expression property: (property_identifier) @_prototype) property: (property_identifier) @name) right: [(arrow_function) (function_expression !name)]) @method (#eq? @_prototype "prototype"))
 (pair key: (property_identifier) @name value: [(arrow_function) (function_expression)]) @fn
 (function_expression name: (identifier) @name) @fn

@@ -98,3 +98,5 @@ const castAs = (() => one()) as Handler;
 const castSatisfies = (function () { two(); }) satisfies Handler;
 const castTwice = (() => 1) as unknown as Handler;
 const castNone = (() => 1);
+
+class Builds { #Made: any; make() { new this.Widget(); new ns.Widget(); new this.ns.Widget(); new this.#Made(); } }

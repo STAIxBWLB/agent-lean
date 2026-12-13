@@ -86,3 +86,18 @@ fn u_turbofish_in_macro(x: X) {
     m!(a07::<u8>(), m::a09::<Vec<Vec<u8>>>(), x.a08::<(u8, u8)>());
     m!(Self::a09::<fn(u8) -> u8>(), a07::<T> /* note */ (), x < y > (1), Vec::<u8>::new());
 }
+
+fn m_nested(x: X) { assert_eq!(format!("{}", a07()), vec![a08()]); m! { mac!(a09()) } }
+fn m_declares() { m! { #[cfg(a01())] fn made(a: u8) { a07() } struct Made(u8); fn other() {} } }
+fn m_interpolates() { quote!(#f(1) $g(2)); m!(return a07(), &a08(), !a09()); }
+fn m_words() { m! { for x in (1, 2) {} let f: Box<dyn Fn(u8)> = move (a07()); } }
+fn m_patterns(v: V) {
+    m!(match v {
+        Some(a) | Ok(a) => a01(Some(1)),
+        Tup { c: Some(d) } => {}
+        Some(e) if a02(e) => { a03() }
+        None => a04(),
+    });
+    m!(let Some(b) = a05(); if let Ok(c) = a06() { a07() }; for (i, Tup(j)) in a08() {});
+    assert!(matches!(a09(), Some(Tup(_)) if a01()), "{}", a02());
+}

@@ -49,3 +49,10 @@ module.exports = function ownName() { one(); };
 Thing.prototype.hiddenName = function shownName() { two(); };
 const boundName = function innerName() {};
 register(class PassedClass {});
+
+// Whitespace does not change what is exported.
+module
+  .exports
+  .wrapped = () => one();
+other.exports.notExported = () => two();
+class Builds { #Made; make() { new this.Widget(); new ns.Widget(); new this.ns.Widget(); new this.#Made(); } }

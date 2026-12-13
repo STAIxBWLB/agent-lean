@@ -39,6 +39,9 @@ def 49-49 fn shownName
 def 50-50 fn boundName
 def 50-50 fn innerName
 def 51-51 cls PassedClass
+def 54-56 fn wrapped
+def 58-58 cls Builds
+def 58-58 method make
 call 35 plain j01 in uPlain
 call 36 recv j02 in uMethod
 call 37 plain J03 in uNew
@@ -54,3 +57,9 @@ call 47 plain two in -
 call 48 plain one in ownName
 call 49 plain two in shownName
 call 51 plain register in -
+call 56 plain one in wrapped
+call 57 plain two in -
+call 58 own Widget in make
+call 58 recv Widget in make
+call 58 recv Widget in make
+call 58 own #Made in make

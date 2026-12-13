@@ -112,3 +112,6 @@ class Fields:
     made = lambda self: one()
     if one:
         typed_in_if: int = 1
+
+
+zed, abc = one()
