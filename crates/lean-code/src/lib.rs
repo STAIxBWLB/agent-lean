@@ -454,6 +454,11 @@ fn held_self<'t>(
     (n.kind() == "self").then_some(n)
 }
 
+/// Rust: whether a token can be a name. The grammar has some names for keywords: `T::default()`.
+fn rust_name(n: &Node) -> bool {
+    matches!(n.kind(), "identifier" | "default" | "union" | "gen")
+}
+
 /// Rust: a keyword that a macro may have before a bracket, and that the grammar takes for a name
 /// where it expects none.
 fn rust_word(name: &str) -> bool {
@@ -537,7 +542,7 @@ fn token_calls(
     // The token `i` back, when it can name a function; no `How` for an interpolated name.
     let name = |last: &[Option<_>; 5], i: usize| {
         let (by, of) = (text(last[i + 1]), text(last.get(i + 2).copied().flatten()));
-        let n: Node = last[i].filter(|n: &Node| n.kind() == "identifier")?;
+        let n: Node = last[i].filter(rust_name)?;
         // `$self` is whatever the macro is given.
         let given = matches!(text(last.get(i + 3).copied().flatten()), "$" | "#");
         let how = match (of, by) {
@@ -553,7 +558,7 @@ fn token_calls(
     // Whether a bracket after this token holds what it is called with: all but a sign or keyword.
     let called = |n: Node| match text(Some(n)) {
         "?" | "await" => true,
-        word => n.is_named() && !rust_word(word),
+        word => (n.is_named() || rust_name(&n)) && !rust_word(word),
     };
     while late(until).is_continue() {
         let n = at.node();
@@ -611,7 +616,7 @@ fn token_calls(
             }
             // A name goes on with a pattern only after one of these.
             let goes_on = |token| matches!(token, "|" | "::");
-            if !goes_on(token) && (n.kind() != "identifier" || ends || !goes_on(text(last[0]))) {
+            if !goes_on(token) && (!rust_name(&n) || ends || !goes_on(text(last[0]))) {
                 pattern = None;
             }
             bound = match token {
@@ -667,32 +672,64 @@ fn token_calls(
 fn this_as_a_name(src: &str) -> Option<String> {
     let mut named = String::new();
     let mut from = 0;
-    for (at, this) in src.match_indices("this") {
-        let before = src[from..at].trim_end();
-        let before = before.strip_suffix('/').unwrap_or(before).trim_end();
-        if before.ends_with('<') && src[at + this.len()..].trim_start().starts_with('.') {
+    for (open, _) in src.match_indices('<') {
+        // ponytail: 1 KiB of spaces and comments around the name, or a file of `</*` takes forever.
+        let near = &src[open + 1..src.floor_char_boundary(open + 1024)];
+        let name = after_space(near);
+        let name = after_space(name.strip_prefix('/').unwrap_or(name));
+        let is_this = |rest| after_space(rest).starts_with('.');
+        let at = open + 1 + near.len() - name.len();
+        // Not in a comment of the name before.
+        if open >= from && name.strip_prefix("this").is_some_and(is_this) {
             named.push_str(&src[from..at]);
             named.push_str("thIs");
-            from = at + this.len();
+            from = at + "this".len();
         }
     }
     (from > 0).then(|| named + &src[from..])
 }
 
-/// Go: whether the index in `f[i]()` can be a type, so that the call is one of `f`: a name, also
-/// of a package, behind `*` or in brackets. All other types have a syntax of their own.
-fn go_type(mut n: Node) -> bool {
+/// JavaScript: the text after the spaces and comments it begins with.
+fn after_space(mut src: &str) -> &str {
+    loop {
+        src = src.trim_start();
+        let end = if let Some(comment) = src.strip_prefix("/*") {
+            comment.find("*/").map(|at| at + "/**/".len())
+        } else if src.starts_with("//") {
+            src.find(['\n', '\r', '\u{2028}', '\u{2029}'])
+        } else {
+            None
+        };
+        let Some(end) = end else { return src };
+        src = &src[end..];
+    }
+}
+
+/// Go: whether what `f[i]()` has in the brackets can be a type, so that the call is one of `f`: a
+/// name, also one that a package exports, behind `*` or in brackets, or what only a type has.
+fn go_type(mut n: Node, src: &str) -> bool {
     loop {
         let mut children = n.walk();
         let inner = n.named_children(&mut children).find(|c| !c.is_extra());
+        let field = |name| n.child_by_field_name(name);
+        let exported = |of: Option<Node>, name: Option<Node>| {
+            let text = |n: Option<Node>| n.map_or("", |n| &src[n.byte_range()]);
+            text(of) == "C" || text(name).starts_with(char::is_uppercase)
+        };
         n = match (n.kind(), inner) {
             ("identifier", _) => return true,
-            ("selector_expression", Some(of)) => return of.kind() == "identifier",
-            ("parenthesized_expression", Some(inner)) => inner,
+            ("selector_expression", Some(of)) => {
+                return of.kind() == "identifier" && exported(Some(of), field("field"));
+            }
+            ("qualified_type", _) => return exported(field("package"), field("name")),
+            (
+                "parenthesized_expression" | "parenthesized_type" | "pointer_type" | "type_elem",
+                Some(inner),
+            ) => inner,
             ("unary_expression", Some(inner)) if n.child(0).is_some_and(|c| c.kind() == "*") => {
                 inner
             }
-            _ => return false,
+            (kind, _) => return kind.ends_with("_type") || kind == "type_identifier",
         }
     }
 }
@@ -809,7 +846,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     kind => def = Some((c.node, kind)),
                 }
             }
-            if let Some((n, how)) = call.filter(|_| index.is_none_or(go_type)) {
+            if let Some((n, how)) = call.filter(|_| index.is_none_or(|i| go_type(i, code))) {
                 if piece.depth > 0 && fn_trait(&code[n.byte_range()]) {
                     let path = n.parent().and_then(|p| p.child_by_field_name("path"));
                     let last = path.map(|p| p.child_by_field_name("name").unwrap_or(p));

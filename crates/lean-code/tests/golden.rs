@@ -103,6 +103,10 @@ fn a_syntax_error_leaves_the_rest() {
     );
     let src = "class A { r() { return <this.F>x</this.F>; } }\nclass B { s() {} }\n";
     assert_eq!(read(Lang::Js, src, true).defs.len(), 4);
+    let src =
+        "class A { r() { return < // x\n this // y\n .F>x()</this.F>; } }\nclass B { s() {} }\n";
+    let file = read(Lang::Js, src, true);
+    assert_eq!((file.defs.len(), file.calls.len()), (4, 1));
     assert!(read(Lang::Go, "", true).defs.is_empty());
     // A comment that never ends, in what a macro holds.
     read(Lang::Rust, "m!($r#(>}.$t/*1)", true);
@@ -241,6 +245,14 @@ fn a_macro_gives_its_calls_and_no_patterns() {
         ("matches!(a(\"1,2,3,4,5,6,7,8,9\"), P(_))", "matches a"),
         ("matches!(S { v: v }.v, P(_))", "matches"),
         (
+            "m!(=> T::default(), T::default::<U>(), a.union(b), gen(1))",
+            "m default default union gen",
+        ),
+        (
+            "m!(=> union(x) => 1, union(x) | default(x) if a() => b())",
+            "m a b",
+        ),
+        (
             "assert_matches!(S { v: a() }.b(), P(x) if c(x), \"\", d())",
             "assert_matches a b c d",
         ),
@@ -314,12 +326,16 @@ fn the_object_itself_where_a_macro_holds_no_code() {
         1 < Self::X && f::<T>(), <T>::o(), (self as i32 * 2).p(), (self as i32 & 1).q(),
         (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t(), #g(self).u(), $g(self).v(), #g::<T>(self).w(),
         x.0(self).x(), x.0.1(self).y(), m!{}(self).z(), {x}(self).a(), (self)(self).b(),
-        x.await(self).c(), u8(self).d(), self(self).e(),
+        x.await(self).c(), u8(self).d(), self(self).e(), x.union(self).p(), default(self).q(),
         $self.f(), #self.g(), $Self::h(), #Self::i::<T>(), $self.j::<T>(), <$Self as T>::k(),
         <#Self>::l(), ($self).m(), (*#self).n(), ($self as T).o()";
     for (held, is_own, names) in [
         (own, true, "abcdefghijklmnopqrstuv"),
-        (other, false, "abcdefghijklmnopqrstuvwxyzabcdefghijklmno"),
+        (
+            other,
+            false,
+            "abcdefghijklmnopqrstuvwxyzabcdeunionpqfghijklmno",
+        ),
     ] {
         let src = format!("fn f(&self) {{ json!({{\"x\": [=> {held}]}}); }}");
         let file = read(Lang::Rust, &src, true);
@@ -355,6 +371,15 @@ fn an_index_is_a_type_argument_only_when_it_can_be_a_type() {
         ("*next().index", false),
         ("-i", false),
         ("*&i", false),
+        ("k.id", false),
+        ("*k.id", false),
+        ("(k.id)", false),
+        ("C.int", true),
+        ("p.T, int", true),
+        ("[]p.T", true),
+        ("map[string]p.T", true),
+        ("/* x */ p.T", true),
+        ("/* x */ k.id", false),
         ("0", false),
     ] {
         let src = format!("package p\nfunc a() {{ one[{index}](); p.two[{index}]() }}\n");
@@ -389,6 +414,8 @@ o = a < b > (c);
         "o = () => <this.X />;",
         "o = () => <this.X a={1}>b</this.X>;",
         "o = () => < this\t.X a={1}>b</ this.X>;",
+        "o = () => <this /* note */.X>foo()</this.X>;",
+        "o = () => </* <this.Y> */this/**/ /* < */.X>foo()</ /**/ this /**/ .X>;",
     ] {
         let file = read(Lang::Js, &format!("{first}{rest}"), true);
         let of = |f: &File| -> Vec<(String, &str, usize)> {
