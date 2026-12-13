@@ -494,7 +494,7 @@ fn rust_word(name: &str) -> bool {
     )
 }
 
-/// Rust: in a macro `Fn(T)` without a path is taken for the type; `Item::Fn(x)` is a call.
+/// Rust: in a macro `Fn(T)` and `ops::Fn(T)` are taken for the type; `Item::Fn(x)` is a call.
 // ponytail: so a call of a function or variant of that name is missed there, as no syntax tells.
 fn fn_trait(name: &str) -> bool {
     matches!(name, "Fn" | "FnMut" | "FnOnce")
@@ -803,9 +803,12 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 }
             }
             if let Some((n, how)) = call.filter(|_| index.is_none_or(go_type)) {
-                let of_type = lang == Lang::Rust && piece.depth > 0 && how == How::Plain;
-                if of_type && fn_trait(&code[n.byte_range()]) {
-                    continue;
+                if piece.depth > 0 && fn_trait(&code[n.byte_range()]) {
+                    let path = n.parent().and_then(|p| p.child_by_field_name("path"));
+                    let last = path.map(|p| p.child_by_field_name("name").unwrap_or(p));
+                    if how == How::Plain || last.is_some_and(|l| &code[l.byte_range()] == "ops") {
+                        continue;
+                    }
                 }
                 let own = object.is_some_and(|o| itself(lang, o, code));
                 called.push(piece.found(n, before, if own { How::Own } else { how }));
