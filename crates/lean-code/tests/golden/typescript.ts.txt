@@ -81,7 +81,7 @@ def 105-105 fn pairA
 def 105-105 fn pairB
 def 106-106 fn pairC
 def 106-106 fn pairD
-call 32 plain memo in -
+call 32 plain memo in modscope <file-scope>
 call 33 plain memo in WRAPPED
 call 71 plain t01 in uPlain
 call 72 recv t02 in uMethod
@@ -95,8 +95,8 @@ call 81 plain t11 in uTyped
 call 83 plain t13 in uArrow
 call 84 plain t14 in inNested
 call 84 plain inNested in uNested
-call 85 plain test in -
-call 85 plain t15 in -
+call 85 plain test in modscope <file-scope>
+call 85 plain t15 in modscope <file-scope>
 call 86 own t16 in uThis
 call 86 recv t16 in uThis
 call 86 plain t17 in uField

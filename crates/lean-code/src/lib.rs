@@ -346,31 +346,55 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
         Held::Arm => {}
     }
     let tokens = as_tokens(parser, held, until)?;
-    // The commas outside all brackets, and where the last token ends that is none.
-    let (mut commas, mut end) = (Vec::new(), 0);
+    // The commas outside all brackets, each after how many "<" are open there, and where the last
+    // token ends that is no comma.
+    let (mut commas, mut open, mut end) = (Vec::new(), 0i32, 0);
     if let Some(bracket) = tokens.bracket() {
         let mut walk = bracket.walk();
         let last = tokens.before + held.len();
         let inside = |n: &Node| n.start_byte() < last;
         for n in bracket.children(&mut walk).skip(1).take_while(inside) {
-            if n.kind() == "," {
-                commas.push(n.start_byte() - tokens.before);
-            } else if !n.is_extra() {
+            match n.kind() {
+                "," => commas.push((open, n.start_byte() - tokens.before)),
+                "<" => open += 1,
+                ">" => open -= 1,
+                ">>" => open -= 2,
+                _ => {}
+            }
+            if n.kind() != "," && !n.is_extra() {
                 end = n.end_byte().min(last) - tokens.before;
             }
         }
     }
-    commas.retain(|c| *c < end);
-    // The last comma that leaves code on both sides: one before it is in the `<..>` of the
-    // expression, one after it in that of a guard.
-    let alone = commas.iter().rev().map(|comma| (*comma, end));
-    // Or a message follows: the pattern ends at the first comma that leaves code before it.
-    let told = (1..commas.len()).flat_map(|i| {
-        let to = commas[i];
-        commas[..i].iter().rev().map(move |comma| (*comma, to))
-    });
-    for (comma, to) in alone.take(DEPTH).chain(told.take(DEPTH)) {
-        let arm = [&held[..comma], "{", &held[comma + 1..to]].concat();
+    commas.retain(|(_, at)| *at < end);
+    // Those to try: first each with fewer "<" open than all before it, for the others may be in
+    // the `<..>` of a type.
+    let to_try = |from: usize| {
+        let mut low = i32::MAX;
+        let after = commas.iter().filter(|(_, at)| *at >= from);
+        let (lows, others): (Vec<_>, Vec<_>) = after.partition(|(open, _)| {
+            let lower = *open < low;
+            low = low.min(*open);
+            lower
+        });
+        let all = lows.into_iter().chain(others);
+        all.map(|(_, at)| at).take(DEPTH).collect::<Vec<_>>()
+    };
+    // The value ends at the comma that leaves an expression before it ..
+    let mut value = None;
+    for at in to_try(0) {
+        let code = around(parser, ["fn f(){match ", &held[..at], "{}}"], until)?;
+        if !code.tree.root_node().has_error() {
+            value = Some(at);
+            break;
+        }
+    }
+    let Some(value) = value else {
+        return Some(None);
+    };
+    // .. and the pattern at the end, or at a comma that a message follows.
+    for to in [end].into_iter().chain(to_try(value + 1)) {
+        let arm = [&held[..value], "{", &held[value + 1..to]].concat();
         let mut text = around(parser, ["fn f(){match ", &arm, "=>{}}}"], until)?;
         if !text.tree.root_node().has_error() {
             text.rest = (to < end).then_some(to + 1);
@@ -508,6 +532,11 @@ fn token_calls(
         };
         (!rust_word(text(last[i]))).then_some((n, how))
     };
+    // Whether a bracket after this token holds what it is called with: all but a sign or keyword.
+    let called = |n: Node| match text(Some(n)) {
+        "?" | "await" => true,
+        word => n.is_named() && !rust_word(word),
+    };
     while late(until).is_continue() {
         let n = at.node();
         let group = matches!(n.kind(), "token_tree" | "token_repetition");
@@ -533,17 +562,14 @@ fn token_calls(
                 if let Some(how) = how.filter(|_| !operand) {
                     found.push(piece.found(n, before, how));
                 }
-            } else if first == b'('
-                && !text(last[0]).ends_with([')', ']', '?'])
-                && !last[0].is_some_and(|n| n.kind().ends_with("_literal"))
-            {
-                // Not what a call is given: `f(self).g()`, `x.0(self).g()`.
+            } else if first == b'(' && !last[0].is_some_and(called) {
+                // Not what a call is given: `f(self).g()`, `x.0(self).g()`, `m!{}(self).g()`.
                 stands_for = held_self(parser, n, whole, until).unwrap_or(n);
             }
-            let called = by_macro.map_or("", |(n, _)| text(Some(n)));
+            let of = by_macro.map_or("", |(n, _)| text(Some(n)));
             let attribute = first == b'['
                 && (text(last[0]) == "#" || (text(last[0]), text(last[1])) == ("!", "#"));
-            if let Some(held) = Held::by(called).filter(|_| !attribute) {
+            if let Some(held) = Held::by(of).filter(|_| !attribute) {
                 enter = piece.depth >= DEPTH;
                 if !enter {
                     todo.push(piece.inner(n, before, held));

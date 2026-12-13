@@ -8,7 +8,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use lean_code::{File, Lang};
+use lean_code::{FILE_SCOPE, File, Lang};
 
 fn read(lang: Lang, src: &str, with_calls: bool) -> File {
     let until = Instant::now() + Duration::from_secs(60);
@@ -27,7 +27,8 @@ fn listing(lang: Lang, src: &str) -> String {
             (_, true) => "recv",
             _ => "plain",
         };
-        let inside = c.inside.map_or("-", |i| &file.defs[i].name);
+        let inside = c.inside.map(|i| file.defs[i].name.clone());
+        let inside = inside.unwrap_or_else(|| format!("{} {}", FILE_SCOPE.0, FILE_SCOPE.1));
         writeln!(out, "call {} {how} {} in {inside}", c.line, c.name).unwrap();
     }
     out
@@ -196,6 +197,14 @@ fn called(lang: Lang, src: &str) -> String {
 fn a_macro_gives_its_calls_and_no_patterns() {
     for (held, calls) in [
         ("cfg!(all(unix, not(test)))", "cfg"),
+        (
+            "assert_matches!(a(), P(_), \"\", 2 > 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, b())",
+            "assert_matches a b",
+        ),
+        (
+            "assert_matches!(2 > a::<A, B, C, D, E, F, G, H, I, J>(), P(x) if x < 1, \"\", b())",
+            "assert_matches a b",
+        ),
         ("core::cfg!(all(unix, not(test)))", "cfg"),
         ("m!(a(), std :: cfg!(any(unix)))", "m a cfg"),
         ("json!({\"a\": core::cfg!(any(unix))})", "json cfg"),
@@ -242,6 +251,18 @@ fn a_macro_gives_its_calls_and_no_patterns() {
         ),
         ("assert_matches!(a(), P(x) => b(x))", "assert_matches a b"),
         (
+            "assert_matches!(a::<A, B, C, D, E, F, G, H, I, J>(), P(_), \"{}\", b::<A, B>())",
+            "assert_matches a b",
+        ),
+        (
+            "assert_matches!(<A as T<B, C, D, E, F, G<H, I, J>>>::a(), P(_), \"\")",
+            "assert_matches a",
+        ),
+        (
+            "assert_matches!(1 < a::<A, B, C, D, E, F, G, H, I, J>(), P(x) if x > b::<A, B>(), \"\", c())",
+            "assert_matches a b c",
+        ),
+        (
             "json!({\"a\": std::matches!(a(), P(_),/**/)})",
             "json matches a",
         ),
@@ -259,16 +280,18 @@ fn the_object_itself_where_a_macro_holds_no_code() {
     let own = "(self).a(), (*self).b(), (&mut *self).c(), (self as &dyn T).d(), ((*self)).e(),
         (*self /* x */).f::<T>(), !(*self).g(), <Self as T>::h(), <Self>::i(), <Self as A<B>>::j(),
         x > (*self).k(), (self as *const T).l(), (self as &T<U>).m(), ((self as A) as B).n(),
-        (*self as <T as U>::V).o()";
+        (*self as <T as U>::V).o(),
+        return (self).p(), if (self).q() {}, &mut (self).r()";
     let other = "(*other).a(), (&self.x).b(), f(self).c(), (self, x).d(), <T as Self>::e(),
         x[0](self).f(), m!(self).g(), f::<T>(self).h(), (self as T + 1).i(), (-self).j(),
         <T<Self> as U>::k(), (*self).x.l(), f(x)(self).m(), <Vec<Self>>::n(),
         1 < Self::X && f::<T>(), <T>::o(), (self as i32 * 2).p(), (self as i32 & 1).q(),
         (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t(), #g(self).u(), $g(self).v(), #g::<T>(self).w(),
-        x.0(self).x(), x.0.1(self).y()";
+        x.0(self).x(), x.0.1(self).y(), m!{}(self).z(), {x}(self).a(), (self)(self).b(),
+        x.await(self).c(), u8(self).d(), self(self).e()";
     for (held, is_own, names) in [
-        (own, true, "abcdefghijklmno"),
-        (other, false, "abcdefghijklmnopqrstuvwxy"),
+        (own, true, "abcdefghijklmnopqr"),
+        (other, false, "abcdefghijklmnopqrstuvwxyzabcde"),
     ] {
         let src = format!("fn f(&self) {{ json!({{\"x\": [=> {held}]}}); }}");
         let file = read(Lang::Rust, &src, true);

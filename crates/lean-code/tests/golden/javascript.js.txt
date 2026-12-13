@@ -55,18 +55,18 @@ call 36 recv j02 in uMethod
 call 37 plain J03 in uNew
 call 38 plain j04 in uPair
 call 38 plain j05 in uShort
-call 39 plain j06 in -
+call 39 plain j06 in modscope <file-scope>
 call 40 plain J07 in uJsx
-call 41 plain j01 in -
+call 41 plain j01 in modscope <file-scope>
 call 44 plain one in viaExports
 call 45 plain two in viaModule
 call 46 plain one in viaPrototype
-call 47 plain two in -
+call 47 plain two in modscope <file-scope>
 call 48 plain one in ownName
 call 49 plain two in shownName
-call 51 plain register in -
+call 51 plain register in modscope <file-scope>
 call 56 plain one in wrapped
-call 57 plain two in -
+call 57 plain two in modscope <file-scope>
 call 58 own Widget in make
 call 58 recv Widget in make
 call 58 recv Widget in make

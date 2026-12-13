@@ -18,7 +18,7 @@ call 4 plain Comp in App
 call 4 recv Comp in App
 call 5 plain Comp in Plain
 call 6 recv Parent in Member
-call 7 plain Comp in -
+call 7 plain Comp in modscope <file-scope>
 call 8 plain Parent in render
 call 8 own part in render
 call 9 own Widget in render

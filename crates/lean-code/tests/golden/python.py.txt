@@ -63,19 +63,19 @@ def 123-123 var HELD
 def 124-124 var held_too
 def 126-126 fn held_by
 def 131-132 cls NotHeld
-call 40 plain dec in -
+call 40 plain dec in modscope <file-scope>
 call 66 plain p01 in u_plain
 call 67 recv p02 in u_method
 call 68 recv p03 in u_chain
 call 69 plain run in u_value
-call 72 plain p05 in -
+call 72 plain p05 in modscope <file-scope>
 call 74 plain P06 in u_class
-call 75 plain p07 in -
+call 75 plain p07 in modscope <file-scope>
 call 77 plain p08 in U
 call 79 own p10 in u_self
 call 80 plain p09 in u_self
-call 101 plain one in -
-call 103 plain two in -
+call 101 plain one in modscope <file-scope>
+call 103 plain two in modscope <file-scope>
 call 112 plain one in made
 call 117 plain one in zed
 call 123 recv auto in HELD
