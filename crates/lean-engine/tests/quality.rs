@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use lean_engine::capture::{FACTS_LIMITS, Limits};
+use lean_engine::capture::{Limits, QUALITY_LIMITS};
 use lean_engine::quality::{Options, Quality, quality};
 use lean_engine::{Context, PinTable, PlatformPin};
 use sha2::{Digest, Sha256};
@@ -106,7 +106,7 @@ impl Setup {
         Options {
             cache_dir: Some(self.tmp.0.join("cache")),
             compute,
-            limits: FACTS_LIMITS,
+            limits: QUALITY_LIMITS,
         }
     }
 
@@ -178,7 +178,7 @@ fn other_outcomes_are_unknown_and_not_cached() {
     let opts = Options {
         limits: Limits {
             time: Duration::from_millis(300),
-            ..FACTS_LIMITS
+            ..QUALITY_LIMITS
         },
         ..slow.opts(true)
     };

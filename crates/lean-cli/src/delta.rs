@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 use lean_core::delta::{Change, Delta, Range, Status, parse_range};
-use lean_engine::capture::FACTS_LIMITS;
+use lean_engine::capture::QUALITY_LIMITS;
 use lean_engine::quality::{Options, Quality, cache_dir, quality};
 use lean_engine::{Context, PIN};
 use serde::Serialize;
@@ -180,7 +180,7 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         let opts = Options {
             cache_dir: cache_dir(),
             compute: args.quality,
-            limits: FACTS_LIMITS,
+            limits: QUALITY_LIMITS,
         };
         quality(
             std::path::Path::new(&d.root),

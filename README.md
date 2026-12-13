@@ -81,7 +81,7 @@ claude plugin marketplace remove agent-lean
 | `alean version` | Prints the version and exits 0. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and the engine's quality report. |
-| `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> \| pr-context <base> [--root DIR]` | Checked facts from one run of the verified engine, always as `lean.facts/v1` JSON. |
+| `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
 | `alean rw <arguments>` | Runs the verified engine with the arguments unchanged and returns its exit code. |
@@ -149,32 +149,35 @@ and its part is unknown), 2 usage error.
 
 ### `alean facts`
 
-`alean facts at <file>:<line>` names the definitions enclosing one line,
-outermost first. `callers <symbol>` and `callees <symbol>` list the direct
-edges, sorted by path, line and name, with `defs` (definitions the name
-matched) and `floor` (the engine counts a lower bound). `pr-context <base>`
-lists every symbol of each file changed since the merge base of `<base>` and
-HEAD, whether or not the symbol itself changed; document headings are left out
-and a deleted file has no rows. `base` is the merge base as a full hash, and the
-engine's merge base, HEAD and direction (HEAD since the fork) are checked
-against git's. `--root DIR` names the repository; the
-file in `at` is relative to it.
+Reads Rust, TypeScript, JavaScript, Python and Go itself; it needs no engine and
+no network. `alean facts at <file>:<line>` names the definitions enclosing one
+line, outermost first. `callers <symbol>` and `callees <symbol>` list the direct
+edges, sorted by path, line and name, with `defs` (definitions of that name).
+`pr-context <base>` lists every definition in each file changed since the merge
+base of `<base>` and HEAD, whether or not the definition itself changed; a
+deleted file has no rows. `base` is the merge base as a full hash. `--root DIR`
+names the repository; the file in `at` is relative to its top directory.
 
-Each call runs the verified engine once, from the repository root, with a 30 s
-limit and an 8 MiB output limit; past either, the engine's whole process group
-is killed. Its stderr is drained and never shown. Every field read from the
-engine is checked (schema, echoed argument, counts against rows, paths relative
-and inside the root); a failed check is `engine-output-unexpected`, never a
-partial answer, and no engine text reaches the result. An answer the engine
-paged, capped or trimmed is `truncated`. `symbol-not-found` means the engine
-found no definition, not that none exists. The facts describe the files on
-disk; `head` is the commit checked out, not a promise that the tree is clean.
+Edges are found by name: there is no type information. A call is joined with the
+definitions of that name in its own language (TypeScript and JavaScript are one).
+`ambiguous` is false only when there is exactly one such definition and the call
+has no receiver (`f()`, not `x.f()`). `callees` gives a call without a receiver or
+on the object itself (`self.f()`, `this.f()`) to the definitions in the same file
+when there are any, and only those then count. An import under another name
+(`a as b`) is not followed.
+`floor` is always true: a row can be missing, so no rows does not prove no calls.
 
-Reasons: `engine-missing`, `not-a-git-work-tree`, `git-failed: <message>`,
-`symbol-not-found`, `truncated`, `engine-timeout`, `engine-output-too-large`,
-`engine-failed: exit <code>`, `engine-output-unexpected`. A symbol or base that
-is empty, starts with `-` or holds a control character is a usage error. Exit 0
-known, 3 unknown, 2 usage error.
+The files are those git tracks, as they are on disk; `head` is the commit checked
+out, not a promise that the tree is clean. With `--rev COMMIT` they are the files
+of that commit, read from git's objects, and the work tree is neither read nor
+written. Left out are symlinks, files over 8 MiB, files that are not UTF-8, and
+Python files with more than 383 indent widths.
+
+Reasons: `not-a-git-work-tree`, `git-failed: <message>`, `symbol-not-found` (no
+definition found, not that none exists), `file-not-read` (`at` on a file that is
+missing, in another language or left out), `truncated` (30 s passed; never a
+partial answer). A symbol, base or commit that is empty, starts with `-` or holds
+a control character is a usage error. Exit 0 known, 3 unknown, 2 usage error.
 
 ### `alean engine status`
 

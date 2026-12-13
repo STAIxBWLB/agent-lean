@@ -1,19 +1,34 @@
-//! `alean facts`: checked facts from one engine run, always as `lean.facts/v1` JSON.
+//! `alean facts`: definitions and calls read from the source itself, always as `lean.facts/v1`
+//! JSON. Edges are found by name, so every count is a lower bound.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::io::Write;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
-use lean_engine::capture::FACTS_LIMITS;
-use lean_engine::facts::{Query, Status, check_value, parse_at};
-use lean_engine::{Context, PIN};
+use lean_code::{Def, FILE_SCOPE, File, Lang, read};
+use lean_core::delta::{Isolated, is_blob_mode, is_object_id, local_git, read_blobs};
+use lean_core::{MAX_FILE_BYTES, git_reason};
+use serde::Serialize;
+
+/// After this the answer is `truncated`.
+const LIMIT: Duration = Duration::from_secs(30);
+const THREADS: usize = 4;
 
 #[derive(Args)]
 pub struct FactsArgs {
     /// The repository; the current directory by default.
     #[arg(long, global = true, value_name = "DIR")]
     root: Option<PathBuf>,
+    /// Describe this commit instead of the files on disk.
+    #[arg(long, global = true, value_name = "COMMIT", value_parser = check_value, allow_hyphen_values = true)]
+    rev: Option<String>,
     #[command(subcommand)]
     verb: Verb,
 }
@@ -35,11 +50,119 @@ enum Verb {
         #[arg(value_name = "SYMBOL", value_parser = check_value, allow_hyphen_values = true)]
         symbol: String,
     },
-    /// The symbols changed since the merge base with BASE.
+    /// The symbols in the files changed since the merge base with BASE.
     PrContext {
         #[arg(value_name = "BASE", value_parser = check_value, allow_hyphen_values = true)]
         base: String,
     },
+}
+
+/// What the caller asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Query {
+    At { file: String, line: usize },
+    Callers(String),
+    Callees(String),
+    PrContext(String),
+}
+
+impl Query {
+    fn view(&self) -> QueryView {
+        let (verb, arg) = match self {
+            Query::At { file, line } => ("at", format!("{file}:{line}")),
+            Query::Callers(s) => ("callers", s.clone()),
+            Query::Callees(s) => ("callees", s.clone()),
+            Query::PrContext(s) => ("pr-context", s.clone()),
+        };
+        QueryView { verb, arg }
+    }
+}
+
+/// A value git could read as something else: empty, an option, or holding a control character.
+fn unsafe_value(v: &str) -> bool {
+    v.is_empty() || v.starts_with('-') || v.chars().any(char::is_control)
+}
+
+/// Parse `<file>:<line>`; the file is relative to the root, a leading `./` is dropped.
+fn parse_at(s: &str) -> Result<Query, String> {
+    let (file, line) = s.rsplit_once(':').ok_or("expected <file>:<line>")?;
+    let line: u32 = line
+        .parse()
+        .ok()
+        .filter(|l| *l > 0)
+        .ok_or("the line must be a number from 1")?;
+    let mut file = file;
+    while let Some(rest) = file.strip_prefix("./") {
+        file = rest;
+    }
+    let inside = Path::new(file)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    if unsafe_value(file) || !inside {
+        return Err("the file must be a path relative to the root, inside it".into());
+    }
+    Ok(Query::At {
+        file: file.to_string(),
+        line: line as usize,
+    })
+}
+
+/// Check a symbol, base or commit given by the caller.
+fn check_value(v: &str) -> Result<String, String> {
+    if unsafe_value(v) {
+        return Err(format!(
+            "'{}' is not accepted: empty, starting with '-' or holding a control character",
+            v.escape_default()
+        ));
+    }
+    Ok(v.to_string())
+}
+
+#[derive(Serialize)]
+struct QueryView {
+    verb: &'static str,
+    arg: String,
+}
+
+#[derive(Serialize)]
+struct Symbol {
+    name: String,
+    kind: &'static str,
+    path: String,
+    line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_line: Option<usize>,
+    ambiguous: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Known,
+    Unknown,
+}
+
+/// The `lean.facts/v1` contract.
+#[derive(Serialize)]
+struct Facts {
+    v: u32,
+    kind: &'static str,
+    query: QueryView,
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    root: String,
+    /// The commit of the work tree, or the one `--rev` names.
+    head: Option<String>,
+    engine: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbols: Option<Vec<Symbol>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    defs: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    floor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
 }
 
 pub fn run(args: FactsArgs) -> ExitCode {
@@ -49,9 +172,10 @@ pub fn run(args: FactsArgs) -> ExitCode {
         Verb::Callees { symbol } => Query::Callees(symbol),
         Verb::PrContext { base } => Query::PrContext(base),
     };
-    let ctx = Context::from_env();
-    let dir = args.root.unwrap_or_else(|| ctx.cwd.clone());
-    let f = lean_engine::facts::facts(&dir, &query, &PIN, &ctx, FACTS_LIMITS);
+    let dir = args
+        .root
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let f = facts(&dir, &query, args.rev.as_deref(), Instant::now() + LIMIT);
     let mut out = serde_json::to_string_pretty(&f).expect("facts serialize");
     out.push('\n');
     if std::io::stdout().write_all(out.as_bytes()).is_err() {
@@ -60,5 +184,558 @@ pub fn run(args: FactsArgs) -> ExitCode {
     match f.status {
         Status::Known => ExitCode::SUCCESS,
         Status::Unknown => ExitCode::from(3),
+    }
+}
+
+fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts {
+    let mut f = Facts {
+        v: 1,
+        kind: "lean.facts",
+        query: query.view(),
+        status: Status::Unknown,
+        reason: None,
+        root: dir.to_string_lossy().into_owned(),
+        head: None,
+        engine: concat!("native ", env!("CARGO_PKG_VERSION")),
+        symbols: None,
+        defs: None,
+        floor: None,
+        base: None,
+    };
+    match answer(dir, query, rev, until, &mut f) {
+        Ok(symbols) => {
+            f.status = Status::Known;
+            f.symbols = Some(symbols);
+        }
+        Err(reason) => {
+            // Past the limit any other failure, such as a reader cut short, is its effect.
+            let late = Instant::now() >= until;
+            f.reason = Some(if late { TRUNCATED.into() } else { reason });
+            (f.defs, f.floor) = (None, None);
+        }
+    }
+    f
+}
+
+const TRUNCATED: &str = "truncated";
+const NOT_FOUND: &str = "symbol-not-found";
+
+fn git_failed(stderr: &str) -> String {
+    let line = git_reason(stderr);
+    format!(
+        "git-failed: {}",
+        line.strip_prefix("fatal: ").unwrap_or(&line)
+    )
+}
+
+/// git in the user's repository. It may not take the index lock to store refreshed file times.
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = local_git(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(args)
+        .output()
+        .map_err(|_| "git-failed: git not found")?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    if err.contains("not a git repository") || err.contains("must be run in a work tree") {
+        return Err("not-a-git-work-tree".into());
+    }
+    Err(git_failed(&err))
+}
+
+/// The output without git's line end only: a path may end in whitespace.
+fn line(out: &[u8]) -> &[u8] {
+    out.strip_suffix(b"\n").unwrap_or(out)
+}
+
+fn commit(root: &Path, rev: &str) -> Result<String, String> {
+    let spec = format!("{rev}^{{commit}}");
+    let args = ["rev-parse", "--verify", "-q", "--end-of-options", &spec];
+    git(root, &args)
+        .ok()
+        .map(|id| String::from_utf8_lossy(line(&id)).into_owned())
+        .filter(|id| is_object_id(id))
+        .ok_or_else(|| format!("git-failed: {rev} is not a commit"))
+}
+
+/// Where the source comes from: the files on disk, or the blobs of one commit.
+enum Tree {
+    Disk,
+    Commit { id: String, git: Isolated },
+}
+
+struct Source {
+    path: String,
+    lang: Lang,
+    text: Arc<String>,
+}
+
+impl Tree {
+    fn commit(root: &Path, id: String) -> Result<Tree, String> {
+        let out = git(
+            root,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-object-format",
+                "--git-path",
+                "objects",
+            ],
+        )?;
+        let at = out.iter().position(|b| *b == b'\n');
+        let (format, objects) = out.split_at(at.ok_or("git-failed: no object format")?);
+        let objects = Path::new(OsStr::from_bytes(line(&objects[1..])));
+        let git = Isolated::new(objects, &String::from_utf8_lossy(format), root)
+            .map_err(|e| format!("git-failed: {e}"))?;
+        Ok(Tree::Commit { id, git })
+    }
+
+    /// The readable source files, of `only` when it is given, in git's order.
+    // ponytail: all of them are held in memory at once; stream them when a tree is too big for it.
+    fn sources(
+        &self,
+        root: &Path,
+        only: Option<&HashSet<Vec<u8>>>,
+        until: Instant,
+    ) -> Result<Vec<Source>, String> {
+        let known = |path: &[u8]| {
+            Lang::of(&String::from_utf8_lossy(path))
+                .filter(|_| only.is_none_or(|o| o.contains(path)))
+        };
+        match self {
+            Tree::Disk => {
+                let list = git(root, &["ls-files", "-z"])?;
+                let mut paths: Vec<&[u8]> = list
+                    .split(|b| *b == 0)
+                    .filter(|p| known(p).is_some())
+                    .collect();
+                paths.dedup(); // unmerged paths appear once per stage
+                each(&paths, until, |p| on_disk(root, p))
+            }
+            Tree::Commit { id, git } => {
+                let list = git
+                    .run(&["ls-tree", "-r", "-z", "--full-tree", id])
+                    .map_err(|e| git_failed(&e))?;
+                let mut files = Vec::new();
+                for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+                    let tab = entry.iter().position(|b| *b == b'\t');
+                    let (meta, path) = entry.split_at(tab.ok_or("git-failed: bad tree entry")?);
+                    let meta = String::from_utf8_lossy(meta);
+                    let mut meta = meta.split(' ');
+                    let (mode, blob) = (meta.next(), meta.nth(1));
+                    if let (Some(mode), Some(blob)) = (mode, blob)
+                        && is_blob_mode(mode)
+                        && let Some(lang) = known(&path[1..])
+                    {
+                        files.push((&path[1..], lang, blob.to_string()));
+                    }
+                }
+                let ids: BTreeSet<String> = files.iter().map(|f| f.2.clone()).collect();
+                let blobs: HashMap<String, Arc<String>> = read_blobs(git, &ids, Some(until))
+                    .map_err(|e| git_failed(&e))?
+                    .into_iter()
+                    .filter_map(|(id, b)| Some((id, Arc::new(String::from_utf8(b?).ok()?))))
+                    .collect();
+                Ok(files
+                    .into_iter()
+                    .filter_map(|(path, lang, id)| {
+                        Some(Source {
+                            path: String::from_utf8_lossy(path).into_owned(),
+                            lang,
+                            text: blobs.get(&id)?.clone(),
+                        })
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    /// The paths that differ from `base`.
+    fn changed(&self, root: &Path, base: &str) -> Result<HashSet<Vec<u8>>, String> {
+        let mut args = vec![
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-relative",
+            "--no-ext-diff",
+            "--no-textconv",
+            base,
+        ];
+        let out = match self {
+            Tree::Disk => {
+                args.push("--");
+                git(root, &args)?
+            }
+            Tree::Commit { id, git } => {
+                args.extend([id, "--"]);
+                git.run(&args).map_err(|e| git_failed(&e))?
+            }
+        };
+        Ok(out.split(|b| *b == 0).map(<[u8]>::to_vec).collect())
+    }
+}
+
+/// A regular file below `root`, reached through no symlink: git does not look behind one.
+fn on_disk(root: &Path, path: &[u8]) -> Option<Source> {
+    let rel = Path::new(OsStr::from_bytes(path));
+    let shown = String::from_utf8_lossy(path).into_owned();
+    let lang = Lang::of(&shown)?;
+    let full = root.join(rel);
+    let meta = std::fs::symlink_metadata(&full).ok()?;
+    let linked = || {
+        rel.ancestors()
+            .skip(1)
+            .any(|d| root.join(d).is_symlink() && d != Path::new(""))
+    };
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES || linked() {
+        return None;
+    }
+    Some(Source {
+        path: shown,
+        lang,
+        text: Arc::new(std::fs::read_to_string(full).ok()?),
+    })
+}
+
+/// Run `f` over the items on a few threads; the results keep the order of the items.
+fn each<'a, T: Sync, R: Send>(
+    items: &'a [T],
+    until: Instant,
+    f: impl Fn(&'a T) -> Option<R> + Sync,
+) -> Result<Vec<R>, String> {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads.min(THREADS).min(items.len()))
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        match items.get(i) {
+                            Some(item) if Instant::now() < until => {
+                                out.extend(f(item).map(|r| (i, r)));
+                            }
+                            _ => return out,
+                        }
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("a reader thread panicked"))
+            .collect()
+    });
+    if Instant::now() >= until {
+        return Err(TRUNCATED.into());
+    }
+    done.sort_by_key(|(i, _)| *i);
+    Ok(done.into_iter().map(|(_, r)| r).collect())
+}
+
+fn word(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80
+}
+
+/// Whether the text holds one of `names` as a whole word. With `defs`, one right after a dot does
+/// not count: only JavaScript defines a name there (`exports.x = ...`).
+fn holds(text: &str, names: &HashSet<&str>, defs: bool) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if !word(b[i]) {
+            i += 1;
+            continue;
+        }
+        let at = i;
+        while i < b.len() && word(b[i]) {
+            i += 1;
+        }
+        if names.contains(&text[at..i]) && !(defs && at > 0 && b[at - 1] == b'.') {
+            return true;
+        }
+    }
+    false
+}
+
+/// A file that was read, with the family of its language.
+type Read<'a> = (&'a str, Lang, File);
+
+/// Read the files that hold one of `names`; with `defs` their definitions only.
+fn holding<'a>(
+    sources: &'a [Source],
+    names: &HashSet<&str>,
+    defs: bool,
+    until: Instant,
+) -> Result<Vec<Read<'a>>, String> {
+    // The last word of a name that is more than a word, such as `#x`.
+    let words: HashSet<&str> = names
+        .iter()
+        .map(|n| {
+            n.rsplit(|c: char| c.is_ascii() && !word(c as u8))
+                .next()
+                .unwrap_or(n)
+        })
+        .collect();
+    each(sources, until, |s| {
+        if !holds(&s.text, &words, defs && s.lang != Lang::Js) {
+            return None;
+        }
+        let file = read(s.lang, &s.text, !defs, until)?;
+        Some((s.path.as_str(), s.lang.family(), file))
+    })
+}
+
+/// Rows by path, line, name and kind. Of two edges to one row the clearer one counts.
+#[derive(Default)]
+struct Rows(BTreeMap<(String, usize, String, &'static str), Symbol>);
+
+impl Rows {
+    fn add(&mut self, path: &str, def: Option<&Def>, ambiguous: bool) {
+        let row = symbol(path, def, ambiguous);
+        self.0
+            .entry((row.path.clone(), row.line, row.name.clone(), row.kind))
+            .and_modify(|r| r.ambiguous &= ambiguous)
+            .or_insert(row);
+    }
+}
+
+/// The row of a definition, or of the file scope.
+fn symbol(path: &str, def: Option<&Def>, ambiguous: bool) -> Symbol {
+    Symbol {
+        name: def.map_or(FILE_SCOPE.1, |d| &d.name).into(),
+        kind: def.map_or(FILE_SCOPE.0, |d| d.kind),
+        path: path.into(),
+        line: def.map_or(1, |d| d.line),
+        end_line: None,
+        ambiguous,
+    }
+}
+
+fn answer(
+    dir: &Path,
+    query: &Query,
+    rev: Option<&str>,
+    until: Instant,
+    f: &mut Facts,
+) -> Result<Vec<Symbol>, String> {
+    if let Query::At { file, .. } = query
+        && let Some(lang) = Lang::of(file)
+    {
+        // Make the language's query ready while git runs: it is most of the time `at` takes.
+        std::thread::spawn(move || read(lang, "", false, until));
+    }
+    // One run for both, since a start of git is a fifth of the time `at` may take. Without a
+    // commit the second line is left out.
+    let args = [
+        "rev-parse",
+        "--show-toplevel",
+        "--revs-only",
+        "HEAD^{commit}",
+    ];
+    let out = git(dir, &args)?;
+    let top = line(&out);
+    let cut = top.iter().rposition(|b| *b == b'\n');
+    let (top, head) = cut
+        .and_then(|i| Some((&top[..i], std::str::from_utf8(&top[i + 1..]).ok()?)))
+        .filter(|(_, id)| is_object_id(id))
+        .map_or((top, None), |(top, id)| (top, Some(id)));
+    let root = Path::new(OsStr::from_bytes(top));
+    if root.as_os_str().is_empty() {
+        return Err("not-a-git-work-tree".into());
+    }
+    f.root = root.to_string_lossy().into_owned();
+    let tree = match rev {
+        None => {
+            f.head = head.map(str::to_string);
+            Tree::Disk
+        }
+        Some(rev) => {
+            let id = commit(root, rev)?;
+            f.head = Some(id.clone());
+            Tree::commit(root, id)?
+        }
+    };
+    let mut rows = Rows::default();
+    match query {
+        Query::At { file, line } => return at(root, &tree, file, *line, until),
+        Query::PrContext(base) => {
+            let head = f
+                .head
+                .as_deref()
+                .ok_or("git-failed: HEAD is not a commit")?;
+            let fork = git(root, &["merge-base", &commit(root, base)?, head])
+                .ok()
+                .map(|id| String::from_utf8_lossy(self::line(&id)).into_owned())
+                .filter(|id| is_object_id(id))
+                .ok_or_else(|| {
+                    let head = rev.unwrap_or("HEAD");
+                    format!("git-failed: no merge base of {base} and {head}")
+                })?;
+            let changed = tree.changed(root, &fork)?;
+            f.base = Some(fork);
+            let sources = tree.sources(root, Some(&changed), until)?;
+            let files = each(&sources, until, |s| {
+                Some((s.path.as_str(), read(s.lang, &s.text, true, until)?))
+            })?;
+            for (path, file) in &files {
+                if file.calls.iter().any(|c| c.inside.is_none()) {
+                    rows.add(path, None, false);
+                }
+                for d in &file.defs {
+                    rows.add(path, Some(d), false);
+                }
+            }
+        }
+        Query::Callers(name) | Query::Callees(name) => {
+            let sources = tree.sources(root, None, until)?;
+            let files = holding(&sources, &HashSet::from([name.as_str()]), false, until)?;
+            let mut defs: HashMap<Lang, usize> = HashMap::new();
+            for (_, lang, file) in &files {
+                let here = file.defs.iter().filter(|d| d.name == *name).count();
+                *defs.entry(*lang).or_default() += here;
+            }
+            let all = defs.values().sum();
+            if all == 0 {
+                return Err(NOT_FOUND.into());
+            }
+            (f.defs, f.floor) = (Some(all), Some(true));
+            if matches!(query, Query::Callers(_)) {
+                for (path, lang, file) in files.iter().filter(|(_, lang, _)| defs[lang] > 0) {
+                    for c in file.calls.iter().filter(|c| c.name == *name) {
+                        let from = c.inside.map(|i| &file.defs[i]);
+                        rows.add(path, from, defs[lang] > 1 || c.receiver);
+                    }
+                }
+            } else {
+                callees(name, &sources, &files, until, &mut rows)?;
+            }
+        }
+    }
+    Ok(rows.0.into_values().collect())
+}
+
+fn at(
+    root: &Path,
+    tree: &Tree,
+    file: &str,
+    line: usize,
+    until: Instant,
+) -> Result<Vec<Symbol>, String> {
+    let source = match tree {
+        Tree::Disk => on_disk(root, file.as_bytes()),
+        Tree::Commit { .. } => {
+            let only = HashSet::from([file.as_bytes().to_vec()]);
+            tree.sources(root, Some(&only), until)?.pop()
+        }
+    };
+    let read = source.and_then(|s| read(s.lang, &s.text, false, until));
+    let chain: Vec<Symbol> = read
+        .ok_or("file-not-read")?
+        .defs
+        .iter()
+        .filter(|d| (d.line..=d.end_line).contains(&line))
+        .map(|d| Symbol {
+            end_line: Some(d.end_line),
+            ..symbol(file, Some(d), false)
+        })
+        .collect();
+    if chain.is_empty() {
+        return Err(NOT_FOUND.into());
+    }
+    Ok(chain)
+}
+
+/// The definitions that the calls inside `name` point at.
+fn callees(
+    name: &str,
+    sources: &[Source],
+    files: &[Read],
+    until: Instant,
+    rows: &mut Rows,
+) -> Result<(), String> {
+    // Names to look for in every file of the language, and whether each call has a receiver.
+    let mut elsewhere: HashMap<(Lang, &str), bool> = HashMap::new();
+    for (path, lang, file) in files {
+        let mut named: HashMap<&str, Vec<&Def>> = HashMap::new();
+        // Whether each definition is one of `name`, or inside one.
+        let mut within = Vec::with_capacity(file.defs.len());
+        let mut reach = 0;
+        for d in &file.defs {
+            named.entry(&d.name).or_default().push(d);
+            if d.name == name {
+                reach = reach.max(d.span.end);
+            }
+            within.push(d.span.end <= reach);
+        }
+        for c in file
+            .calls
+            .iter()
+            .filter(|c| c.inside.is_some_and(|i| within[i]))
+        {
+            // Without a receiver, or on the object itself, the file's own definition is meant.
+            match named.get(c.name.as_str()) {
+                Some(here) if !c.receiver || c.own => {
+                    for d in here {
+                        rows.add(path, Some(d), here.len() > 1 || c.receiver);
+                    }
+                }
+                _ => {
+                    let only = elsewhere.entry((*lang, &c.name)).or_insert(c.receiver);
+                    *only &= c.receiver;
+                }
+            }
+        }
+    }
+    let names = elsewhere.keys().map(|(_, name)| *name).collect();
+    let files = holding(sources, &names, true, until)?;
+    let mut count: HashMap<(Lang, &str), usize> = HashMap::new();
+    for (_, lang, file) in &files {
+        for d in &file.defs {
+            *count.entry((*lang, &d.name)).or_default() += 1;
+        }
+    }
+    for (path, lang, file) in &files {
+        for d in &file.defs {
+            let name = (*lang, d.name.as_str());
+            if let Some(receiver) = elsewhere.get(&name) {
+                rows.add(path, Some(d), *receiver || count[&name] > 1);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_arguments() {
+        assert_eq!(
+            parse_at("./src/a.rs:12"),
+            Ok(Query::At {
+                file: "src/a.rs".into(),
+                line: 12
+            })
+        );
+        assert!(parse_at("src/a.rs").is_err());
+        assert!(parse_at("src/a.rs:0").is_err());
+        assert!(parse_at("../a.rs:1").is_err());
+        assert!(parse_at("/etc/passwd:1").is_err());
+        assert!(parse_at("--x:1").is_err());
+    }
+
+    #[test]
+    fn values() {
+        assert!(check_value("loadConfig").is_ok());
+        assert!(check_value("Type::method").is_ok());
+        assert!(check_value("--mcp").is_err());
+        assert!(check_value("").is_err());
+        assert!(check_value("a\nb").is_err());
     }
 }

@@ -4,7 +4,6 @@
 //! or file names another engine or pin. The data directory and `PATH` are only searched.
 
 pub mod capture;
-pub mod facts;
 pub mod install;
 pub mod quality;
 

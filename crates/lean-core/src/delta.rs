@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -221,7 +222,7 @@ impl Delta {
 /// repository, global or system configuration, no attributes from the work tree,
 /// `info/attributes`, `core.attributesFile` or the system, no replace refs and no lazy
 /// fetch from a promisor remote. Removed on drop.
-struct Isolated {
+pub struct Isolated {
     dir: PathBuf,
     objects: PathBuf,
     /// The top of the work tree: the calls run there, so git itself resolves a relative
@@ -231,7 +232,7 @@ struct Isolated {
 }
 
 impl Isolated {
-    fn new(objects: &Path, format: &str, root: &Path) -> Result<Self, String> {
+    pub fn new(objects: &Path, format: &str, root: &Path) -> Result<Self, String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let nanos = std::time::SystemTime::now()
@@ -306,7 +307,7 @@ impl Isolated {
         c
     }
 
-    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    pub fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let out = self
             .command()
             .args(args)
@@ -339,15 +340,15 @@ fn is_partial_clone(objects: &Path) -> bool {
     })
 }
 
-fn is_object_id(s: &str) -> bool {
+pub fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The rev-parse call, in the user's repository: no lazy fetch from a promisor remote and no
-/// replace refs, so a revision resolves from the local, committed history only.
-fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
-    let out = Command::new("git")
-        .env("LC_ALL", "C")
+/// git in the user's repository: no lazy fetch from a promisor remote and no replace refs, so it
+/// answers from the local, committed history only.
+pub fn local_git(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.env("LC_ALL", "C")
         .env("GIT_NO_LAZY_FETCH", "1")
         // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
         // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
@@ -356,10 +357,12 @@ fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, Strin
         .env("GIT_GRAFT_FILE", NULL_DEVICE)
         .env_remove("GIT_REPLACE_REF_BASE")
         .arg("-C")
-        .arg(dir)
-        .args(GIT_CONFIG)
-        .args(args)
-        .output()?;
+        .arg(dir);
+    c
+}
+
+fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
+    let out = local_git(dir).args(GIT_CONFIG).args(args).output()?;
     Ok(if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -379,7 +382,7 @@ struct Raw {
     old_path: Option<String>,
 }
 
-fn is_blob_mode(mode: &str) -> bool {
+pub fn is_blob_mode(mode: &str) -> bool {
     mode == "100644" || mode == "100755"
 }
 
@@ -400,7 +403,7 @@ enum Side<'a> {
 type ManifestSides<'a> = Vec<(&'a str, Side<'a>, Side<'a>)>;
 
 /// Blob content by object id; `None` for a blob over `MAX_FILE_BYTES`, which is not kept.
-type Blobs = BTreeMap<String, Option<Vec<u8>>>;
+pub type Blobs = BTreeMap<String, Option<Vec<u8>>>;
 
 /// Parse the `-z` output of `diff --raw --numstat`: raw records, then numstat records.
 fn parse_diff(out: &[u8]) -> Result<(Vec<Raw>, Vec<Counts>), String> {
@@ -462,8 +465,13 @@ fn parse_diff(out: &[u8]) -> Result<(Vec<Raw>, Vec<Counts>), String> {
 }
 
 /// Read blobs by object id through one `git cat-file --batch`. The request is written from
-/// its own thread so neither pipe can fill while the other waits.
-fn read_blobs(git: &Isolated, ids: &BTreeSet<String>) -> Result<Blobs, String> {
+/// its own thread so neither pipe can fill while the other waits. A blob over
+/// [`MAX_FILE_BYTES`] is `None`. Reading stops with an error at `until`.
+pub fn read_blobs(
+    git: &Isolated,
+    ids: &BTreeSet<String>,
+    until: Option<Instant>,
+) -> Result<Blobs, String> {
     let mut out = BTreeMap::new();
     if ids.is_empty() {
         return Ok(out);
@@ -490,6 +498,10 @@ fn read_blobs(git: &Isolated, ids: &BTreeSet<String>) -> Result<Blobs, String> {
     let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut failure = None;
     for id in ids {
+        if until.is_some_and(|u| Instant::now() >= u) {
+            failure = Some("the time limit was reached".to_string());
+            break;
+        }
         let mut header = String::new();
         if !matches!(reader.read_line(&mut header), Ok(n) if n > 0) {
             failure = Some("cat-file ended early".to_string());
@@ -846,7 +858,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             ids.insert(r.new_id.clone());
         }
     }
-    let blobs = match read_blobs(&git, &ids) {
+    let blobs = match read_blobs(&git, &ids, None) {
         Ok(b) => b,
         Err(e) => return partial_hint(d.git_failed(&e), objects, base, head),
     };

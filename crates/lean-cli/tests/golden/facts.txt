@@ -1,0 +1,178 @@
+# rs: at src/main.rs:6
+src/main.rs:4-10 method run
+
+# rs: callers remote, defs 1
+other.rs:6 method shared ?
+src/main.rs:4 method run
+src/main.rs:15 fn helper
+src/main.rs:19 var READY
+
+# rs: callers helper, defs 1
+src/main.rs:4 method run
+
+# rs: callers shared, defs 2
+src/main.rs:4 method run ?
+
+# rs: callers step, defs 1
+src/main.rs:4 method run ?
+
+# rs: callees run, defs 1
+other.rs:1 fn remote
+other.rs:3 fn shared ?
+other.rs:6 method shared ?
+src/main.rs:12 method step ?
+src/main.rs:15 fn helper
+
+# rs: callees shared, defs 2
+other.rs:1 fn remote ?
+
+# rs: pr-context BASE
+src/main.rs:1 cls Job
+src/main.rs:4 method run
+src/main.rs:12 method step
+src/main.rs:15 fn helper
+src/main.rs:19 var READY
+
+# ts: at src/main.ts:6
+src/main.ts:3-13 cls Job
+src/main.ts:4-10 method run
+
+# ts: callers remote, defs 1
+other.ts:3 fn shared
+src/main.ts:1 modscope <file-scope>
+src/main.ts:4 method run
+src/main.ts:15 fn helper
+
+# ts: callers helper, defs 1
+src/main.ts:4 method run
+
+# ts: callers shared, defs 2
+src/main.ts:4 method run ?
+
+# ts: callers step, defs 1
+src/main.ts:4 method run ?
+
+# ts: callees run, defs 1
+other.ts:1 fn remote
+other.ts:3 fn shared ?
+other.ts:8 method shared ?
+src/main.ts:12 method step ?
+src/main.ts:15 fn helper
+
+# ts: callees shared, defs 2
+other.ts:1 fn remote
+
+# ts: pr-context BASE
+src/main.ts:1 modscope <file-scope>
+src/main.ts:3 cls Job
+src/main.ts:4 method run
+src/main.ts:12 method step
+src/main.ts:15 fn helper
+
+# js: at src/main.js:6
+src/main.js:3-13 cls Job
+src/main.js:4-10 method run
+
+# js: callers remote, defs 1
+other.js:3 fn shared ?
+src/main.js:1 modscope <file-scope>
+src/main.js:4 method run
+src/main.js:15 fn helper
+
+# js: callers helper, defs 1
+src/main.js:4 method run
+
+# js: callers shared, defs 2
+src/main.js:4 method run ?
+
+# js: callers step, defs 1
+src/main.js:4 method run ?
+
+# js: callees run, defs 1
+other.js:1 fn remote
+other.js:3 fn shared ?
+other.js:8 method shared ?
+src/main.js:12 method step ?
+src/main.js:15 fn helper
+
+# js: callees shared, defs 2
+other.js:1 fn remote ?
+
+# js: pr-context BASE
+src/main.js:1 modscope <file-scope>
+src/main.js:3 cls Job
+src/main.js:4 method run
+src/main.js:12 method step
+src/main.js:15 fn helper
+
+# py: at src/main.py:7
+src/main.py:4-13 cls Job
+src/main.py:5-10 fn run
+
+# py: callers remote, defs 1
+other.py:5 fn shared
+src/main.py:1 modscope <file-scope>
+src/main.py:5 fn run
+src/main.py:16 fn helper
+
+# py: callers helper, defs 1
+src/main.py:5 fn run
+
+# py: callers shared, defs 2
+src/main.py:5 fn run ?
+
+# py: callers step, defs 1
+src/main.py:5 fn run ?
+
+# py: callees run, defs 1
+other.py:1 fn remote
+other.py:5 fn shared ?
+other.py:10 fn shared ?
+src/main.py:12 fn step ?
+src/main.py:16 fn helper
+
+# py: callees shared, defs 2
+other.py:1 fn remote
+
+# py: pr-context BASE
+src/main.py:1 modscope <file-scope>
+src/main.py:4 cls Job
+src/main.py:5 fn run
+src/main.py:12 fn step
+src/main.py:16 fn helper
+
+# go: at src/main.go:7
+src/main.go:5-11 method run
+
+# go: callers remote, defs 1
+other.go:7 fn shared
+src/main.go:5 method run
+src/main.go:15 fn helper
+src/main.go:19 var ready
+
+# go: callers helper, defs 1
+src/main.go:5 method run
+
+# go: callers shared, defs 2
+src/main.go:5 method run ?
+
+# go: callers step, defs 1
+src/main.go:5 method run ?
+
+# go: callees run, defs 1
+other.go:5 fn remote
+other.go:7 fn shared ?
+other.go:11 method shared ?
+src/main.go:13 method step ?
+src/main.go:15 fn helper
+
+# go: callees shared, defs 2
+other.go:5 fn remote
+
+# go: pr-context BASE
+src/main.go:3 struct Job
+src/main.go:5 method run
+src/main.go:13 method step
+src/main.go:15 fn helper
+src/main.go:19 var ready
+

@@ -5,7 +5,7 @@ use std::fs;
 use std::process::Command;
 use std::time::Duration;
 
-use lean_engine::capture::{FACTS_LIMITS, Limits, Outcome, capture};
+use lean_engine::capture::{Limits, Outcome, QUALITY_LIMITS, capture};
 
 #[test]
 fn the_group_is_killed_with_no_kill_on_path() {
@@ -24,7 +24,7 @@ fn the_group_is_killed_with_no_kill_on_path() {
         cmd,
         Limits {
             time: Duration::from_millis(500),
-            ..FACTS_LIMITS
+            ..QUALITY_LIMITS
         },
     );
     assert_eq!(o, Outcome::Timeout);

@@ -1,8 +1,11 @@
-//! `alean facts` arguments, exit codes and the JSON shape without an engine.
+//! `alean facts`: each verb in each language against a golden list, the files on disk and a
+//! commit, the `unknown` answers, and the arguments. No engine is on the PATH of these runs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
@@ -15,6 +18,26 @@ impl Dir {
         fs::create_dir_all(&p).unwrap();
         Dir(p.canonicalize().unwrap())
     }
+
+    /// A new git repository.
+    fn repo(name: &str) -> Self {
+        let d = Dir::new(name);
+        git(&d.0, &["init", "-q"]);
+        d
+    }
+
+    fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+        let p = self.0.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    /// Commit everything and return the commit id.
+    fn commit(&self) -> String {
+        git(&self.0, &["add", "-A"]);
+        git(&self.0, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        git(&self.0, &["rev-parse", "HEAD"])
+    }
 }
 
 impl Drop for Dir {
@@ -23,8 +46,21 @@ impl Drop for Dir {
     }
 }
 
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "commit.gpgsign=false", "-c", "user.name=t"])
+        .args(["-c", "user.email=t@example.com", "-c", "core.hooksPath="])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 /// Run with an empty data directory and a PATH holding only git, so no engine is found.
-fn alean(dir: &Path, data: &Path, args: &[&str]) -> Output {
+fn alean(dir: &Path, args: &[&str]) -> Output {
     let git = Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
@@ -32,84 +68,269 @@ fn alean(dir: &Path, data: &Path, args: &[&str]) -> Output {
     let git = String::from_utf8(git.stdout).unwrap();
     let git_dir = Path::new(git.trim()).parent().unwrap().to_path_buf();
     Command::new(BIN)
+        .arg("facts")
         .args(args)
         .current_dir(dir)
-        .env("XDG_DATA_HOME", data)
+        .env("XDG_DATA_HOME", dir.join("no-data"))
         .env("PATH", git_dir)
-        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            std::env::temp_dir().canonicalize().unwrap(),
+        )
         .output()
         .unwrap()
 }
 
-fn json(o: &Output) -> serde_json::Value {
+fn json(o: &Output) -> Value {
     serde_json::from_slice(&o.stdout).unwrap()
+}
+
+fn known(dir: &Path, args: &[&str]) -> Value {
+    let o = alean(dir, args);
+    let v = json(&o);
+    assert_eq!(o.status.code(), Some(0), "{args:?}: {v}");
+    assert_eq!(v["status"], "known");
+    v
+}
+
+fn reason(dir: &Path, args: &[&str]) -> String {
+    let o = alean(dir, args);
+    let v = json(&o);
+    assert_eq!(o.status.code(), Some(3), "{args:?}: {v}");
+    assert_eq!(v["status"], "unknown");
+    for absent in ["symbols", "defs", "floor"] {
+        assert!(v.get(absent).is_none(), "{args:?}: {v}");
+    }
+    v["reason"].as_str().unwrap().to_string()
+}
+
+/// One line for each row: place, kind, name and whether it is ambiguous.
+fn rows(v: &Value) -> Vec<String> {
+    let row = |s: &Value| {
+        let end = s.get("end_line").map_or(String::new(), |e| format!("-{e}"));
+        let sure = if s["ambiguous"] == true { " ?" } else { "" };
+        let text = |k: &str| s[k].as_str().unwrap().to_string();
+        let (path, kind, name) = (text("path"), text("kind"), text("name"));
+        format!("{path}:{}{end} {kind} {name}{sure}", s["line"])
+    };
+    v["symbols"].as_array().unwrap().iter().map(row).collect()
+}
+
+/// `BLESS=1 cargo test -p lean-cli --test facts` writes the list again: read its diff.
+#[test]
+fn each_verb_in_each_language() {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let mut list = String::new();
+    for ext in ["rs", "ts", "js", "py", "go"] {
+        let d = Dir::repo(ext);
+        let (main, other) = (format!("main.{ext}"), format!("other.{ext}"));
+        let source = fs::read_to_string(golden.join("repo").join(&main)).unwrap();
+        d.write(&other, fs::read(golden.join("repo").join(&other)).unwrap());
+        let base = d.commit();
+        d.write(&format!("src/{main}"), &source);
+        let head = d.commit();
+
+        let inside = source.lines().position(|l| l.contains("other.step"));
+        let at = format!("src/{main}:{}", inside.unwrap() + 1);
+        let queries = [
+            ("at", &*at),
+            ("callers", "remote"),
+            ("callers", "helper"),
+            ("callers", "shared"),
+            ("callers", "step"),
+            ("callees", "run"),
+            ("callees", "shared"),
+            ("pr-context", &*base),
+        ];
+        let answers = |dir: &Path, rev: &[&str]| {
+            let mut list = String::new();
+            for (verb, arg) in queries {
+                let v = known(dir, &[&[verb, arg], rev].concat());
+                assert_eq!(v["v"], 1);
+                assert_eq!(v["kind"], "lean.facts");
+                assert_eq!(v["query"]["verb"], verb);
+                assert_eq!(v["query"]["arg"], arg);
+                assert_eq!(v["head"], head);
+                assert_eq!(v["root"], d.0.to_str().unwrap());
+                let engine = format!("native {}", env!("CARGO_PKG_VERSION"));
+                assert_eq!(v["engine"], engine);
+                let edges = verb.starts_with("call");
+                assert_eq!(v.get("floor"), edges.then_some(&Value::Bool(true)));
+                assert_eq!(v.get("defs").is_some(), edges);
+                let pr = verb == "pr-context";
+                assert_eq!(v.get("base"), pr.then_some(&Value::String(base.clone())));
+                let arg = if pr { "BASE" } else { arg };
+                let defs = v
+                    .get("defs")
+                    .map_or(String::new(), |n| format!(", defs {n}"));
+                list += &format!("# {ext}: {verb} {arg}{defs}\n{}\n\n", rows(&v).join("\n"));
+            }
+            list
+        };
+        let disk = answers(&d.0, &[]);
+        // The same answers for the commit, whatever the work tree, the index and HEAD hold now,
+        // and from a directory below the root.
+        git(&d.0, &["rm", "-rq", "--cached", "."]);
+        d.write(&format!("src/{main}"), "remote(\n");
+        git(&d.0, &["update-ref", "-d", "HEAD"]);
+        assert_eq!(disk, answers(&d.0.join("src"), &["--rev", &head]));
+        list += &disk;
+    }
+    let file = golden.join("facts.txt");
+    if std::env::var_os("BLESS").is_some() {
+        fs::write(&file, &list).unwrap();
+    }
+    assert_eq!(list, fs::read_to_string(&file).unwrap());
+}
+
+#[test]
+fn the_files_on_disk() {
+    let d = Dir::repo("disk");
+    d.write("a.rs", "fn a() {}\n");
+    d.write("gone.rs", "fn gone() { a(); }\n");
+    d.write("moved.rs", "fn moved() {}\n");
+    d.write("한글 이름.rs", "fn b() {\n    a();\n}\n");
+    let base = d.commit();
+    git(&d.0, &["mv", "moved.rs", "new place.rs"]);
+    fs::remove_file(d.0.join("gone.rs")).unwrap();
+    d.write("a.rs", "fn a() {}\nfn unsaved() {}\n");
+    d.write("staged.rs", "fn staged() { a(); }\n");
+    git(&d.0, &["add", "staged.rs"]);
+    d.write("untracked.rs", "fn untracked() { a(); }\n");
+    // Git does not look behind a link, and neither does a fact.
+    std::os::unix::fs::symlink("untracked.rs", d.0.join("link.rs")).unwrap();
+    git(&d.0, &["add", "link.rs"]);
+
+    assert_eq!(
+        rows(&known(&d.0, &["pr-context", &base])),
+        [
+            "a.rs:1 fn a",
+            "a.rs:2 fn unsaved",
+            "new place.rs:1 fn moved",
+            "staged.rs:1 fn staged"
+        ]
+    );
+    assert_eq!(
+        rows(&known(&d.0, &["callers", "a"])),
+        ["staged.rs:1 fn staged", "한글 이름.rs:1 fn b"]
+    );
+    assert_eq!(
+        rows(&known(&d.0, &["callers", "a", "--rev", "HEAD"])),
+        ["gone.rs:1 fn gone", "한글 이름.rs:1 fn b"]
+    );
+    // A file named by its path is read, tracked or not.
+    let v = known(&d.0, &["at", "./untracked.rs:1"]);
+    assert_eq!(v["query"]["arg"], "untracked.rs:1");
+    assert_eq!(reason(&d.0, &["at", "link.rs:1"]), "file-not-read");
+    // No changed file, no rows.
+    let v = known(&d.0, &["pr-context", "HEAD", "--rev", "HEAD"]);
+    assert!(rows(&v).is_empty());
+}
+
+#[test]
+fn an_edge_stays_in_its_language() {
+    let d = Dir::repo("languages");
+    d.write("a.rs", "fn a() {\n    shared();\n    script();\n}\n");
+    d.write("b.rs", "fn shared() {}\n");
+    d.write(
+        "c.py",
+        "def shared():\n    pass\n\ndef d():\n    shared()\n",
+    );
+    d.write("e.js", "function script() {}\n");
+    d.write("f.tsx", "export const g = () => script();\n");
+    d.commit();
+    let v = known(&d.0, &["callers", "shared"]);
+    assert_eq!(v["defs"], 2);
+    assert_eq!(rows(&v), ["a.rs:1 fn a", "c.py:4 fn d"]);
+    assert_eq!(rows(&known(&d.0, &["callers", "script"])), ["f.tsx:1 fn g"]);
+    assert_eq!(rows(&known(&d.0, &["callees", "a"])), ["b.rs:1 fn shared"]);
+    assert_eq!(rows(&known(&d.0, &["callees", "g"])), ["e.js:1 fn script"]);
+}
+
+#[test]
+fn many_files_give_one_order() {
+    let d = Dir::repo("order");
+    for i in 0..60 {
+        d.write(&format!("f{i:02}.py"), format!("def g{i}():\n    a()\n"));
+    }
+    d.write("a.py", "def a():\n    pass\n");
+    d.commit();
+    let want: Vec<String> = (0..60).map(|i| format!("f{i:02}.py:1 fn g{i}")).collect();
+    for _ in 0..5 {
+        assert_eq!(rows(&known(&d.0, &["callers", "a"])), want);
+    }
+}
+
+#[test]
+fn unknown_answers() {
+    let d = Dir::repo("unknown");
+    d.write("a.rs", "\nfn a() {}\n");
+    d.write("a.txt", "a\n");
+    d.write("latin.py", b"def b(): pass # \xe9\n");
+    d.write("big.js", vec![b' '; 8 * 1024 * 1024 + 1]);
+    let indents: String = (0..400).map(|i| format!("{}x\n", " ".repeat(i))).collect();
+    d.write("deep.py", format!("def c(): pass\n{indents}"));
+    // No commit yet: the files are still read, and `head` is null.
+    let v = known(&d.0, &["at", "a.rs:2"]);
+    assert_eq!(v["head"], Value::Null);
+    assert_eq!(
+        reason(&d.0, &["pr-context", "HEAD"]),
+        "git-failed: HEAD is not a commit"
+    );
+    d.commit();
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        let reason = |args: &[&str]| reason(&d.0, &[args, rev].concat());
+        for file in ["a.txt", "latin.py", "big.js", "deep.py", "none.rs"] {
+            assert_eq!(reason(&["at", &format!("{file}:1")]), "file-not-read");
+        }
+        assert_eq!(reason(&["at", "a.rs:1"]), "symbol-not-found");
+        assert_eq!(reason(&["at", "a.rs:9"]), "symbol-not-found");
+        for name in ["b", "c", "nothing", "Type.a"] {
+            assert_eq!(reason(&["callers", name]), "symbol-not-found");
+            assert_eq!(reason(&["callees", name]), "symbol-not-found");
+        }
+        assert_eq!(
+            reason(&["pr-context", "nope"]),
+            "git-failed: nope is not a commit"
+        );
+    }
+    assert_eq!(
+        reason(&d.0, &["callers", "a", "--rev", "HEAD:a.rs"]),
+        "git-failed: HEAD:a.rs is not a commit"
+    );
+    // A history of its own has no merge base.
+    let tree = git(&d.0, &["write-tree"]);
+    let alone = git(&d.0, &["commit-tree", "-m", "alone", &tree]);
+    assert_eq!(
+        reason(&d.0, &["pr-context", &alone]),
+        format!("git-failed: no merge base of {alone} and HEAD")
+    );
+
+    let o = Dir::new("outside");
+    for args in [&["callees", "f"][..], &["callees", "f", "--rev", "HEAD"]] {
+        assert_eq!(reason(&o.0, args), "not-a-git-work-tree");
+    }
+    // --root names the repository from elsewhere.
+    let v = known(&o.0, &["--root", d.0.to_str().unwrap(), "at", "a.rs:2"]);
+    assert_eq!(v["root"], d.0.to_str().unwrap());
 }
 
 #[test]
 fn usage_errors_exit_2() {
     let d = Dir::new("usage");
     for args in [
-        &["facts", "callers", "--mcp"][..],
-        &["facts", "callees", ""],
-        &["facts", "pr-context", "--output=x"],
-        &["facts", "at", "a.rs"],
-        &["facts", "at", "../a.rs:3"],
-        &["facts", "at", "a.rs:0"],
-        &["facts", "nope", "x"],
+        &["callers", "--mcp"][..],
+        &["callees", ""],
+        &["pr-context", "--output=x"],
+        &["callers", "a", "--rev", "--all"],
+        &["callers", "a", "--rev", ""],
+        &["at", "a.rs"],
+        &["at", "../a.rs:3"],
+        &["at", "a.rs:0"],
+        &["nope", "x"],
     ] {
-        let o = alean(&d.0, &d.0, args);
+        let o = alean(&d.0, args);
         assert_eq!(o.status.code(), Some(2), "{args:?}");
         assert!(o.stdout.is_empty(), "{args:?}");
     }
-}
-
-#[test]
-fn without_an_engine_the_answer_is_unknown() {
-    let d = Dir::new("missing");
-    let repo = d.0.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    assert!(
-        Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["init", "-q"])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let o = alean(
-        &repo,
-        &d.0.join("data"),
-        &["facts", "callers", "loadConfig"],
-    );
-    assert_eq!(o.status.code(), Some(3));
-    let v = json(&o);
-    assert_eq!(v["kind"], "lean.facts");
-    assert_eq!(v["v"], 1);
-    assert_eq!(v["status"], "unknown");
-    assert_eq!(v["reason"], "engine-missing");
-    assert_eq!(v["query"]["verb"], "callers");
-    assert_eq!(v["query"]["arg"], "loadConfig");
-    assert_eq!(v["engine"], serde_json::Value::Null);
-    assert_eq!(v["head"], serde_json::Value::Null);
-    assert!(v.get("symbols").is_none());
-
-    // --root names the repository from elsewhere.
-    let o = alean(
-        &d.0,
-        &d.0.join("data"),
-        &["facts", "--root", repo.to_str().unwrap(), "at", "./a.rs:3"],
-    );
-    let v = json(&o);
-    assert_eq!(v["reason"], "engine-missing");
-    assert_eq!(v["query"]["arg"], "a.rs:3");
-    assert_eq!(v["root"], repo.to_str().unwrap());
-}
-
-#[test]
-fn outside_a_repository() {
-    let d = Dir::new("outside");
-    let o = alean(&d.0, &d.0.join("data"), &["facts", "callees", "f"]);
-    assert_eq!(o.status.code(), Some(3));
-    assert_eq!(json(&o)["reason"], "not-a-git-work-tree");
 }
