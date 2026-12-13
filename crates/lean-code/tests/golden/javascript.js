@@ -58,3 +58,6 @@ other.exports.notExported = () => two();
 class Builds { #Made; make() { new this.Widget(); new ns.Widget(); new this.ns.Widget(); new this.#Made(); } }
 function Tags() { return <My-card><_Foo /><$Bar>x</$Bar><My-row /></My-card>; }
 function uBy(x) { j01.call(x, 1); j01?.apply(x, []); x.j02.call(x); j01.bind(x); }
+const pairA = () => one(), pairB = () => two();
+var pairC = () => one(),
+  pairD = function () { two(); };

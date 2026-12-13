@@ -218,7 +218,7 @@ struct Piece {
 enum Held {
     /// Rust as far as anyone can tell.
     Code,
-    /// Of `matches!`: an expression, then a pattern.
+    /// Of `matches!`: an expression, then a pattern; of `assert_matches!` then also a message.
     Arm,
     /// Of `asm!`: operands such as `in(reg) f()`.
     Asm,
@@ -241,6 +241,8 @@ struct Text {
     whole: String,
     before: usize,
     tree: Tree,
+    /// Where in the piece the part begins that is to be read apart from this one.
+    rest: Option<usize>,
 }
 
 /// So many macros or brackets in one another are read as code, deeper ones as bare tokens: each
@@ -308,6 +310,7 @@ fn around(parser: &mut Parser, [start, held, end]: [&str; 3], until: Instant) ->
         whole,
         before,
         tree,
+        rest: None,
     })
 }
 
@@ -357,12 +360,20 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
             }
         }
     }
+    commas.retain(|c| *c < end);
     // The last comma that leaves code on both sides: one before it is in the `<..>` of the
     // expression, one after it in that of a guard.
-    for comma in commas.into_iter().filter(|c| *c < end).rev().take(DEPTH) {
-        let arm = [&held[..comma], "{", &held[comma + 1..end]].concat();
-        let text = around(parser, ["fn f(){match ", &arm, "=>{}}}"], until)?;
+    let alone = commas.iter().rev().map(|comma| (*comma, end));
+    // Or a message follows: the pattern ends at the first comma that leaves code before it.
+    let told = (1..commas.len()).flat_map(|i| {
+        let to = commas[i];
+        commas[..i].iter().rev().map(move |comma| (*comma, to))
+    });
+    for (comma, to) in alone.take(DEPTH).chain(told.take(DEPTH)) {
+        let arm = [&held[..comma], "{", &held[comma + 1..to]].concat();
+        let mut text = around(parser, ["fn f(){match ", &arm, "=>{}}}"], until)?;
         if !text.tree.root_node().has_error() {
+            text.rest = (to < end).then_some(to + 1);
             return Some(Some(text));
         }
     }
@@ -522,8 +533,11 @@ fn token_calls(
                 if let Some(how) = how.filter(|_| !operand) {
                     found.push(piece.found(n, before, how));
                 }
-            } else if first == b'(' && !text(last[0]).ends_with([')', ']', '?']) {
-                // Not what a call is given: `f(self).g()`.
+            } else if first == b'('
+                && !text(last[0]).ends_with([')', ']', '?'])
+                && !last[0].is_some_and(|n| n.kind().ends_with("_literal"))
+            {
+                // Not what a call is given: `f(self).g()`, `x.0(self).g()`.
                 stands_for = held_self(parser, n, whole, until).unwrap_or(n);
             }
             let called = by_macro.map_or("", |(n, _)| text(Some(n)));
@@ -706,6 +720,14 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             1..=DEPTH => as_code(&mut parser, held, piece.held, until)?,
             _ => None,
         };
+        if let Some(rest) = text.as_ref().and_then(|text| text.rest) {
+            todo.push(Piece {
+                at: piece.at.start + rest..piece.at.end,
+                row: piece.row + held[..rest].matches('\n').count(),
+                depth: piece.depth,
+                held: Held::Code,
+            });
+        }
         let (code, before, tree) = match &text {
             _ if piece.depth == 0 => (src, 0, &file),
             Some(text) => (text.whole.as_str(), text.before, &text.tree),

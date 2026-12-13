@@ -77,6 +77,10 @@ def 102-102 cls Builds
 def 102-102 method make
 def 103-103 fn uBy
 def 104-104 fn uAwait
+def 105-105 fn pairA
+def 105-105 fn pairB
+def 106-106 fn pairC
+def 106-106 fn pairD
 call 32 plain memo in -
 call 33 plain memo in WRAPPED
 call 71 plain t01 in uPlain
@@ -117,3 +121,7 @@ call 104 own j02 in uAwait
 call 104 plain j01 in uAwait
 call 104 plain j01 in uAwait
 call 104 own j02 in uAwait
+call 105 plain one in pairA
+call 105 plain two in pairB
+call 106 plain one in pairC
+call 106 plain two in pairD

@@ -46,6 +46,10 @@ def 58-58 cls Builds
 def 58-58 method make
 def 59-59 fn Tags
 def 60-60 fn uBy
+def 61-61 fn pairA
+def 61-61 fn pairB
+def 62-62 fn pairC
+def 63-63 fn pairD
 call 35 plain j01 in uPlain
 call 36 recv j02 in uMethod
 call 37 plain J03 in uNew
@@ -75,3 +79,7 @@ call 60 plain j01 in uBy
 call 60 recv apply in uBy
 call 60 recv call in uBy
 call 60 recv bind in uBy
+call 61 plain one in pairA
+call 61 plain two in pairB
+call 62 plain one in pairC
+call 63 plain two in pairD

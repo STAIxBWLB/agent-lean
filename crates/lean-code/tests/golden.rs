@@ -233,6 +233,15 @@ fn a_macro_gives_its_calls_and_no_patterns() {
         ("matches!(a(), P(_) if b::<A, B>())", "matches a b"),
         ("m!(matches!(a(), P(_),/**/), b())", "m matches a b"),
         (
+            "assert_matches!(a::<A, B>(), P(_, x) | Q(_),\n\"{} {}\",\nb(), m!(c()),)",
+            "assert_matches a b m c",
+        ),
+        (
+            "assert_matches!(a(), P(x) if b(), \"\")",
+            "assert_matches a b",
+        ),
+        ("assert_matches!(a(), P(x) => b(x))", "assert_matches a b"),
+        (
             "json!({\"a\": std::matches!(a(), P(_),/**/)})",
             "json matches a",
         ),
@@ -255,10 +264,11 @@ fn the_object_itself_where_a_macro_holds_no_code() {
         x[0](self).f(), m!(self).g(), f::<T>(self).h(), (self as T + 1).i(), (-self).j(),
         <T<Self> as U>::k(), (*self).x.l(), f(x)(self).m(), <Vec<Self>>::n(),
         1 < Self::X && f::<T>(), <T>::o(), (self as i32 * 2).p(), (self as i32 & 1).q(),
-        (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t(), #g(self).u(), $g(self).v(), #g::<T>(self).w()";
+        (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t(), #g(self).u(), $g(self).v(), #g::<T>(self).w(),
+        x.0(self).x(), x.0.1(self).y()";
     for (held, is_own, names) in [
         (own, true, "abcdefghijklmno"),
-        (other, false, "abcdefghijklmnopqrstuvw"),
+        (other, false, "abcdefghijklmnopqrstuvwxy"),
     ] {
         let src = format!("fn f(&self) {{ json!({{\"x\": [=> {held}]}}); }}");
         let file = read(Lang::Rust, &src, true);
