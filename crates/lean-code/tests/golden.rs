@@ -313,6 +313,47 @@ fn a_macro_gives_its_calls_and_no_patterns() {
 }
 
 #[test]
+fn a_name_in_a_macro_where_no_expression_can_be() {
+    let deep = format!(
+        "m!(=> {}recv(a()) -> x => b(){})",
+        "[".repeat(12),
+        "]".repeat(12)
+    );
+    for (held, calls) in [
+        (
+            "select! { recv(r()) -> v => f(v), send(s, g()) /* x */ -> _ => { h() } }",
+            "select r f g h",
+        ),
+        ("m!(=> recv(), x.recv(), recv)", "m recv recv"),
+        (&deep, "m a b"),
+        ("m! { @case (a()) $b, @list::of(c()), d() }", "m a of c d"),
+        ("m!(Kind; Ptr(0) Ref(0 1) Unit Last(0))", "m"),
+        ("m!(=> a() as T, b() else, c(), d())", "m a b c d"),
+        ("m!(=> one(repeats: 1, with: a()), two(b()))", "m a two b"),
+        ("m!(=> Getter(Span, Option<String>))", "m"),
+        ("m!(tokio::fs::write(&str, Vec<u8>): Send)", "m write"),
+        (
+            "m!(=> f($($ty,)* 1), g(#a #b), $x h(), #x i())",
+            "m f g h i",
+        ),
+        ("m!(=> #(#a)* f(), $($b)* g())", "m f g"),
+        ("asm!(\"\", in(reg) f(), out(reg) g() => _)", "asm f g"),
+        ("let p: Pat = parse_quote!(Some(_) | None)", "parse_quote"),
+        (
+            "let p: Box<syn::Pat> = syn::parse_quote!(Some(false) | None)",
+            "parse_quote",
+        ),
+        ("let e: Expr = parse_quote!(a() | b)", "parse_quote a"),
+    ] {
+        assert_eq!(
+            called(Lang::Rust, &format!("fn f() {{ {held}; }}")),
+            calls,
+            "{held}"
+        );
+    }
+}
+
+#[test]
 fn the_object_itself_where_a_macro_holds_no_code() {
     let own = "(self).a(), (*self).b(), (&mut *self).c(), (self as &dyn T).d(), ((*self)).e(),
         (*self /* x */).f::<T>(), !(*self).g(), <Self as T>::h(), <Self>::i(), <Self as A<B>>::j(),
@@ -585,6 +626,14 @@ fn the_patterns_of_the_engine() {
                 ),
                 (
                     "const Sub = Base.extend(\"Other\", { m() {} })",
+                    "method:m >extend",
+                ),
+                (
+                    "const Sub = Base.extend(\"Sub\\nOther\", { m() {} })",
+                    "method:m >extend",
+                ),
+                (
+                    "const Sub = Base.extend(\"Other\\nSub\", { m() {} })",
                     "method:m >extend",
                 ),
                 ("const both = merge.extend({}, Sub)", ">extend"),

@@ -197,15 +197,18 @@ fn python_enum(class: Node, src: &str) -> bool {
     })
 }
 
-/// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last.
+/// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last; `Never`
+/// takes back what was found at the same place.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum How {
     Plain,
     Receiver,
     Own,
+    Never,
 }
 
 /// A called name, by its place in the file.
+#[derive(Clone)]
 struct Found {
     at: Range<usize>,
     line: usize,
@@ -218,6 +221,8 @@ struct Piece {
     row: usize,
     depth: usize,
     held: Held,
+    /// The name these brackets follow. It is called only if they hold what a call can be given.
+    call: Option<Found>,
 }
 
 /// What the brackets of a macro hold.
@@ -276,6 +281,7 @@ impl Piece {
             row: self.row + n.start_position().row,
             depth: self.depth + 1,
             held,
+            call: None,
         }
     }
 
@@ -454,6 +460,18 @@ fn held_self<'t>(
     (n.kind() == "self").then_some(n)
 }
 
+/// Rust: whether a macro is to give a pattern: `let p: Pat = parse_quote!(Some(_) | None)`, where
+/// the same tokens could be an expression.
+fn for_pattern(tokens: Node, src: &str) -> bool {
+    let of = tokens.parent().and_then(|call| call.parent());
+    let of = of.filter(|n| n.kind() == "let_declaration");
+    of.and_then(|n| n.child_by_field_name("type"))
+        .is_some_and(|n| {
+            let name = src[n.byte_range()].trim_start_matches("Box<");
+            name.trim_end_matches('>').rsplit("::").next() == Some("Pat")
+        })
+}
+
 /// Rust: whether a token can be a name. The grammar has some names for keywords: `T::default()`.
 fn rust_name(n: &Node) -> bool {
     matches!(n.kind(), "identifier" | "default" | "union" | "gen")
@@ -511,9 +529,12 @@ fn fn_trait(name: &str) -> bool {
 
 /// Rust: the names before a "(" or "!" in what a macro holds and is no Rust code, such as
 /// `json!({"a": f()})`. Left out are declarations, attributes, words the grammar takes for names,
-/// interpolated names (`$f`, `#f`) and what stands before `=`, `in` or `=>` as a pattern. What its
-/// brackets hold goes to `todo`, to be tried as code again.
-// ponytail: names only; here a pattern that no such token follows still counts as a call.
+/// interpolated names (`$f`, `#f`), what stands before `=`, `in` or `=>` as a pattern, and a name
+/// where no expression can be: after `@`, before `->`, or beside another operand, as in
+/// `select!(recv(r) -> v => f())` and `m!(Pair(0 1) Unit)`. What its brackets hold goes to `todo`,
+/// to be tried as code again.
+// ponytail: names only; a pattern or a variant that nothing of this gives away, as `B(Span)` in
+// `m!((a, false, B(Span)))`, still counts as a call. Telling them apart needs the macro's rules.
 fn token_calls(
     parser: &mut Parser,
     src: &str,
@@ -538,6 +559,8 @@ fn token_calls(
     let (mut pattern, mut bound): (Option<(usize, usize)>, bool) = (None, false);
     // After `fn`, `struct` and `enum`: the next bracket holds parameters, fields or variants.
     let mut declares = false;
+    // The name whose brackets just ended, and those of the brackets around this token.
+    let (mut just, mut around): (Option<Found>, Vec<Option<Found>>) = (None, Vec::new());
     let text = |n: Option<Node>| n.map_or("", |n| &whole[n.byte_range()]);
     // The token `i` back, when it can name a function; no `How` for an interpolated name.
     let name = |last: &[Option<_>; 5], i: usize| {
@@ -545,8 +568,13 @@ fn token_calls(
         let n: Node = last[i].filter(rust_name)?;
         // `$self` is whatever the macro is given.
         let given = matches!(text(last.get(i + 3).copied().flatten()), "$" | "#");
+        let operand = last[i + 1].is_some_and(|n| match n.kind() {
+            "token_tree" => by.ends_with(')') && piece.held != Held::Asm,
+            kind => kind == "identifier" && !rust_word(by) && !matches!(of, "$" | "#"),
+        });
         let how = match (of, by) {
-            (_, "$" | "#") => None,
+            (_, "$" | "#" | "@") => None,
+            _ if operand => None,
             ("self", ".") | ("Self", "::") if !given => Some(How::Own),
             (_, "." | "::") => Some(How::Receiver),
             _ => Some(How::Plain),
@@ -565,6 +593,7 @@ fn token_calls(
         let group = matches!(n.kind(), "token_tree" | "token_repetition");
         let mut enter = false;
         let mut stands_for = n;
+        let mut call = None;
         if group && declares {
             declares = false;
         } else if group {
@@ -584,6 +613,9 @@ fn token_calls(
                     );
                 if let Some(how) = how.filter(|_| !operand) {
                     found.push(piece.found(n, before, how));
+                    call = by_macro
+                        .is_none()
+                        .then(|| piece.found(n, before, How::Never));
                 }
             } else if first == b'(' && !last[0].is_some_and(called) {
                 // Not what a call is given: `f(self).g()`, `x.0(self).g()`, `m!{}(self).g()`.
@@ -596,11 +628,21 @@ fn token_calls(
             if let Some(held) = Held::by(of).filter(|_| !attribute) {
                 enter = piece.depth >= DEPTH;
                 if !enter {
-                    todo.push(piece.inner(n, before, held));
+                    // `tokio::fs::write(&str, Vec<u8>)` names a function all the same.
+                    let plain = by_name().is_some_and(|(_, how)| how == Some(How::Plain));
+                    let call = call.clone().filter(|_| plain);
+                    todo.push(Piece {
+                        call,
+                        ..piece.inner(n, before, held)
+                    });
                 }
             }
         } else if !n.kind().ends_with("_comment") {
             let token = text(Some(n));
+            let operand = n.kind() == "identifier" && !rust_word(token);
+            if operand || token == "->" || n.kind().ends_with("_literal") {
+                found.extend(just.take());
+            }
             declares = token != ";" && (declares || matches!(token, "fn" | "struct" | "enum"));
             let block = text(last[0]).ends_with('}');
             let ends = match token {
@@ -657,14 +699,17 @@ fn token_calls(
                 _ => None,
             };
             last = [Some(stands_for), last[0], last[1], last[2], last[3]];
+            just = call;
         }
         if enter && at.goto_first_child() {
+            around.push(just.take());
             continue;
         }
         while !at.goto_next_sibling() {
             if !at.goto_parent() || at.node() == tokens {
                 return Some(());
             }
+            just = around.pop().flatten();
         }
     }
     None
@@ -807,13 +852,14 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         row: 0,
         depth: 0,
         held: Held::Code,
+        call: None,
     }];
     while let Some(piece) = todo.pop() {
         if late(until).is_break() {
             return None;
         }
         let held = &src[piece.at.clone()];
-        if piece.depth > 0 && !held.contains(['(', '!']) {
+        if piece.depth > 0 && piece.call.is_none() && !held.contains(['(', '!']) {
             continue; // no call in it
         }
         let text = match piece.depth {
@@ -826,12 +872,15 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 row: piece.row + held[..part.start].matches('\n').count(),
                 depth: piece.depth,
                 held: Held::Code,
+                call: None,
             });
         }
         let (code, before, tree) = match &text {
             _ if piece.depth == 0 => (src, 0, &file),
             Some(text) => (text.whole.as_str(), text.before, &text.tree),
             None => {
+                // With `$` or `#` in it, it is no more than the pattern of some code.
+                called.extend(piece.call.clone().filter(|_| !held.contains(['$', '#'])));
                 token_calls(&mut parser, src, &piece, until, &mut called, &mut todo)?;
                 continue;
             }
@@ -874,6 +923,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 let own = object.is_some_and(|o| itself(lang, o, code));
                 called.push(piece.found(n, before, if own { How::Own } else { how }));
             }
+            let tokens =
+                tokens.filter(|n| !of.starts_with("parse_quote") || !for_pattern(*n, code));
             if let (Some(n), Some(held)) = (tokens, Held::by(of)) {
                 todo.push(piece.inner(n, before, held));
             }
@@ -918,6 +969,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     called.retain(|c| !c.at.is_empty() && !word(c));
     called.sort_by_key(|c| (c.at.start, std::cmp::Reverse(c.how)));
     called.dedup_by_key(|c| c.at.start);
+    called.retain(|c| c.how != How::Never);
     // Definitions nest, so a stack of the open ones gives the innermost.
     let (mut open, mut next): (Vec<usize>, usize) = (Vec::new(), 0);
     let calls = called
