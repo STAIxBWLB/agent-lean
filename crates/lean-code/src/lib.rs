@@ -286,9 +286,11 @@ impl Piece {
     }
 
     /// Where `at`, in the text this piece is read as, is in the file. A string left open runs on
-    /// into the code put around the piece, so both ends stop at the piece's own.
+    /// into the code put around the piece, and the parser's repair may take in what is before it, so
+    /// both ends stay in the piece.
     fn place(&self, at: Range<usize>, before: usize) -> Range<usize> {
-        let place = |i: usize| (self.at.start + i - before).min(self.at.end);
+        let (from, to) = (self.at.start, self.at.end);
+        let place = |i: usize| (from + i).saturating_sub(before).clamp(from, to);
         place(at.start)..place(at.end)
     }
 
@@ -331,9 +333,10 @@ fn around(parser: &mut Parser, [start, held, end]: [&str; 3], until: Instant) ->
     })
 }
 
-/// What a macro holds, as bare tokens: a bracket of them.
+/// What a macro holds, as bare tokens: a bracket of them. The line end is for a comment that a
+/// file left unfinished ends with.
 fn as_tokens(parser: &mut Parser, held: &str, until: Instant) -> Option<Text> {
-    around(parser, ["fn f(){m!{", held, "}}"], until)
+    around(parser, ["fn f(){m!{", held, "\n}}"], until)
 }
 
 impl Text {
@@ -369,8 +372,10 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
     if let Some(bracket) = tokens.bracket() {
         let mut walk = bracket.walk();
         let last = tokens.before + held.len();
-        let inside = |n: &Node| n.start_byte() < last;
-        for n in bracket.children(&mut walk).skip(1).take_while(inside) {
+        // Where the parser repairs a string left open, this is no bracket but all there is.
+        let children = bracket.children(&mut walk);
+        let inside = children.skip_while(|n| n.start_byte() < tokens.before);
+        for n in inside.take_while(|n| n.start_byte() < last) {
             if n.kind() == "," {
                 commas.push(n.start_byte() - tokens.before);
             } else if !n.is_extra() {
@@ -469,6 +474,31 @@ fn for_pattern(tokens: Node, src: &str) -> bool {
         .is_some_and(|n| {
             let name = src[n.byte_range()].trim_start_matches("Box<");
             name.trim_end_matches('>').rsplit("::").next() == Some("Pat")
+        })
+}
+
+/// Rust: whether a name is one of a variant or a struct, going by its first letter.
+fn constructor(name: &str) -> bool {
+    name.trim_start_matches("r#")
+        .starts_with(|c: char| c.is_uppercase())
+}
+
+/// Rust: whether a list holds a `_` where only a pattern does: `Some(_)`, `Ok(Vis::Public(_))`.
+/// Looks only so many brackets deep: it is asked again for each bracket.
+fn wild(list: Node, src: &str, depth: usize) -> bool {
+    let mut walk = list.walk();
+    depth > 0
+        && list.named_children(&mut walk).any(|n| match n.kind() {
+            "identifier" => &src[n.byte_range()] == "_",
+            "tuple_expression" | "reference_expression" => wild(n, src, depth - 1),
+            "call_expression" => {
+                let of = n.child_by_field_name("function");
+                let of = of.map(|f| f.child_by_field_name("name").unwrap_or(f));
+                of.is_some_and(|f| constructor(&src[f.byte_range()]))
+                    && n.child_by_field_name("arguments")
+                        .is_some_and(|n| wild(n, src, depth - 1))
+            }
+            _ => false,
         })
 }
 
@@ -885,6 +915,16 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 continue;
             }
         };
+        // `[..]` was put around a list.
+        if let Some(call) = &piece.call
+            && constructor(&src[call.at.clone()])
+            && let Some(list) = tree
+                .root_node()
+                .descendant_for_byte_range(before - 1, before)
+            && list.parent().is_some_and(|list| wild(list, code, DEPTH))
+        {
+            called.push(call.clone());
+        }
         let mut check = |_: &QueryCursorState| late(until);
         let mut matches = cursor.matches_with_options(
             query,
@@ -896,12 +936,20 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             let (mut name, mut def) = (Vec::new(), None);
             let (mut call, mut object) = (None, None);
             let (mut tokens, mut of, mut index) = (None, "", None);
+            let mut made = None;
             for c in m.captures() {
                 match names[c.index as usize] {
                     "name" => name.push(c.node),
                     "call" => call = Some((c.node, How::Plain)),
                     "recv" => call = Some((c.node, How::Receiver)),
                     "object" => object = Some(c.node),
+                    "made" => made = Some(c.node),
+                    "given" => {
+                        let made = made.filter(|n| constructor(&code[n.byte_range()]));
+                        if let Some(n) = made.filter(|_| wild(c.node, code, DEPTH)) {
+                            called.push(piece.found(n, before, How::Never));
+                        }
+                    }
                     "tokens" => tokens = Some(c.node),
                     "index" => index = Some(c.node),
                     "of" => {

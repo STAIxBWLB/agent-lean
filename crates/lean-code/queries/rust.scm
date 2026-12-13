@@ -21,6 +21,8 @@
 ; `Self::f()`, `<Self as T>::f()`; in `self::f()` the path is a module.
 (call_expression function: (scoped_identifier path: [(identifier) (bracketed_type)] @object name: (identifier) @recv))
 (call_expression function: (generic_function function: (scoped_identifier path: [(identifier) (bracketed_type)] @object name: (identifier) @recv)))
+; `Some(_)` is a pattern: in a macro, or before the `=` of an assignment.
+(call_expression function: [(identifier) @made (scoped_identifier name: (identifier) @made)] arguments: (arguments) @given)
 (macro_invocation macro: (identifier) @call)
 (macro_invocation macro: (scoped_identifier name: (identifier) @recv))
 ; A macro's arguments and body hold tokens, no syntax: `read` reads them as texts of their own.

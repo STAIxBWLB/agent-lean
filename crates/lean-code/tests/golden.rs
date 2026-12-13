@@ -110,6 +110,16 @@ fn a_syntax_error_leaves_the_rest() {
     assert!(read(Lang::Go, "", true).defs.is_empty());
     // A comment that never ends, in what a macro holds.
     read(Lang::Rust, "m!($r#(>}.$t/*1)", true);
+    // Macros cut off at any place, as in a file someone is still writing.
+    for src in [
+        "fn f() { matches!(x() // TODO\n}",
+        "fn f() { matches!(x(), \"a, b\", r#\"c\"#) }",
+        "fn f() { m!(=> x() /* a */, matches!(y() /* b */, Some(_)), [z('c')] // d\n) }",
+    ] {
+        for to in 0..=src.len() {
+            read(Lang::Rust, &src[..to], true);
+        }
+    }
     // Names that are not ASCII, and a file that is not code at all.
     assert_eq!(
         read(Lang::Python, "def 이름(): 호출()\n", true).calls[0].name,
@@ -344,6 +354,19 @@ fn a_name_in_a_macro_where_no_expression_can_be() {
             "parse_quote",
         ),
         ("let e: Expr = parse_quote!(a() | b)", "parse_quote a"),
+        (
+            "parse2(quote!(Some(_)), quote!(Some(value)))",
+            "parse2 quote quote Some",
+        ),
+        (
+            "m!(\"a\", Ok(Vis::Public(_)), Pair((a(), &_), 1), f(_), Ok(g(_)), Some(|_| h()))",
+            "m a f Ok g Some h",
+        ),
+        (
+            "m!(=> Some(_), Ok(V::P(_)), f(_), Some(a(_)))",
+            "m f Some a",
+        ),
+        ("(a, Some(_)) = b()", "b"),
     ] {
         assert_eq!(
             called(Lang::Rust, &format!("fn f() {{ {held}; }}")),
