@@ -20,9 +20,10 @@ claude plugin install alean@agent-lean
 ```
 
 The plugin holds no binary and downloads nothing by itself. Until `alean` is
-installed, a new session shows the one command to run, `sh "<plugin
-directory>/install.sh"`. After that the rules are given to each session and each
-subagent, the agent's shell finds `alean`, and three skills are available:
+installed, each new session says so. Ask the agent to run `alean version`; it
+prints the one command to run in your terminal. After that the rules are given to
+each session and each subagent, the agent's shell finds `alean`, and three skills
+are available:
 
 | Skill | What it does |
 | --- | --- |
