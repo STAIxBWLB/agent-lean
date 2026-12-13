@@ -9,15 +9,21 @@ case $alean in /*) ;; *) echo "not an absolute path: $alean" >&2; exit 2 ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # None of the caller's git settings: GIT_DIR of a hook would put the commits below in its repository.
-# shellcheck disable=SC2046 # a list of variable names
-unset $(git rev-parse --local-env-vars)
+git_env=$(git rev-parse --local-env-vars)
+# shellcheck disable=SC2086 # a list of variable names
+unset $git_env GIT_TEMPLATE_DIR
 export HOME="$work" XDG_CONFIG_HOME="$work/config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # No engine: not in a data directory, and alean's PATH holds git only.
 export XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
 mkdir "$work/bin" "$work/repo"
-printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v git)" >"$work/bin/git"
+SMOKE_GIT=$(command -v git)
+case $SMOKE_GIT in /*) ;; *) SMOKE_GIT=$PWD/$SMOKE_GIT ;; esac
+export SMOKE_GIT
+# shellcheck disable=SC2016 # for the wrapper to expand
+printf '%s\n' '#!/bin/sh' 'exec "$SMOKE_GIT" "$@"' >"$work/bin/git"
 chmod 755 "$work/bin/git"
 run() { PATH="$work/bin" "$alean" "$@"; }
+git() { "$SMOKE_GIT" "$@"; }
 cd "$work/repo"
 
 commit() {

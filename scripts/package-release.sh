@@ -33,9 +33,8 @@ export COPYFILE_DISABLE=1
 
 mkdir "$work/pack"
 install -m 755 "$binary" "$work/pack/alean"
-notices="$("$project/scripts/notices.py" "$target")"
-printf '%s\n%s\n' "$(cat "$project/LICENSE")" "$notices" >"$work/pack/LICENSE"
-chmod 644 "$work/pack/LICENSE"
+install -m 644 "$project/LICENSE" "$work/pack/LICENSE"
+"$project/scripts/notices.py" "$target" >>"$work/pack/LICENSE"
 
 stem="alean-$tag-$target"
 # No builder's user name in the archive. bsdtar would also store extended attributes that

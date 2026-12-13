@@ -11,6 +11,7 @@ The sample depends on the commit only.
 """
 
 import json
+import pathlib
 import random
 import subprocess
 import sys
@@ -27,7 +28,7 @@ other = Counter()
 
 def git(repo, *args):
     run = subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True)
-    return run.stdout.decode()
+    return run.stdout.decode(errors="replace")
 
 
 def facts(alean, repo, verb, arg):
@@ -46,6 +47,15 @@ def rows(answer):
         name = s["name"].replace("::", ".").rsplit(".", 1)[-1]
         found.append((s["path"], s["line"], s["kind"], name))
     return found
+
+
+def line_count(path):
+    """0 for what is no regular file, which `alean` skips; its answers name the other skipped files."""
+    if path.is_symlink() or not path.is_file():
+        print(f"  not sampled: {path}")
+        return 0
+    data = path.read_bytes()
+    return data.count(b"\n") + (data[-1:] not in (b"", b"\n"))
 
 
 def failed(side, query, answer):
@@ -78,16 +88,15 @@ def compare(pool, old, new, repo):
     files = [f for f in git(repo, "ls-files", "-z").split("\0") if f.endswith(EXTENSIONS)]
 
     # at: the innermost definition of sampled lines.
+    sizes = {f: line_count(pathlib.Path(repo, f)) for f in files}
     lines = set()
     # A small repository can have fewer lines than that.
     for _ in range(20 * LINES if files else 0):
         if len(lines) == LINES:
             break
         f = pick.choice(files)
-        with open(f"{repo}/{f}", encoding="utf-8") as text:
-            size = len(text.readlines())
-        if size:
-            lines.add(("at", f"{f}:{pick.randint(1, size)}"))
+        if sizes[f]:
+            lines.add(("at", f"{f}:{pick.randint(1, sizes[f])}"))
     answers = [a for a in both(pool, old, new, repo, sorted(lines))
                if not failed("engine", a[0], a[1]) | failed("native", a[0], a[2])]
     inner = lambda a: rows(a)[-1] if "symbols" in a else a["reason"]  # outermost first

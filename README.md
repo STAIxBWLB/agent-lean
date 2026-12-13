@@ -48,9 +48,10 @@ alean engine install
 ```
 
 `alean rw` and `alean delta --quality` run ripwire, which the archive does not
-hold; without it they exit 3 and name this command, except that a quality report
-already in the cache is still shown. On Linux the engine needs
-glibc 2.28 or later, and on x64 a CPU with x86-64-v3 (AVX2).
+hold; without it they exit 3 and say what to do: this command, or first a data
+directory outside the current repository. A quality report already in the cache
+is still shown. On Linux the engine needs glibc 2.28 or later, and on x64 a CPU
+with x86-64-v3 (AVX2).
 
 ### What the installer does
 
@@ -215,7 +216,7 @@ scripts are not installed. A mismatch removes what was unpacked and exits 1.
 `rw` runs the verified engine with the arguments unchanged: its output, exit
 code and signals are the engine's own. The server modes (`--mcp`, `--lsp`,
 `--listen`) are refused with exit 2; `alean` runs the engine one-shot only. Without a
-verified engine it prints the install command and exits 3.
+verified engine it prints what to do, as a rule the install command, and exits 3.
 
 ### `alean block` and `alean hook`
 
