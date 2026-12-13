@@ -389,6 +389,27 @@ fn a_name_in_a_macro_where_no_expression_can_be() {
             "m f Some a",
         ),
         ("(a, Some(_)) = b()", "b"),
+        ("(Wrap(n), _) = b(); P { x: Wrap(n) } = c()", "b c"),
+        ("Wrap(n) = w; f(x)[i] = g(); Wrap(n)", "f g Wrap"),
+        (
+            "quote!(__other(_serde::#private::de::Content<'de>),)",
+            "quote",
+        ),
+        (
+            "quote!(_serde::#private::Ok(__Field::__other(__value)))",
+            "quote Ok __other",
+        ),
+        ("quote!(f(#(#args),*), g(#x), #y::h(1))", "quote f g h"),
+        ("quote!(any(not(#a), #b)); m!(all(a()))", "quote m all a"),
+        ("m!(=> any(h(), b()), &'a (A, B), f())", "m any h b f"),
+        (
+            "macro_rules! space { ($(Rights($len:expr)),*) => { 1 } } space!(Rights(s.len()), Rights(1)); core::space!(Rights(s.len()))",
+            "space len space len",
+        ),
+        (
+            "macro_rules! space { ($(Rights($len:expr)),*) => { 1 } } m!(=> space!(Rights(s.len()))); Rights(1)",
+            "m space len Rights",
+        ),
     ] {
         assert_eq!(
             called(Lang::Rust, &format!("fn f() {{ {held}; }}")),
@@ -474,6 +495,7 @@ fn an_index_is_a_type_argument_only_when_it_can_be_a_type() {
         ("k.id", false),
         ("*k.id", false),
         ("(k.id)", false),
+        ("k.Read | k.Write", false),
         ("C.int", true),
         ("p.T, int", true),
         ("[]p.T", true),
