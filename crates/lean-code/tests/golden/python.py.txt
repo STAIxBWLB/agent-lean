@@ -58,6 +58,11 @@ def 111-111 var typed
 def 112-112 fn made
 def 117-117 var abc
 def 117-117 var zed
+def 120-128 cls Held
+def 123-123 var HELD
+def 124-124 var held_too
+def 126-126 fn held_by
+def 131-132 cls NotHeld
 call 40 plain dec in -
 call 66 plain p01 in u_plain
 call 67 recv p02 in u_method
@@ -73,3 +78,4 @@ call 101 plain one in -
 call 103 plain two in -
 call 112 plain one in made
 call 117 plain one in zed
+call 123 recv auto in HELD

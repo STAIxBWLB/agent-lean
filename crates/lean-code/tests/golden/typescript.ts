@@ -100,3 +100,5 @@ const castTwice = (() => 1) as unknown as Handler;
 const castNone = (() => 1);
 
 class Builds { #Made: any; make() { new this.Widget(); new ns.Widget(); new this.ns.Widget(); new this.#Made(); } }
+function uBy(x) { j01.call(x, 1); j01?.apply(x, []); x.j02.call(x); j01.bind(x); }
+async function uAwait(x) { await j01<T>(1); await x.j02<T>(1); await this.j02<T>(1); !j01<T>(1); !await j01<T>(1); !await this.j02<T>(1); }

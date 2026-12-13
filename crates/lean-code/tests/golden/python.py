@@ -115,3 +115,18 @@ class Fields:
 
 
 zed, abc = one()
+
+
+class Held(str, enum.Enum):
+    """The value of a member may be a call."""
+
+    HELD = enum.auto()
+    held_too = also = 2
+    left, right = 1, 2
+    held_by = lambda: 0
+    if left:
+        HELD_IF = 3
+
+
+class NotHeld(Enumeration, metaclass=Enum):
+    NOT_HELD = 1

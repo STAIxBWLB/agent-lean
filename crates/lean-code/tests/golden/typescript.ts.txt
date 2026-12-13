@@ -75,6 +75,8 @@ def 97-97 fn castAs
 def 98-98 fn castSatisfies
 def 102-102 cls Builds
 def 102-102 method make
+def 103-103 fn uBy
+def 104-104 fn uAwait
 call 32 plain memo in -
 call 33 plain memo in WRAPPED
 call 71 plain t01 in uPlain
@@ -103,3 +105,15 @@ call 102 own Widget in make
 call 102 recv Widget in make
 call 102 recv Widget in make
 call 102 own #Made in make
+call 103 plain j01 in uBy
+call 103 recv call in uBy
+call 103 plain j01 in uBy
+call 103 recv apply in uBy
+call 103 recv call in uBy
+call 103 recv bind in uBy
+call 104 plain j01 in uAwait
+call 104 recv j02 in uAwait
+call 104 own j02 in uAwait
+call 104 plain j01 in uAwait
+call 104 plain j01 in uAwait
+call 104 own j02 in uAwait

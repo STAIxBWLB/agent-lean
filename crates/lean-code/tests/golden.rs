@@ -205,7 +205,20 @@ fn a_macro_gives_its_calls_and_no_patterns() {
         ("m!(std::stringify!(a()), b())", "m stringify b"),
         ("json!({\"a\": stringify!(a())})", "json stringify"),
         ("r#matches!(a(), P(_))", "r#matches a"),
+        (
+            "m!(in (x)); m!(; y as (T, U), in (x), dyn Fn(T)); m!(Fn(T), a())",
+            "m m m a",
+        ),
         ("json!({\"a\": r#matches!(a(), P(_))})", "json r#matches a"),
+        (
+            "cfg_if! { if #[cfg(x)] { a(); } else if #[cfg(y)] { b(); } else { c(); } }",
+            "cfg_if a b c",
+        ),
+        ("core::arch::asm!(\"\", options(nomem, nostack))", "asm"),
+        (
+            "asm!(\"\", in(reg) a(), x = out(reg) y, inout(\"x\") b(c()) => _, clobber_abi(\"C\"))",
+            "asm a b c",
+        ),
         ("matches!(a(), P(_), /* P(_), */)", "matches a"),
         ("matches!(a(), P(_) // , P(_)\n)", "matches a"),
         ("matches!(a(\"1,2,3,4,5,6,7,8,9\"), P(_))", "matches a"),
@@ -242,10 +255,10 @@ fn the_object_itself_where_a_macro_holds_no_code() {
         x[0](self).f(), m!(self).g(), f::<T>(self).h(), (self as T + 1).i(), (-self).j(),
         <T<Self> as U>::k(), (*self).x.l(), f(x)(self).m(), <Vec<Self>>::n(),
         1 < Self::X && f::<T>(), <T>::o(), (self as i32 * 2).p(), (self as i32 & 1).q(),
-        (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t()";
+        (self as u8 == 1).r(), (self as T).x.s(), (*self as i32 << 2).t(), #g(self).u(), $g(self).v(), #g::<T>(self).w()";
     for (held, is_own, names) in [
         (own, true, "abcdefghijklmno"),
-        (other, false, "abcdefghijklmnopqrst"),
+        (other, false, "abcdefghijklmnopqrstuvw"),
     ] {
         let src = format!("fn f(&self) {{ json!({{\"x\": [=> {held}]}}); }}");
         let file = read(Lang::Rust, &src, true);

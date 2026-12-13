@@ -126,24 +126,24 @@ fn rank(kind: &str) -> u8 {
 }
 
 /// Python: whether an assignment is a definition of this kind. At file scope it is a `var`, also
-/// one `if` or `try` deep unless it names several. Directly in a class body a lambda is a `fn`
-/// and an annotated name a `var`.
-fn python_assignment(n: Node, kind: &str) -> bool {
+/// one `if` or `try` deep unless it names several. Directly in a class body a lambda is a `fn`,
+/// and an annotated name and a member of an enumeration are a `var`.
+fn python_assignment(n: Node, kind: &str, src: &str) -> bool {
     fn up<'t>(n: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
         n.parent().filter(|p| kinds.contains(&p.kind()))
     }
     let Some(statement) = up(n, &["expression_statement"]) else {
         return false; // the inner part of `a = b = 1`
     };
-    if up(statement, &["block"])
-        .and_then(|b| up(b, &["class_definition"]))
-        .is_some()
-    {
+    let list = n
+        .child_by_field_name("left")
+        .is_some_and(|l| l.kind() == "pattern_list");
+    if let Some(class) = up(statement, &["block"]).and_then(|b| up(b, &["class_definition"])) {
         let lambda = n
             .child_by_field_name("right")
             .is_some_and(|r| r.kind() == "lambda");
         let typed = n.child_by_field_name("type").is_some();
-        return (kind == "fn") == lambda && (lambda || typed);
+        return (kind == "fn") == lambda && (lambda || typed || !list && python_enum(class, src));
     }
     let branch = [
         "elif_clause",
@@ -151,9 +151,6 @@ fn python_assignment(n: Node, kind: &str) -> bool {
         "except_clause",
         "finally_clause",
     ];
-    let list = n
-        .child_by_field_name("left")
-        .is_some_and(|l| l.kind() == "pattern_list");
     let outer = up(statement, &["block"])
         .and_then(|block| {
             let clause = up(block, &branch).unwrap_or(block);
@@ -162,6 +159,35 @@ fn python_assignment(n: Node, kind: &str) -> bool {
         .filter(|_| !list)
         .unwrap_or(statement);
     kind == "var" && up(outer, &["module"]).is_some()
+}
+
+/// Python: whether a class names one of the enumeration types of the standard library or of Django
+/// as a base.
+fn python_enum(class: Node, src: &str) -> bool {
+    let Some(bases) = class.child_by_field_name("superclasses") else {
+        return false;
+    };
+    bases.named_children(&mut bases.walk()).any(|base| {
+        let name = match base.kind() {
+            "identifier" => Some(base),
+            "attribute" => base.child_by_field_name("attribute"),
+            _ => None,
+        };
+        name.is_some_and(|n| {
+            matches!(
+                &src[n.byte_range()],
+                "Enum"
+                    | "IntEnum"
+                    | "StrEnum"
+                    | "ReprEnum"
+                    | "Flag"
+                    | "IntFlag"
+                    | "Choices"
+                    | "IntegerChoices"
+                    | "TextChoices"
+            )
+        })
+    })
 }
 
 /// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last.
@@ -184,8 +210,30 @@ struct Piece {
     at: Range<usize>,
     row: usize,
     depth: usize,
-    /// What `matches!` holds: an expression, then a pattern.
-    matches: bool,
+    held: Held,
+}
+
+/// What the brackets of a macro hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Rust as far as anyone can tell.
+    Code,
+    /// Of `matches!`: an expression, then a pattern.
+    Arm,
+    /// Of `asm!`: operands such as `in(reg) f()`.
+    Asm,
+}
+
+impl Held {
+    /// What the macro of this name holds. `None`: only text to it, as in `cfg!(all(a, not(b)))`.
+    fn by(name: &str) -> Option<Held> {
+        Some(match name.strip_prefix("r#").unwrap_or(name) {
+            "cfg" | "stringify" => return None,
+            "asm" | "global_asm" | "naked_asm" => Held::Asm,
+            name if name.ends_with("matches") => Held::Arm,
+            _ => Held::Code,
+        })
+    }
 }
 
 /// A piece as a text of its own, with code put around it to make it a whole file.
@@ -201,7 +249,7 @@ const DEPTH: usize = 8;
 
 impl Piece {
     /// What the brackets of `n`, a node of the text this piece is read as, hold.
-    fn inner(&self, n: Node, before: usize, matches: bool) -> Piece {
+    fn inner(&self, n: Node, before: usize, held: Held) -> Piece {
         let open = u32::from(n.kind() == "token_repetition"); // `$(...)*`
         let start = n.child(open).map_or(n.start_byte(), |c| c.end_byte());
         let end = (0..n.child_count())
@@ -214,7 +262,7 @@ impl Piece {
             at: self.place(start..end.max(start), before),
             row: self.row + n.start_position().row,
             depth: self.depth + 1,
-            matches,
+            held,
         }
     }
 
@@ -251,11 +299,6 @@ fn late(until: Instant) -> ControlFlow<()> {
     }
 }
 
-/// Whether what a macro holds is text to it and no code: `cfg!(all(a, not(b)))`.
-fn holds_no_code(name: &str) -> bool {
-    matches!(name.strip_prefix("r#").unwrap_or(name), "cfg" | "stringify")
-}
-
 /// What a macro holds, with `start` and `end` put around it.
 fn around(parser: &mut Parser, [start, held, end]: [&str; 3], until: Instant) -> Option<Text> {
     let whole = [start, held, end].concat();
@@ -284,16 +327,20 @@ impl Text {
 
 /// What a macro holds, read as Rust: a list of expressions, statements, or for `matches!` a
 /// `match` with one arm. `None` when `until` passed, `Some(None)` when it is no such code.
-fn as_code(parser: &mut Parser, held: &str, matches: bool, until: Instant) -> Option<Option<Text>> {
+fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<Option<Text>> {
     let mut clean = |parts| {
         let text = around(parser, parts, until)?;
         Some((!text.tree.root_node().has_error()).then_some(text))
     };
-    if !matches {
-        return match clean(["fn f(){[", held, "]}"])? {
-            None => clean(["fn f(){", held, "}"]),
-            list => Some(list),
-        };
+    match by {
+        Held::Code => {
+            return match clean(["fn f(){[", held, "]}"])? {
+                None => clean(["fn f(){", held, "}"]),
+                list => Some(list),
+            };
+        }
+        Held::Asm => return Some(None),
+        Held::Arm => {}
     }
     let tokens = as_tokens(parser, held, until)?;
     // The commas outside all brackets, and where the last token ends that is none.
@@ -361,6 +408,53 @@ fn held_self<'t>(
     (n.kind() == "self").then_some(n)
 }
 
+/// Rust: a word that names no function and that a macro may have before a bracket: a keyword,
+/// which the grammar takes for a name where it expects none, or the type `Fn(T)`.
+fn rust_word(name: &str) -> bool {
+    matches!(
+        name,
+        "as" | "async"
+            | "await"
+            | "become"
+            | "box"
+            | "break"
+            | "const"
+            | "continue"
+            | "do"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "final"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "static"
+            | "struct"
+            | "trait"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "yield"
+            | "Fn"
+            | "FnMut"
+            | "FnOnce"
+    )
+}
+
 /// Rust: the names before a "(" or "!" in what a macro holds and is no Rust code, such as
 /// `json!({"a": f()})`. Left out are declarations, attributes, words the grammar takes for names,
 /// interpolated names (`$f`, `#f`) and what stands before `=`, `in` or `=>` as a pattern. What its
@@ -385,36 +479,23 @@ fn token_calls(
     // the `self` in it.
     let mut last: [Option<Node>; 4] = [None; 4];
     // The name of `f::<T>`, or the `Self` of `<Self as T>`, and how many "<" are still open.
-    let mut generic: Option<((Node, How), usize)> = None;
+    let mut generic: Option<((Node, Option<How>), usize)> = None;
     // How much was found before what may prove to be a pattern, and whether that has ended.
     let (mut pattern, mut bound): (Option<(usize, usize)>, bool) = (None, false);
     // After `fn`, `struct` and `enum`: the next bracket holds parameters, fields or variants.
     let mut declares = false;
     let text = |n: Option<Node>| n.map_or("", |n| &whole[n.byte_range()]);
-    // The token `i` back, when it can name a function.
+    // The token `i` back, when it can name a function; no `How` for an interpolated name.
     let name = |last: &[Option<_>; 4], i: usize| {
         let (by, of) = (text(last[i + 1]), text(last.get(i + 2).copied().flatten()));
         let n: Node = last[i].filter(|n: &Node| n.kind() == "identifier")?;
-        let word = matches!(
-            text(last[i]),
-            "in" | "else"
-                | "move"
-                | "dyn"
-                | "ref"
-                | "extern"
-                | "yield"
-                | "box"
-                | "Fn"
-                | "FnMut"
-                | "FnOnce"
-        );
         let how = match (of, by) {
-            (_, "$" | "#") => return None,
-            ("self", ".") | ("Self", "::") => How::Own,
-            (_, "." | "::") => How::Receiver,
-            _ => How::Plain,
+            (_, "$" | "#") => None,
+            ("self", ".") | ("Self", "::") => Some(How::Own),
+            (_, "." | "::") => Some(How::Receiver),
+            _ => Some(How::Plain),
         };
-        (!word).then_some((n, how))
+        (!rust_word(text(last[i]))).then_some((n, how))
     };
     while late(until).is_continue() {
         let n = at.node();
@@ -432,7 +513,15 @@ fn token_calls(
             let turbofish = generic.filter(|(_, open)| *open == 0).map(|(call, _)| call);
             let by_name = || name(&last, 0).or(turbofish).filter(|_| first == b'(');
             if let Some((n, how)) = by_macro.or_else(by_name) {
-                found.push(piece.found(n, before, how));
+                let operand = piece.held == Held::Asm
+                    && matches!(text(last[1]), "," | "=")
+                    && matches!(
+                        text(last[0]),
+                        "out" | "lateout" | "inout" | "inlateout" | "options" | "clobber_abi"
+                    );
+                if let Some(how) = how.filter(|_| !operand) {
+                    found.push(piece.found(n, before, how));
+                }
             } else if first == b'(' && !text(last[0]).ends_with([')', ']', '?']) {
                 // Not what a call is given: `f(self).g()`.
                 stands_for = held_self(parser, n, whole, until).unwrap_or(n);
@@ -440,10 +529,10 @@ fn token_calls(
             let called = by_macro.map_or("", |(n, _)| text(Some(n)));
             let attribute = first == b'['
                 && (text(last[0]) == "#" || (text(last[0]), text(last[1])) == ("!", "#"));
-            if !holds_no_code(called) && !attribute {
+            if let Some(held) = Held::by(called).filter(|_| !attribute) {
                 enter = piece.depth >= DEPTH;
                 if !enter {
-                    todo.push(piece.inner(n, before, called.ends_with("matches")));
+                    todo.push(piece.inner(n, before, held));
                 }
             }
         } else if !n.kind().ends_with("_comment") {
@@ -451,6 +540,7 @@ fn token_calls(
             declares = token != ";" && (declares || matches!(token, "fn" | "struct" | "enum"));
             let block = text(last[0]).ends_with('}');
             let ends = match token {
+                _ if piece.held == Held::Asm => false,
                 "=" | "in" => true,
                 "if" => !block,
                 "=>" => !bound,
@@ -460,7 +550,9 @@ fn token_calls(
                 found.truncate(calls);
                 todo.truncate(pieces);
             }
-            if !matches!(token, "|" | "::") && (n.kind() != "identifier" || ends) {
+            // A name goes on with a pattern only after one of these.
+            let goes_on = |token| matches!(token, "|" | "::");
+            if !goes_on(token) && (n.kind() != "identifier" || ends || !goes_on(text(last[0]))) {
                 pattern = None;
             }
             bound = match token {
@@ -493,7 +585,7 @@ fn token_calls(
                 (_, "identifier") if text(Some(n)) == "Self" && text(last[0]) == "<" => {
                     // Not in `Vec<Self>`.
                     let alone = last[1].is_none_or(|n| !matches!(n.kind(), "identifier" | "::"));
-                    alone.then_some(((n, How::Own), 1))
+                    alone.then_some(((n, Some(How::Own)), 1))
                 }
                 _ => None,
             };
@@ -600,7 +692,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         at: 0..src.len(),
         row: 0,
         depth: 0,
-        matches: false,
+        held: Held::Code,
     }];
     while let Some(piece) = todo.pop() {
         if late(until).is_break() {
@@ -611,7 +703,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             continue; // no call in it
         }
         let text = match piece.depth {
-            1..=DEPTH => as_code(&mut parser, held, piece.matches, until)?,
+            1..=DEPTH => as_code(&mut parser, held, piece.held, until)?,
             _ => None,
         };
         let (code, before, tree) = match &text {
@@ -653,13 +745,15 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 let own = object.is_some_and(|o| itself(lang, o, code));
                 called.push(piece.found(n, before, if own { How::Own } else { how }));
             }
-            if let Some(n) = tokens.filter(|_| !holds_no_code(of)) {
-                todo.push(piece.inner(n, before, of.ends_with("matches")));
+            if let (Some(n), Some(held)) = (tokens, Held::by(of)) {
+                todo.push(piece.inner(n, before, held));
             }
             let Some((node, kind)) = def.filter(|_| piece.depth == 0) else {
                 continue;
             };
-            if lang == Lang::Python && node.kind() == "assignment" && !python_assignment(node, kind)
+            if lang == Lang::Python
+                && node.kind() == "assignment"
+                && !python_assignment(node, kind, src)
             {
                 continue;
             }
@@ -691,7 +785,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         (outer_first(a), &a.name).cmp(&(outer_first(b), &b.name))
     });
 
-    called.retain(|c| !c.at.is_empty());
+    let word = |c: &Found| lang == Lang::Rust && rust_word(&src[c.at.clone()]);
+    called.retain(|c| !c.at.is_empty() && !word(c));
     called.sort_by_key(|c| (c.at.start, std::cmp::Reverse(c.how)));
     called.dedup_by_key(|c| c.at.start);
     // Definitions nest, so a stack of the open ones gives the innermost.

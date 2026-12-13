@@ -44,6 +44,8 @@ def 51-51 cls PassedClass
 def 54-56 fn wrapped
 def 58-58 cls Builds
 def 58-58 method make
+def 59-59 fn Tags
+def 60-60 fn uBy
 call 35 plain j01 in uPlain
 call 36 recv j02 in uMethod
 call 37 plain J03 in uNew
@@ -65,3 +67,11 @@ call 58 own Widget in make
 call 58 recv Widget in make
 call 58 recv Widget in make
 call 58 own #Made in make
+call 59 plain _Foo in Tags
+call 59 plain $Bar in Tags
+call 60 plain j01 in uBy
+call 60 recv call in uBy
+call 60 plain j01 in uBy
+call 60 recv apply in uBy
+call 60 recv call in uBy
+call 60 recv bind in uBy

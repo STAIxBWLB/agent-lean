@@ -8,3 +8,12 @@
 (abstract_method_signature name: (property_identifier) @name) @method
 (public_field_definition name: [(property_identifier) (private_property_identifier)] @name value: [(arrow_function) (function_expression)]) @method
 (lexical_declaration (variable_declarator name: (identifier) @name value: [(as_expression . (parenthesized_expression [(arrow_function) (function_expression)])) (satisfies_expression . (parenthesized_expression [(arrow_function) (function_expression)]))]) @fn)
+; The grammar reads `await f<T>()` and `!f<T>()` as `(await f)<T>()` and `(!f)<T>()`.
+(call_expression function: [
+  (await_expression (identifier) @call)
+  (unary_expression argument: (identifier) @call)
+  (unary_expression argument: (await_expression (identifier) @call))])
+(call_expression function: [
+  (await_expression (member_expression object: (_) @object property: [(property_identifier) (private_property_identifier)] @recv))
+  (unary_expression argument: (member_expression object: (_) @object property: [(property_identifier) (private_property_identifier)] @recv))
+  (unary_expression argument: (await_expression (member_expression object: (_) @object property: [(property_identifier) (private_property_identifier)] @recv)))])
