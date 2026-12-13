@@ -22,10 +22,9 @@ fn listing(lang: Lang, src: &str) -> String {
         writeln!(out, "def {}-{} {} {}", d.line, d.end_line, d.kind, d.name).unwrap();
     }
     for c in &file.calls {
-        let how = match (c.through, c.own, c.receiver) {
-            (true, ..) => "through",
-            (_, true, _) => "own",
-            (_, _, true) => "recv",
+        let how = match (c.own, c.receiver) {
+            (true, _) => "own",
+            (_, true) => "recv",
             _ => "plain",
         };
         let inside = c.inside.map(|i| file.defs[i].name.clone());
@@ -400,4 +399,18 @@ fn many_small_macros_end_in_time() {
         "{:?} {full:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn a_wide_python_class_is_read_in_time() {
+    let list = |item: &str, by: &str| {
+        let items: Vec<String> = (0..10_000).map(|i| format!("{item}{i}")).collect();
+        items.join(by)
+    };
+    let fields = list("x = ", "\n    ");
+    let plain = format!("class A({}):\n    {fields}\n", list("B", ", "));
+    // Looking through the bases once per field takes minutes.
+    assert_eq!(read(Lang::Python, &plain, true).defs.len(), 1);
+    let members = format!("class A({}, Enum):\n    {fields}\n", list("B", ", "));
+    assert_eq!(read(Lang::Python, &members, true).defs.len(), 10_001);
 }

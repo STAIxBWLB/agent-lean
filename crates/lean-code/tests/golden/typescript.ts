@@ -104,5 +104,3 @@ function uBy(x) { j01.call(x, 1); j01?.apply(x, []); x.j02.call(x); j01.bind(x);
 async function uAwait(x) { await j01<T>(1); await x.j02<T>(1); await this.j02<T>(1); !j01<T>(1); !await j01<T>(1); !await this.j02<T>(1); }
 const pairA = () => one(), pairB = () => two();
 const pairC = (() => one()) as Handler, pairD = (() => two()) as Handler;
-import { j01 } from './in';
-function uNoFunction(param: Handler) { Reflect.apply(param, null, []); client.call(); param.call(1); }

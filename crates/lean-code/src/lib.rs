@@ -1,6 +1,6 @@
 //! Definitions and call references from source text, one file at a time.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -39,9 +39,6 @@ pub struct Call {
     pub receiver: bool,
     /// Called on the object itself: `this.f()`, `(this as T).f()`, `self.f()`, `Self::f()`.
     pub own: bool,
-    /// Called as `f.call()` or `f.apply()`, where `f` is a function of this file or imported. An
-    /// imported one may be an object with a method of that name: then this is no call of it.
-    pub through: bool,
     pub line: usize,
     /// The innermost definition around the call, as an index into `File::defs`.
     pub inside: Option<usize>,
@@ -101,9 +98,7 @@ impl Lang {
             };
             let mut query = Query::new(&lang, &query).expect("the query fits its grammar");
             if !calls {
-                for c in [
-                    "call", "recv", "through", "import", "object", "index", "tokens", "of",
-                ] {
+                for c in ["call", "recv", "object", "index", "tokens", "of"] {
                     query.disable_capture(c);
                 }
                 for i in 0..query.pattern_count() {
@@ -133,8 +128,9 @@ fn rank(kind: &str) -> u8 {
 
 /// Python: whether an assignment is a definition of this kind. At file scope it is a `var`, also
 /// one `if` or `try` deep unless it names several. Directly in a class body a lambda is a `fn`,
-/// and an annotated name and a member of an enumeration are a `var`.
-fn python_assignment(n: Node, kind: &str, src: &str) -> bool {
+/// and an annotated name and a member of an enumeration are a `var`. `enums` keeps which classes
+/// are one, by node.
+fn python_assignment(n: Node, kind: &str, src: &str, enums: &mut HashMap<usize, bool>) -> bool {
     fn up<'t>(n: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
         n.parent().filter(|p| kinds.contains(&p.kind()))
     }
@@ -149,7 +145,12 @@ fn python_assignment(n: Node, kind: &str, src: &str) -> bool {
             .child_by_field_name("right")
             .is_some_and(|r| r.kind() == "lambda");
         let typed = n.child_by_field_name("type").is_some();
-        return (kind == "fn") == lambda && (lambda || typed || !list && python_enum(class, src));
+        let mut of_enum = || {
+            *enums
+                .entry(class.id())
+                .or_insert_with(|| python_enum(class, src))
+        };
+        return (kind == "fn") == lambda && (lambda || typed || !list && of_enum());
     }
     let branch = [
         "elif_clause",
@@ -196,10 +197,9 @@ fn python_enum(class: Node, src: &str) -> bool {
     })
 }
 
-/// How a call names its function: `f.call()`, `f()`, `x.f()` or `self.f()`, the more specific last.
+/// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum How {
-    Through,
     Plain,
     Receiver,
     Own,
@@ -733,8 +733,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     // (start of the name, definition)
     let mut defs: Vec<(usize, Def)> = Vec::new();
     let mut called: Vec<Found> = Vec::new();
-    // What `f.call()` can call.
-    let mut functions: HashSet<String> = HashSet::new();
+    let mut enums = HashMap::new();
     let mut cursor = QueryCursor::new();
     // What a macro holds has no syntax in the file's tree: it is read as a text of its own.
     let mut todo = vec![Piece {
@@ -786,10 +785,6 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 match names[c.index as usize] {
                     "name" => name.push(c.node),
                     "call" => call = Some((c.node, How::Plain)),
-                    "through" => call = Some((c.node, How::Through)),
-                    "import" => {
-                        functions.insert(code[c.node.byte_range()].to_string());
-                    }
                     "recv" => call = Some((c.node, How::Receiver)),
                     "object" => object = Some(c.node),
                     "tokens" => tokens = Some(c.node),
@@ -814,7 +809,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             };
             if lang == Lang::Python
                 && node.kind() == "assignment"
-                && !python_assignment(node, kind, src)
+                && !python_assignment(node, kind, src, &mut enums)
             {
                 continue;
             }
@@ -848,9 +843,6 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
 
     let word = |c: &Found| lang == Lang::Rust && rust_word(&src[c.at.clone()]);
     called.retain(|c| !c.at.is_empty() && !word(c));
-    let local = defs.iter().filter(|d| d.kind == "fn");
-    functions.extend(local.map(|d| d.name.clone()));
-    called.retain(|c| c.how != How::Through || functions.contains(&src[c.at.clone()]));
     called.sort_by_key(|c| (c.at.start, std::cmp::Reverse(c.how)));
     called.dedup_by_key(|c| c.at.start);
     // Definitions nest, so a stack of the open ones gives the innermost.
@@ -874,9 +866,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             }
             Call {
                 name: src[call.at].to_string(),
-                receiver: matches!(call.how, How::Receiver | How::Own),
+                receiver: call.how != How::Plain,
                 own: call.how == How::Own,
-                through: call.how == How::Through,
                 line: call.line,
                 inside: open.last().copied(),
             }
