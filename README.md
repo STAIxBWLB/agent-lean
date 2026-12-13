@@ -170,12 +170,13 @@ when there are any, and only those then count. An import under another name
 The files are those git tracks, as they are on disk; `head` is the commit checked
 out, not a promise that the tree is clean. With `--rev COMMIT` they are the files
 of that commit, read from git's objects, and the work tree is neither read nor
-written. Left out are symlinks, files over 8 MiB, files that are not UTF-8, and
-Python files with more than 383 indent widths.
+written. Left out are symlinks, files over 8 MiB, files whose text or name is not
+UTF-8, and Python files with more than 383 indent widths.
 
 Reasons: `not-a-git-work-tree`, `git-failed: <message>`, `symbol-not-found` (no
 definition found, not that none exists), `file-not-read` (`at` on a file that is
-missing, in another language or left out), `truncated` (30 s passed; never a
+missing, in another language or left out), `file-unreadable: <file>: <message>` (a
+file that is there and cannot be read), `truncated` (30 s passed; never a
 partial answer). A symbol, base or commit that is empty, starts with `-` or holds
 a control character is a usage error. Exit 0 known, 3 unknown, 2 usage error.
 

@@ -2,6 +2,7 @@
 //! commit, the `unknown` answers, and the arguments. No engine is on the PATH of these runs.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -316,6 +317,70 @@ fn unknown_answers() {
 }
 
 #[test]
+fn a_file_that_cannot_be_read_is_no_part_of_an_answer() {
+    let d = Dir::repo("unreadable");
+    d.write("a.rs", "fn a() {}\n");
+    d.write("shut/b.rs", "fn b() { a(); }\n");
+    let base = d.commit();
+    d.write("shut/b.rs", "fn b() { a(); }\nfn c() {}\n");
+    let mode = |path: &str, mode| {
+        fs::set_permissions(d.0.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (path, shut, open) in [("shut/b.rs", 0o000, 0o644), ("shut", 0o000, 0o755)] {
+        mode(path, shut);
+        for args in [["callers", "a"], ["callees", "b"], ["at", "shut/b.rs:1"]] {
+            let reason = reason(&d.0, &args);
+            assert!(
+                reason.starts_with("file-unreadable: shut/b.rs: "),
+                "{reason}"
+            );
+        }
+        assert_eq!(rows(&known(&d.0, &["at", "a.rs:1"])), ["a.rs:1-1 fn a"]);
+        let v = known(&d.0, &["callers", "a", "--rev", "HEAD"]);
+        assert_eq!(rows(&v), ["shut/b.rs:1 fn b"]);
+        mode(path, open);
+    }
+    mode("shut/b.rs", 0o000);
+    let reason = reason(&d.0, &["pr-context", &base]);
+    assert!(reason.contains("shut/b.rs"), "{reason}");
+}
+
+#[test]
+fn file_names() {
+    let d = Dir::repo("names");
+    d.write("dir/a.rs", "fn a() {}\n");
+    d.commit();
+    // `at` takes any spelling of a path inside the root.
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        for file in [
+            "dir/a.rs",
+            "./dir/a.rs",
+            ".//dir/a.rs",
+            "dir//a.rs",
+            "dir/./a.rs",
+        ] {
+            let v = known(&d.0, &[&["at", &format!("{file}:1")], rev].concat());
+            assert_eq!(v["query"]["arg"], "dir/a.rs:1");
+            assert_eq!(rows(&v), ["dir/a.rs:1-1 fn a"]);
+        }
+    }
+    // A name that is not UTF-8 is left out: two of them would look the same in an answer.
+    let script = r#"b=$(printf 'fn b() { a(); }' | git hash-object -w --stdin) &&
+        printf "100644 $b\tb\377.rs\0" | git update-index -z --index-info"#;
+    let mut sh = Command::new("sh");
+    let sh = sh.args(["-c", script]).current_dir(&d.0);
+    assert!(sh.status().unwrap().success());
+    git(&d.0, &["commit", "-q", "-m", "name"]);
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        assert!(rows(&known(&d.0, &[&["callers", "a"], rev].concat())).is_empty());
+        assert_eq!(
+            reason(&d.0, &[&["callers", "b"], rev].concat()),
+            "symbol-not-found"
+        );
+    }
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let d = Dir::new("usage");
     for args in [
@@ -326,6 +391,9 @@ fn usage_errors_exit_2() {
         &["callers", "a", "--rev", ""],
         &["at", "a.rs"],
         &["at", "../a.rs:3"],
+        &["at", "a/../a.rs:3"],
+        &["at", "/a.rs:3"],
+        &["at", "./:3"],
         &["at", "a.rs:0"],
         &["nope", "x"],
     ] {

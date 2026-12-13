@@ -83,7 +83,7 @@ fn unsafe_value(v: &str) -> bool {
     v.is_empty() || v.starts_with('-') || v.chars().any(char::is_control)
 }
 
-/// Parse `<file>:<line>`; the file is relative to the root, a leading `./` is dropped.
+/// Parse `<file>:<line>`; the file is relative to the root, and takes the spelling git has.
 fn parse_at(s: &str) -> Result<Query, String> {
     let (file, line) = s.rsplit_once(':').ok_or("expected <file>:<line>")?;
     let line: u32 = line
@@ -91,18 +91,20 @@ fn parse_at(s: &str) -> Result<Query, String> {
         .ok()
         .filter(|l| *l > 0)
         .ok_or("the line must be a number from 1")?;
-    let mut file = file;
-    while let Some(rest) = file.strip_prefix("./") {
-        file = rest;
-    }
-    let inside = Path::new(file)
+    let parts: Option<Vec<&str>> = Path::new(file)
         .components()
-        .all(|c| matches!(c, Component::Normal(_)));
-    if unsafe_value(file) || !inside {
+        .filter(|c| *c != Component::CurDir)
+        .map(|c| match c {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect();
+    let file = parts.unwrap_or_default().join("/");
+    if unsafe_value(&file) {
         return Err("the file must be a path relative to the root, inside it".into());
     }
     Ok(Query::At {
-        file: file.to_string(),
+        file,
         line: line as usize,
     })
 }
@@ -300,19 +302,24 @@ impl Tree {
         only: Option<&HashSet<Vec<u8>>>,
         until: Instant,
     ) -> Result<Vec<Source>, String> {
-        let known = |path: &[u8]| {
-            Lang::of(&String::from_utf8_lossy(path))
-                .filter(|_| only.is_none_or(|o| o.contains(path)))
+        // A name that is not UTF-8 cannot be given in an answer.
+        let known = |path: &'_ [u8]| {
+            let name = std::str::from_utf8(path).ok()?;
+            let lang = Lang::of(name)?;
+            only.is_none_or(|o| o.contains(path))
+                .then(|| (name.to_string(), lang))
         };
         match self {
             Tree::Disk => {
                 let list = git(root, &["ls-files", "-z"])?;
-                let mut paths: Vec<&[u8]> = list
+                let mut paths: Vec<String> = list
                     .split(|b| *b == 0)
-                    .filter(|p| known(p).is_some())
+                    .filter_map(|p| Some(known(p)?.0))
                     .collect();
                 paths.dedup(); // unmerged paths appear once per stage
-                each(&paths, until, |p| on_disk(root, p))
+                each(&paths, until, |p| on_disk(root, p).transpose())?
+                    .into_iter()
+                    .collect()
             }
             Tree::Commit { id, git } => {
                 let list = git
@@ -327,9 +334,9 @@ impl Tree {
                     let (mode, blob) = (meta.next(), meta.nth(1));
                     if let (Some(mode), Some(blob)) = (mode, blob)
                         && is_blob_mode(mode)
-                        && let Some(lang) = known(&path[1..])
+                        && let Some((path, lang)) = known(&path[1..])
                     {
-                        files.push((&path[1..], lang, blob.to_string()));
+                        files.push((path, lang, blob.to_string()));
                     }
                 }
                 let ids: BTreeSet<String> = files.iter().map(|f| f.2.clone()).collect();
@@ -342,7 +349,7 @@ impl Tree {
                     .into_iter()
                     .filter_map(|(path, lang, id)| {
                         Some(Source {
-                            path: String::from_utf8_lossy(path).into_owned(),
+                            path,
                             lang,
                             text: blobs.get(&id)?.clone(),
                         })
@@ -378,26 +385,39 @@ impl Tree {
     }
 }
 
-/// A regular file below `root`, reached through no symlink: git does not look behind one.
-fn on_disk(root: &Path, path: &[u8]) -> Option<Source> {
-    let rel = Path::new(OsStr::from_bytes(path));
-    let shown = String::from_utf8_lossy(path).into_owned();
-    let lang = Lang::of(&shown)?;
+/// A regular file below `root`, reached through no symlink: git does not look behind one. `None` is
+/// a file that is gone or left out by a rule; one that is there and cannot be read is an error.
+fn on_disk(root: &Path, path: &str) -> Result<Option<Source>, String> {
+    use std::io::ErrorKind::{InvalidData, NotADirectory, NotFound};
+    let Some(lang) = Lang::of(path) else {
+        return Ok(None);
+    };
+    let failed = |e: std::io::Error| match e.kind() {
+        NotFound | NotADirectory | InvalidData => Ok(None),
+        _ => Err(format!("file-unreadable: {path}: {e}")),
+    };
+    let rel = Path::new(path);
     let full = root.join(rel);
-    let meta = std::fs::symlink_metadata(&full).ok()?;
+    let meta = match std::fs::symlink_metadata(&full) {
+        Ok(meta) => meta,
+        Err(e) => return failed(e),
+    };
     let linked = || {
         rel.ancestors()
             .skip(1)
             .any(|d| root.join(d).is_symlink() && d != Path::new(""))
     };
     if !meta.is_file() || meta.len() > MAX_FILE_BYTES || linked() {
-        return None;
+        return Ok(None);
     }
-    Some(Source {
-        path: shown,
-        lang,
-        text: Arc::new(std::fs::read_to_string(full).ok()?),
-    })
+    match std::fs::read_to_string(full) {
+        Ok(text) => Ok(Some(Source {
+            path: path.to_string(),
+            lang,
+            text: Arc::new(text),
+        })),
+        Err(e) => failed(e),
+    }
 }
 
 /// Run `f` over the items on a few threads; the results keep the order of the items.
@@ -627,7 +647,7 @@ fn at(
     until: Instant,
 ) -> Result<Vec<Symbol>, String> {
     let source = match tree {
-        Tree::Disk => on_disk(root, file.as_bytes()),
+        Tree::Disk => on_disk(root, file)?,
         Tree::Commit { .. } => {
             let only = HashSet::from([file.as_bytes().to_vec()]);
             tree.sources(root, Some(&only), until)?.pop()

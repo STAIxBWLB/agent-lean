@@ -47,6 +47,14 @@ def rows(answer):
     return found
 
 
+def failed(side, query, answer):
+    """Say why a side has no answer, unless it is that the name has no definition."""
+    reason = answer.get("reason", "symbol-not-found")
+    if reason != "symbol-not-found":
+        print(f"  {side}: {' '.join(query)}: {reason}")
+    return reason != "symbol-not-found"
+
+
 def both(pool, old, new, repo, queries):
     ask = lambda q: (q, facts(old, repo, *q), facts(new, repo, *q))
     return list(pool.map(ask, queries))
@@ -89,10 +97,8 @@ def compare(pool, old, new, repo):
     bases = sorted({log[min(n, len(log) - 1)] for n in BASES})
     ours, theirs = set(), set()
     for q, o, n in both(pool, old, new, repo, [("pr-context", b) for b in bases]):
-        for side, a in (("engine", o), ("native", n)):
-            if a["status"] != "known":
-                print(f"  {side}: {q[1][:12]} {a['reason']}")
-        if o["status"] == n["status"] == "known":
+        failed("native", q, n)  # the engine's rows then count as missing
+        if not failed("engine", q, o):
             theirs |= {(q[1][:7], *r) for r in rows(o)}
             ours |= {(q[1][:7], *r) for r in rows(n)}
     print(f"pr-context: {share(len(ours & theirs), len(ours | theirs))} rows on both sides")
@@ -106,13 +112,15 @@ def compare(pool, old, new, repo):
     while names and len(asked) < SYMBOLS:
         some, names = names[:20], names[20:]
         some = both(pool, old, new, repo, [("callers", s) for s in some])
-        asked += [a for a in some if rows(a[1])]
+        asked += [a for a in some if not failed("engine", a[0], a[1]) and rows(a[1])]
     asked = asked[:SYMBOLS]
     for verb in ("callers", "callees"):
         if verb == "callees":
             asked = both(pool, old, new, repo, [("callees", q[1]) for q, _, _ in asked])
+            asked = [a for a in asked if not failed("engine", a[0], a[1])]
         ours, theirs, defs, sure = set(), set(), 0, Counter()
         for q, o, n in asked:
+            failed("native", q, n)  # the engine's rows then count as missing
             theirs |= {(q[1], *r) for r in rows(o)}
             ours |= {(q[1], *r) for r in rows(n)}
             defs += o.get("defs") == n.get("defs")
