@@ -39,6 +39,7 @@ resolve_file() (
       ..) physical=${physical%/*}; continue ;;
     esac
     if [ ! -L "$physical/$name" ]; then
+      [ -e "$physical/$name" ] || exit 1
       physical=$physical/$name
       continue
     fi

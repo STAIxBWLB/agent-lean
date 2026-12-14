@@ -137,6 +137,11 @@ check "binary named through a repository directory symlink is skipped" "$result"
 up=$(printf '%s' "$root" | sed 's:/[^/]*:/..:g')
 if run_missing "$root" "$root$up$work/outside-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "external binary named by way of the repository is skipped" "$result"
+if [ -e /proc/self/cwd ]; then
+  # Three more steps than needed: as many as there are names in /proc/<id>/cwd.
+  if run_missing "$root" "/proc/self/cwd$up/../../..$work/outside-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "external binary named by way of /proc/self and the repository is skipped" "$result"
+fi
 
 # A repository whose name ends in a newline, next to one without it.
 odd_repo="$work/odd-repo
