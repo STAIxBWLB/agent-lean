@@ -72,7 +72,7 @@ download, not a replaced release. To check that an archive was built by this
 repository's release workflow:
 
 ```sh
-gh attestation verify alean-v0.2.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
+gh attestation verify alean-v0.3.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
 ```
 
 To remove everything, delete that directory and the cache in
