@@ -92,7 +92,7 @@ claude plugin marketplace remove agent-lean
 | `alean version` | Prints the version and exits 0. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
-| `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
+| `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
 | `alean rw <arguments>` | Runs the engine, once installed, with the arguments unchanged and returns its exit code. |
@@ -168,7 +168,15 @@ edges, sorted by path, line and name, with `defs` (definitions of that name).
 `pr-context <base>` lists every definition in each file changed since the merge
 base of `<base>` and HEAD, whether or not the definition itself changed; a
 deleted file has no rows. `base` is the merge base as a full hash. `--root DIR`
-names the repository; the file in `at` is relative to its top directory.
+names the repository; the file in `at` and `--in` is relative to its top
+directory.
+
+A called name that many definitions share says little about what is called. When
+`callees` has more than 5 ambiguous rows of one name, it leaves them out and
+names it once in `omitted`, as `{"name": "get", "defs": 218}` with the number of
+rows left out; the field is absent when nothing was. A row with `ambiguous: false`
+always stays. `--all` gives every row. `--in FILE` reads only the definitions of
+`<symbol>` in that file, and `defs` counts those; the file is then in `query.in`.
 
 Edges are found by name: there is no type information. A call is joined with the
 definitions of that name in its own language (TypeScript and JavaScript are one).
@@ -186,7 +194,7 @@ written. Left out are symlinks, files over 8 MiB, files whose text or name is no
 UTF-8, and Python files with more than 383 indent widths.
 
 Reasons: `not-a-git-work-tree`, `git-failed: <message>`, `symbol-not-found` (no
-definition found, not that none exists), `file-not-read` (`at` on a file that is
+definition found, with `--in` in that file, not that none exists), `file-not-read` (`at` on a file that is
 missing, in another language or left out), `file-unreadable: <file>: <message>` (a
 file that is there and cannot be read), `truncated` (30 s passed; never a
 partial answer). A symbol, base or commit that is empty, starts with `-` or holds

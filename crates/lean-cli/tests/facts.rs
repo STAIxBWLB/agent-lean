@@ -246,6 +246,58 @@ fn an_edge_stays_in_its_language() {
 }
 
 #[test]
+fn a_called_name_with_many_definitions_is_named_once() {
+    let d = Dir::repo("common");
+    d.write(
+        "a.rs",
+        "fn run() {\n    one();\n    x.five();\n    x.six();\n    x.near();\n}\nfn near() {}\n",
+    );
+    d.write("b.rs", "fn run() {\n    two();\n}\n");
+    d.write("one.rs", "fn one() {}\nfn two() {}\n");
+    for i in 0..6 {
+        let five = if i < 5 { "fn five() {}\n" } else { "" };
+        d.write(&format!("d{i}.rs"), format!("fn six() {{}}\n{five}"));
+    }
+    d.commit();
+    let five: Vec<String> = (0..5).map(|i| format!("d{i}.rs:2 fn five ?")).collect();
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        let ask = |args: &[&str]| known(&d.0, &[&["callees", "run"], args, rev].concat());
+        let near = "a.rs:7 fn near ?".to_string();
+        let (one, two) = ("one.rs:1 fn one", "one.rs:2 fn two");
+
+        // Five ambiguous rows stay, six do not; a name with one definition is never left out.
+        let v = ask(&[]);
+        let mut want = vec![near.clone()];
+        want.extend(five.clone());
+        want.extend([one.to_string(), two.to_string()]);
+        assert_eq!(rows(&v), want);
+        let six = serde_json::json!([{ "name": "six", "defs": 6 }]);
+        assert_eq!(v["omitted"], six);
+        assert_eq!(v["defs"], 2);
+        assert!(v["query"].get("in").is_none());
+
+        let v = ask(&["--all"]);
+        assert_eq!(rows(&v).len(), want.len() + 6);
+        assert!(v.get("omitted").is_none());
+
+        // One file's definitions of the symbol; what they call may be anywhere.
+        let v = ask(&["--in", "./a.rs"]);
+        want.pop();
+        assert_eq!(rows(&v), want);
+        assert_eq!(v["omitted"], six);
+        assert_eq!(v["defs"], 1);
+        assert_eq!(v["query"]["in"], "a.rs");
+        let v = ask(&["--in", "b.rs"]);
+        assert_eq!(rows(&v), [two]);
+        assert!(v.get("omitted").is_none());
+        for file in ["one.rs", "gone.rs"] {
+            let args = [&["callees", "run", "--in", file], rev].concat();
+            assert_eq!(reason(&d.0, &args), "symbol-not-found");
+        }
+    }
+}
+
+#[test]
 fn many_files_give_one_order() {
     let d = Dir::repo("order");
     for i in 0..60 {
@@ -384,6 +436,9 @@ fn usage_errors_exit_2() {
     for args in [
         &["callers", "--mcp"][..],
         &["callees", ""],
+        &["callees", "a", "--in", "../a.rs"],
+        &["callees", "a", "--in", "--all"],
+        &["callers", "a", "--all"],
         &["pr-context", "--output=x"],
         &["callers", "a", "--rev", "--all"],
         &["callers", "a", "--rev", ""],
