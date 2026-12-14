@@ -244,16 +244,20 @@ fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts 
         floor: None,
         base: None,
     };
-    match answer(dir, query, rev, until, &mut f) {
+    let mut answered = answer(dir, query, rev, until, &mut f);
+    if Instant::now() >= until {
+        // No answer past the limit, and any other failure, such as a reader cut short, is its effect.
+        answered = Err(TRUNCATED.into());
+    }
+    match answered {
         Ok(symbols) => {
             f.status = Status::Known;
             f.symbols = Some(symbols);
         }
         Err(reason) => {
-            // Past the limit any other failure, such as a reader cut short, is its effect.
-            let late = Instant::now() >= until;
-            f.reason = Some(if late { TRUNCATED.into() } else { reason });
+            f.reason = Some(reason);
             (f.defs, f.floor) = (None, None);
+            f.omitted.clear();
         }
     }
     f

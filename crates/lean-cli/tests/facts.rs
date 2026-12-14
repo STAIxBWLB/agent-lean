@@ -253,6 +253,7 @@ fn a_called_name_with_many_definitions_is_named_once() {
         "fn run() {\n    one();\n    x.five();\n    x.six();\n    x.near();\n}\nfn near() {}\n",
     );
     d.write("b.rs", "fn run() {\n    two();\n}\n");
+    d.write("c.rs", "fn run() {\n    x.six();\n}\n");
     d.write("one.rs", "fn one() {}\nfn two() {}\n");
     for i in 0..6 {
         let five = if i < 5 { "fn five() {}\n" } else { "" };
@@ -273,7 +274,7 @@ fn a_called_name_with_many_definitions_is_named_once() {
         assert_eq!(rows(&v), want);
         let six = serde_json::json!([{ "name": "six", "defs": 6 }]);
         assert_eq!(v["omitted"], six);
-        assert_eq!(v["defs"], 2);
+        assert_eq!(v["defs"], 3);
         assert!(v["query"].get("in").is_none());
 
         let v = ask(&["--all"]);
@@ -287,9 +288,20 @@ fn a_called_name_with_many_definitions_is_named_once() {
         assert_eq!(v["omitted"], six);
         assert_eq!(v["defs"], 1);
         assert_eq!(v["query"]["in"], "a.rs");
+        let v = ask(&["--in", "a.rs", "--all"]);
+        want.splice(1..1, (0..6).map(|i| format!("d{i}.rs:1 fn six ?")));
+        want.sort();
+        assert_eq!(rows(&v), want);
+        assert!(v.get("omitted").is_none());
+        assert_eq!(v["defs"], 1);
+        assert_eq!(v["query"]["in"], "a.rs");
         let v = ask(&["--in", "b.rs"]);
         assert_eq!(rows(&v), [two]);
         assert!(v.get("omitted").is_none());
+        // Every row left out is still a known answer.
+        let v = ask(&["--in", "c.rs"]);
+        assert!(rows(&v).is_empty());
+        assert_eq!(v["omitted"], six);
         for file in ["one.rs", "gone.rs"] {
             let args = [&["callees", "run", "--in", file], rev].concat();
             assert_eq!(reason(&d.0, &args), "symbol-not-found");
