@@ -34,8 +34,8 @@ def git(repo, *args):
     return run.stdout.decode(errors="replace")
 
 
-def facts(alean, repo, verb, arg):
-    run = subprocess.run([alean, "facts", "--root", repo, verb, arg], capture_output=True)
+def facts(alean, repo, verb, arg, *options):
+    run = subprocess.run([alean, "facts", "--root", repo, verb, arg, *options], capture_output=True)
     # A usage error, as for a path that starts with a hyphen, prints no JSON.
     return json.loads(run.stdout or f'{{"reason": "exit {run.returncode}"}}')
 
@@ -73,7 +73,9 @@ def failed(side, query, answer):
 
 
 def both(pool, old, new, repo, queries):
-    ask = lambda q: (q, facts(old, repo, *q), facts(new, repo, *q))
+    # The engine leaves no common name out of `callees`.
+    options = lambda q: ["--all"] if q[0] == "callees" else []
+    ask = lambda q: (q, facts(old, repo, *q), facts(new, repo, *q, *options(q)))
     return list(pool.map(ask, queries))
 
 

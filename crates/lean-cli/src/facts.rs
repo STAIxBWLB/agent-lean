@@ -20,6 +20,8 @@ use serde::Serialize;
 /// After this the answer is `truncated`.
 const LIMIT: Duration = Duration::from_secs(30);
 const THREADS: usize = 4;
+/// `callees` leaves out the ambiguous rows of a called name that has more of them than this.
+const AMBIGUOUS_ROWS: usize = 5;
 
 #[derive(Args)]
 pub struct FactsArgs {
@@ -49,6 +51,12 @@ enum Verb {
     Callees {
         #[arg(value_name = "SYMBOL", value_parser = check_value, allow_hyphen_values = true)]
         symbol: String,
+        /// Only the definitions of SYMBOL in this file, relative to the top directory.
+        #[arg(long = "in", value_name = "FILE", value_parser = parse_file, allow_hyphen_values = true)]
+        file: Option<String>,
+        /// Every row, also for a called name that many definitions share.
+        #[arg(long)]
+        all: bool,
     },
     /// The symbols in the files changed since the merge base with BASE.
     PrContext {
@@ -60,9 +68,16 @@ enum Verb {
 /// What the caller asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Query {
-    At { file: String, line: usize },
+    At {
+        file: String,
+        line: usize,
+    },
     Callers(String),
-    Callees(String),
+    Callees {
+        name: String,
+        file: Option<String>,
+        all: bool,
+    },
     PrContext(String),
 }
 
@@ -71,10 +86,14 @@ impl Query {
         let (verb, arg) = match self {
             Query::At { file, line } => ("at", format!("{file}:{line}")),
             Query::Callers(s) => ("callers", s.clone()),
-            Query::Callees(s) => ("callees", s.clone()),
+            Query::Callees { name, .. } => ("callees", name.clone()),
             Query::PrContext(s) => ("pr-context", s.clone()),
         };
-        QueryView { verb, arg }
+        let file = match self {
+            Query::Callees { file, .. } => file.clone(),
+            _ => None,
+        };
+        QueryView { verb, arg, file }
     }
 }
 
@@ -83,7 +102,7 @@ fn unsafe_value(v: &str) -> bool {
     v.is_empty() || v.starts_with('-') || v.chars().any(char::is_control)
 }
 
-/// Parse `<file>:<line>`; the file is relative to the root, and takes the spelling git has.
+/// Parse `<file>:<line>`.
 fn parse_at(s: &str) -> Result<Query, String> {
     let (file, line) = s.rsplit_once(':').ok_or("expected <file>:<line>")?;
     let line: u32 = line
@@ -91,6 +110,14 @@ fn parse_at(s: &str) -> Result<Query, String> {
         .ok()
         .filter(|l| *l > 0)
         .ok_or("the line must be a number from 1")?;
+    Ok(Query::At {
+        file: parse_file(file)?,
+        line: line as usize,
+    })
+}
+
+/// Parse a file relative to the root; it takes the spelling git has.
+fn parse_file(file: &str) -> Result<String, String> {
     let parts: Option<Vec<&str>> = Path::new(file)
         .components()
         .filter(|c| *c != Component::CurDir)
@@ -103,10 +130,7 @@ fn parse_at(s: &str) -> Result<Query, String> {
     if unsafe_value(&file) {
         return Err("the file must be a path relative to the root, inside it".into());
     }
-    Ok(Query::At {
-        file,
-        line: line as usize,
-    })
+    Ok(file)
 }
 
 /// Check a symbol, base or commit given by the caller.
@@ -124,6 +148,8 @@ fn check_value(v: &str) -> Result<String, String> {
 struct QueryView {
     verb: &'static str,
     arg: String,
+    #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -135,6 +161,13 @@ struct Symbol {
     #[serde(skip_serializing_if = "Option::is_none")]
     end_line: Option<usize>,
     ambiguous: bool,
+}
+
+/// A called name whose ambiguous rows are left out, and how many they are.
+#[derive(Serialize)]
+struct Omitted {
+    name: String,
+    defs: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -159,6 +192,8 @@ struct Facts {
     engine: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     symbols: Option<Vec<Symbol>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    omitted: Vec<Omitted>,
     #[serde(skip_serializing_if = "Option::is_none")]
     defs: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -171,7 +206,11 @@ pub fn run(args: FactsArgs) -> ExitCode {
     let query = match args.verb {
         Verb::At { at } => at,
         Verb::Callers { symbol } => Query::Callers(symbol),
-        Verb::Callees { symbol } => Query::Callees(symbol),
+        Verb::Callees { symbol, file, all } => Query::Callees {
+            name: symbol,
+            file,
+            all,
+        },
         Verb::PrContext { base } => Query::PrContext(base),
     };
     let dir = args
@@ -200,20 +239,25 @@ fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts 
         head: None,
         engine: concat!("native ", env!("CARGO_PKG_VERSION")),
         symbols: None,
+        omitted: Vec::new(),
         defs: None,
         floor: None,
         base: None,
     };
-    match answer(dir, query, rev, until, &mut f) {
+    let mut answered = answer(dir, query, rev, until, &mut f);
+    if Instant::now() >= until {
+        // No answer past the limit, and any other failure, such as a reader cut short, is its effect.
+        answered = Err(TRUNCATED.into());
+    }
+    match answered {
         Ok(symbols) => {
             f.status = Status::Known;
             f.symbols = Some(symbols);
         }
         Err(reason) => {
-            // Past the limit any other failure, such as a reader cut short, is its effect.
-            let late = Instant::now() >= until;
-            f.reason = Some(if late { TRUNCATED.into() } else { reason });
+            f.reason = Some(reason);
             (f.defs, f.floor) = (None, None);
+            f.omitted.clear();
         }
     }
     f
@@ -522,6 +566,19 @@ impl Rows {
             .and_modify(|r| r.ambiguous &= ambiguous)
             .or_insert(row);
     }
+
+    /// Take out the ambiguous rows of each name that has more than `AMBIGUOUS_ROWS` of them.
+    fn omit(&mut self) -> Vec<Omitted> {
+        let mut count: BTreeMap<String, usize> = BTreeMap::new();
+        for r in self.0.values().filter(|r| r.ambiguous) {
+            *count.entry(r.name.clone()).or_default() += 1;
+        }
+        count.retain(|_, n| *n > AMBIGUOUS_ROWS);
+        self.0
+            .retain(|_, r| !r.ambiguous || !count.contains_key(&r.name));
+        let omitted = count.into_iter();
+        omitted.map(|(name, defs)| Omitted { name, defs }).collect()
+    }
 }
 
 /// The row of a definition, or of the file scope.
@@ -611,9 +668,16 @@ fn answer(
                 }
             }
         }
-        Query::Callers(name) | Query::Callees(name) => {
+        Query::Callers(name) | Query::Callees { name, .. } => {
             let sources = tree.sources(root, None, until)?;
-            let files = holding(&sources, &HashSet::from([name.as_str()]), false, until)?;
+            let from = match query {
+                Query::Callees { file: Some(f), .. } => {
+                    let at = sources.iter().position(|s| s.path == *f);
+                    at.map_or(&[][..], |i| &sources[i..=i])
+                }
+                _ => &sources,
+            };
+            let files = holding(from, &HashSet::from([name.as_str()]), false, until)?;
             let mut defs: HashMap<Lang, usize> = HashMap::new();
             for (_, lang, file) in &files {
                 let here = file.defs.iter().filter(|d| d.name == *name).count();
@@ -624,15 +688,18 @@ fn answer(
                 return Err(NOT_FOUND.into());
             }
             (f.defs, f.floor) = (Some(all), Some(true));
-            if matches!(query, Query::Callers(_)) {
+            if let Query::Callees { all, .. } = query {
+                callees(name, &sources, &files, until, &mut rows)?;
+                if !all {
+                    f.omitted = rows.omit();
+                }
+            } else {
                 for (path, lang, file) in files.iter().filter(|(_, lang, _)| defs[lang] > 0) {
                     for c in file.calls.iter().filter(|c| c.name == *name) {
                         let from = c.inside.map(|i| &file.defs[i]);
                         rows.add(path, from, defs[lang] > 1 || c.receiver);
                     }
                 }
-            } else {
-                callees(name, &sources, &files, until, &mut rows)?;
             }
         }
     }

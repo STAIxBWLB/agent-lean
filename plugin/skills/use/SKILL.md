@@ -7,6 +7,7 @@ Use the narrowest command that answers the question:
 
 - `alean facts at <file>:<line>` finds enclosing definitions.
 - `alean facts callers <symbol>` and `alean facts callees <symbol>` show direct edges.
+- When `callees` joins several definitions of `<symbol>` (`defs` above 1), add `--in <file>` to ask about one file's. `omitted` lists called names with too many possible definitions; `--all` gives their rows.
 - `alean facts pr-context <base>` lists symbols in changed files since the merge base.
 - `alean rw . --for="<question>"` gives a read-only code map when facts are not enough. It needs the optional engine.
 

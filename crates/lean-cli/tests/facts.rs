@@ -246,6 +246,84 @@ fn an_edge_stays_in_its_language() {
 }
 
 #[test]
+fn a_called_name_with_many_definitions_is_named_once() {
+    let d = Dir::repo("common");
+    d.write(
+        "a.rs",
+        "fn run() {\n    one();\n    x.five();\n    x.six();\n    x.near();\n}\nfn near() {}\n",
+    );
+    d.write("b.rs", "fn run() {\n    two();\n}\n");
+    d.write("c.rs", "fn run() {\n    x.six();\n}\n");
+    d.write(
+        "e.py",
+        "def mixed():\n    many()\n    x.many()\n\ndef many(): pass\n",
+    );
+    d.write("one.rs", "fn one() {}\nfn two() {}\n");
+    for i in 0..6 {
+        let five = if i < 5 { "fn five() {}\n" } else { "" };
+        d.write(&format!("d{i}.rs"), format!("fn six() {{}}\n{five}"));
+        d.write(&format!("p{i}.py"), "def many(): pass\n");
+    }
+    d.commit();
+    let five: Vec<String> = (0..5).map(|i| format!("d{i}.rs:2 fn five ?")).collect();
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        let ask = |args: &[&str]| known(&d.0, &[&["callees", "run"], args, rev].concat());
+        let near = "a.rs:7 fn near ?".to_string();
+        let (one, two) = ("one.rs:1 fn one", "one.rs:2 fn two");
+
+        // Five ambiguous rows stay, six do not; a name with one definition is never left out.
+        let v = ask(&[]);
+        let mut want = vec![near.clone()];
+        want.extend(five.clone());
+        want.extend([one.to_string(), two.to_string()]);
+        assert_eq!(rows(&v), want);
+        let six = serde_json::json!([{ "name": "six", "defs": 6 }]);
+        assert_eq!(v["omitted"], six);
+        assert_eq!(v["defs"], 3);
+        assert!(v["query"].get("in").is_none());
+
+        let v = ask(&["--all"]);
+        assert_eq!(rows(&v).len(), want.len() + 6);
+        assert!(v.get("omitted").is_none());
+
+        // One file's definitions of the symbol; what they call may be anywhere.
+        let v = ask(&["--in", "./a.rs"]);
+        want.pop();
+        assert_eq!(rows(&v), want);
+        assert_eq!(v["omitted"], six);
+        assert_eq!(v["defs"], 1);
+        assert_eq!(v["query"]["in"], "a.rs");
+        let v = ask(&["--in", "a.rs", "--all"]);
+        want.splice(1..1, (0..6).map(|i| format!("d{i}.rs:1 fn six ?")));
+        want.sort();
+        assert_eq!(rows(&v), want);
+        assert!(v.get("omitted").is_none());
+        assert_eq!(v["defs"], 1);
+        assert_eq!(v["query"]["in"], "a.rs");
+        let v = ask(&["--in", "b.rs"]);
+        assert_eq!(rows(&v), [two]);
+        assert!(v.get("omitted").is_none());
+        // Every row left out is still a known answer.
+        let v = ask(&["--in", "c.rs"]);
+        assert!(rows(&v).is_empty());
+        assert_eq!(v["omitted"], six);
+        // The file's own definition is certain, so it stays next to the rows left out.
+        let mixed = |args: &[&str]| known(&d.0, &[&["callees", "mixed"], args, rev].concat());
+        let v = mixed(&[]);
+        assert_eq!(rows(&v), ["e.py:5 fn many"]);
+        assert_eq!(
+            v["omitted"],
+            serde_json::json!([{ "name": "many", "defs": 6 }])
+        );
+        assert_eq!(rows(&mixed(&["--all"])).len(), 7);
+        for file in ["one.rs", "gone.rs"] {
+            let args = [&["callees", "run", "--in", file], rev].concat();
+            assert_eq!(reason(&d.0, &args), "symbol-not-found");
+        }
+    }
+}
+
+#[test]
 fn many_files_give_one_order() {
     let d = Dir::repo("order");
     for i in 0..60 {
@@ -384,6 +462,9 @@ fn usage_errors_exit_2() {
     for args in [
         &["callers", "--mcp"][..],
         &["callees", ""],
+        &["callees", "a", "--in", "../a.rs"],
+        &["callees", "a", "--in", "--all"],
+        &["callers", "a", "--all"],
         &["pr-context", "--output=x"],
         &["callers", "a", "--rev", "--all"],
         &["callers", "a", "--rev", ""],
