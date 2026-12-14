@@ -1,7 +1,7 @@
 //! Named function bodies, normalized by syntax, and review candidates across files.
 
 use super::{Lang, late, parse, too_many_indents};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use tree_sitter::{
     Node, Parser, QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator,
@@ -119,10 +119,14 @@ impl Detector {
         if cursor.did_exceed_match_limit() || late(until).is_break() {
             return Err("truncated");
         }
-        // A method can also match the language's plain function pattern.
+        // A single body can match multiple patterns. Prefer the binding in
+        // `const outer = function inner() { ... }` by visiting names in source order.
         functions.sort_unstable_by_key(|(name, ..)| name.start_byte());
-        functions.dedup_by_key(|(name, ..)| name.start_byte());
+        let mut seen = HashSet::new();
         for (name, def, block) in functions {
+            if !seen.insert(block.id()) {
+                continue;
+            }
             let line = def.start_position().row + 1;
             let end_line = def.end_position().row + 1;
             self.report.total_loc += end_line - line + 1;

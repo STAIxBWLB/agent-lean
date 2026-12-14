@@ -76,6 +76,41 @@ fn directory_first_and_native_views_match() {
 }
 
 #[test]
+fn named_function_expressions_count_each_body_once() {
+    let d = Dir::new("expressions");
+    let path = d.0.join("test/expressions.js");
+    let expr = format!("function inner() {{ {} }}", "ping(1);".repeat(12));
+    for source in [
+        format!("const outer = {expr}"),
+        format!("const outer = {expr};"),
+        format!("const obj = {{ outer: {expr} }};"),
+        format!("class C {{ outer = {expr}; }}"),
+    ] {
+        fs::write(&path, &source).unwrap();
+        let report = d.json();
+        assert_eq!(report["total"], 0, "{source}: {report}");
+        assert_eq!(report["total_loc"], 1);
+        assert_eq!(report["dup_loc"], 0);
+    }
+
+    // Two distinct bodies on one line still form a real clone group.
+    fs::write(
+        &path,
+        format!("const first = {expr}; const second = {expr};"),
+    )
+    .unwrap();
+    let report = d.json();
+    assert_eq!(report["total"], 1);
+    assert_eq!(report["type2"], 1);
+    assert_eq!(report["total_loc"], 2);
+    assert_eq!(report["dup_loc"], 1);
+    let members = report["groups"][0]["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["name"], "first");
+    assert_eq!(members[1]["name"], "second");
+}
+
+#[test]
 fn near_pair_uses_one_representative_and_paging_preserves_totals() {
     let d = Dir::new("near");
     let body = "put(a, 2);".repeat(10);
