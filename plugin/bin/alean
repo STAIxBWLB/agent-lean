@@ -19,27 +19,42 @@ physical_parent() (
   fi
 )
 
-# Fails when any link on the way is in the repository: the links are followed again
-# when the file is run, and the repository could point them elsewhere.
+# Follows an absolute path one name at a time, as the system does when it runs the
+# file. Fails when the path or any link on it passes through the repository, which
+# could point the link elsewhere before the file is run.
 resolve_file() (
-  path=$1
+  newline='
+'
+  rest=$1
+  case $rest in *"$newline"*) exit 1 ;; esac
+  physical=
   links=0
-  while :; do
-    physical=$(physical_parent "$path") || exit 1
-    inside_repo "$path" "$repo_root" && exit 1
-    inside_repo "$physical" "$repo_root" && exit 1
-    if [ ! -L "$physical" ]; then
-      printf '%s\n' "$physical"
-      exit 0
+  while [ -n "$rest" ]; do
+    rest=${rest#/}
+    name=${rest%%/*}
+    case $rest in */*) rest=/${rest#*/} ;; *) rest= ;; esac
+    case $name in
+      '' | .) continue ;;
+      ..) physical=${physical%/*}; continue ;;
+    esac
+    [ "${physical:-/}" -ef "$repo_root" ] && exit 1
+    if [ ! -L "$physical/$name" ]; then
+      physical=$physical/$name
+      continue
     fi
     links=$((links + 1))
     [ "$links" -le 40 ] || exit 1
-    target=$(readlink "$physical" 2>/dev/null) || exit 1
+    # The x keeps a newline at the end of the target. The system's own readlink is
+    # used, whatever PATH holds.
+    target=$(command -p readlink -n "$physical/$name" 2>/dev/null && printf x) || exit 1
+    target=${target%x}
     case $target in
-      /*) path=$target ;;
-      *) path=${physical%/*}/$target ;;
+      *"$newline"*) exit 1 ;;
+      /*) physical='' rest=$target$rest ;;
+      *) rest=/$target$rest ;;
     esac
   done
+  printf '%s\n' "$physical"
 )
 
 find_repo_root() (
@@ -49,23 +64,6 @@ find_repo_root() (
       printf '%s\n' "$directory"
       exit 0
     fi
-    [ "$directory" != / ] || exit 1
-    directory=${directory%/*}
-    [ -n "$directory" ] || directory=/
-  done
-)
-
-inside_repo() (
-  candidate=$1
-  root=$2
-  [ -n "$root" ] || exit 1
-  case $candidate in
-    */*) directory=${candidate%/*}; [ -n "$directory" ] || directory=/ ;;
-    *) directory=. ;;
-  esac
-  case $directory in /*) ;; *) directory=$PWD/$directory ;; esac
-  while :; do
-    [ "$directory" -ef "$root" ] && exit 0
     [ "$directory" != / ] || exit 1
     directory=${directory%/*}
     [ -n "$directory" ] || directory=/

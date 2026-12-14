@@ -206,7 +206,7 @@ run_multi() {
   xdg=$2
   shift 2
   : >"$work/call.log"
-  if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$xdg" PATH="$path:$sys_path" \
+  if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$xdg" PATH="$path" \
     CALL_LOG="$work/call.log" FAIL_HOOK="$fail" "$shell" "$launcher" "$@" \
     >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
 }
@@ -214,27 +214,38 @@ run_multi() {
 fail=no
 printf '%s\n' alean '<facts>' '<two words>' "<it's \"quoted\">" '<-->' '<>' >"$work/expected"
 for from in bin user xdg; do
-  if [ "$from" = xdg ]; then path=$work/empty xdg=$multi/xdg; else path=$multi/$from xdg=$work/no-xdg; fi
+  if [ "$from" = xdg ]; then path=$work/path-bin:$sys_path xdg=$multi/xdg; else path=$multi/$from:$sys_path xdg=$work/no-xdg; fi
   run_multi "$path" "$xdg" facts 'two words' "it's \"quoted\"" -- ''
   check "linked binary in $from keeps its name, arguments and exit code" "$( [ "$status" -eq 7 ] && cmp -s "$work/call.log" "$work/expected" && [ "$(cat "$work/err")" = noise ] && echo yes || echo no )"
 done
 
+run_multi "$multi/user" "$work/no-xdg" facts
+check "linked binary is found when PATH holds only its directory" "$( [ "$status" -eq 7 ] && echo yes || echo no )"
+
 for event in session-start subagent-start; do
-  run_multi "$multi/user" "$work/no-xdg" hook "$event"
+  run_multi "$multi/user:$sys_path" "$work/no-xdg" hook "$event"
   check "linked binary answers $event once" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "{\"name\":\"$event\"}" ] && [ ! -s "$work/err" ] && [ "$(grep -c '^alean$' "$work/call.log")" -eq 1 ] && echo yes || echo no )"
   fail=yes
-  run_multi "$multi/user" "$work/no-xdg" hook "$event"
+  run_multi "$multi/user:$sys_path" "$work/no-xdg" hook "$event"
   fail=no
   check "failing linked binary is silent on $event" "$( [ "$status" -eq 0 ] && [ -s "$work/call.log" ] && [ ! -s "$work/out" ] && [ ! -s "$work/err" ] && echo yes || echo no )"
 done
 
-mkdir -p "$work/via-file" "$work/via-dir" "$work/dangling" "$work/cycle"
+mkdir -p "$work/via-file" "$work/via-dir" "$work/via-alias" "$work/newline" "$work/dangling" "$work/cycle"
 ln -s "$repo_test/file-link/alean" "$work/via-file/alean"
 ln -s "$repo_test/dir-link/alean" "$work/via-dir/alean"
+ln -s "$repo_test/dir-link" "$work/alias"
+ln -s "$work/alias/alean" "$work/via-alias/alean"
+# The shell drops a newline at the end of what readlink prints: not the same file.
+make_echo_binary "$work/newline/file"
+ln -s "$repo_direct" "$work/newline/file
+"
+ln -s "file
+" "$work/newline/alean"
 ln -s "$work/nothing" "$work/dangling/alean"
 ln -s other "$work/cycle/alean"
 ln -s alean "$work/cycle/other"
-for link in via-file via-dir dangling cycle; do
+for link in via-file via-dir via-alias newline dangling cycle; do
   if run_missing "$root" "$work/$link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
   check "external symlink ($link) is skipped" "$result"
 done
