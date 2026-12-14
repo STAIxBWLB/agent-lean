@@ -76,7 +76,6 @@ usable_binary() (
   [ -f "$candidate" ] && [ -x "$candidate" ] || exit 1
   given=$(physical_parent "$candidate") || exit 1
   resolved=$(resolve_file "$candidate") || exit 1
-  [ -f "$resolved" ] && [ -x "$resolved" ] || exit 1
 
   given_dir=${given%/*}
   resolved_dir=${resolved%/*}

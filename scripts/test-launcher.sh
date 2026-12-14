@@ -238,6 +238,14 @@ done
 run_multi "$multi/user" "$work/no-xdg" facts
 check "linked binary is found when PATH holds only its directory" "$( [ "$status" -eq 7 ] && echo yes || echo no )"
 
+mkdir -p "$multi/odd"
+cp "$multi/bin/.dispatcher" "$multi/odd/file
+"
+ln -s "file
+" "$multi/odd/alean"
+run_multi "$multi/odd:$sys_path" "$work/no-xdg" facts
+check "linked binary whose file name ends in a newline is found" "$( [ "$status" -eq 7 ] && echo yes || echo no )"
+
 for event in session-start subagent-start; do
   run_multi "$multi/user:$sys_path" "$work/no-xdg" hook "$event"
   check "linked binary answers $event once" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "{\"name\":\"$event\"}" ] && [ ! -s "$work/err" ] && [ "$(grep -c '^alean$' "$work/call.log")" -eq 1 ] && echo yes || echo no )"
