@@ -62,6 +62,12 @@ answers '"name": "callee"' facts callees caller
 answers '"name": "added"' facts pr-context HEAD^
 answers 'b.rs' debt
 answers 'b.rs' delta HEAD^..HEAD
+mkdir test
+for name in one two; do
+  printf 'fn %s() { run(1); run(2); run(3); run(4); run(5); run(6); run(7); run(8); }\n' "$name"
+done >test/example.rs
+answers '<group type="2"' test --clones
+answers '"type2":1' clones test --json
 needs_engine rw --version
 needs_engine delta HEAD^..HEAD --quality
 echo "smoke passed: $(run version)"

@@ -9,6 +9,7 @@ Use the narrowest command that answers the question:
 - `alean facts callers <symbol>` and `alean facts callees <symbol>` show direct edges.
 - When `callees` joins several definitions of `<symbol>` (`defs` above 1), add `--in <file>` to ask about one file's. `omitted` lists called names with too many possible definitions; `--all` gives their rows.
 - `alean facts pr-context <base>` lists symbols in changed files since the merge base.
+- `alean clones DIR` finds repeated functions without an engine. Use `alean test --clones` for XML in a directory named `test`. Check `skipped`, `type3_capped` and `has_more` before interpreting a page.
 - `alean rw . --for="<question>"` gives a read-only code map when facts are not enough. It needs the optional engine.
 
 `floor` is a lower bound, never a total. `unknown`, `truncated`, `partial`, and `symbol-not-found` do not mean none; `symbol-not-found` only means no definition was found. Check the source before stating a result as fact.
