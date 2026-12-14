@@ -79,10 +79,14 @@ odd=$work/'it'"'"'s "a" $HOME `id` \ ''*'"'
 mkdir -p "$odd/bin"
 cp "$launcher" "$odd/bin/alean"
 printf 'printf "stub ran\\n"\n' >"$odd/install.sh"
-if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
-  "$shell" "$odd/bin/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
-sed 's/^alean is not installed. Run: //' "$work/err" >"$work/pasted"
-check "printed install command is safe to paste" "$( [ "$status" -eq 3 ] && [ "$("$shell" "$work/pasted" 2>&1)" = "stub ran" ] && echo yes || echo no )"
+mkdir -p "$work/link-bin"
+ln -s "$odd/bin/alean" "$work/link-bin/alean"
+for called in "$odd/bin" "$work/link-bin"; do
+  if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
+    "$shell" "$called/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+  sed 's/^alean is not installed. Run: //' "$work/err" >"$work/pasted"
+  check "printed install command is safe to paste (${called##*/})" "$( [ "$status" -eq 3 ] && [ "$("$shell" "$work/pasted" 2>&1)" = "stub ran" ] && echo yes || echo no )"
+done
 
 data_bin=$work/data-xdg/alean/bin/alean
 path_bin=$work/path-bin/alean
@@ -114,6 +118,11 @@ make_echo_binary "$repo_direct"
 if run_missing "$root" "$repo_test/direct:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "binary named inside repository is skipped" "$result"
 
+if [ -e /proc/self/cwd ]; then
+  if run_missing "$repo_test/direct" "/proc/self/cwd:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "binary inside repository named through /proc/self is skipped" "$result"
+fi
+
 mkdir -p "$work/symlink-bin"
 ln -s "$repo_direct" "$work/symlink-bin/alean"
 if run_missing "$root" "$work/symlink-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
@@ -124,6 +133,23 @@ make_echo_binary "$work/outside-bin/alean"
 ln -s "$work/outside-bin" "$repo_test/dir-link"
 if run_missing "$root" "$repo_test/dir-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "binary named through a repository directory symlink is skipped" "$result"
+
+up=$(printf '%s' "$root" | sed 's:/[^/]*:/..:g')
+if run_missing "$root" "$root$up$work/outside-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "external binary named by way of the repository is skipped" "$result"
+if [ -e /proc/self/cwd ]; then
+  # Three more steps than needed: as many as there are names in /proc/<id>/cwd.
+  if run_missing "$root" "/proc/self/cwd$up/../../..$work/outside-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "external binary named by way of /proc/self and the repository is skipped" "$result"
+fi
+
+# A repository whose name ends in a newline, next to one without it.
+odd_repo="$work/odd-repo
+"
+make_echo_binary "$odd_repo/bin/alean"
+mkdir -p "$odd_repo/.git" "$work/odd-repo"
+if run_missing "$odd_repo" "$odd_repo/bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "binary in a repository whose name ends in a newline is skipped" "$result"
 
 mkdir -p "$repo_test/file-link"
 ln -s "$work/outside-bin/alean" "$repo_test/file-link/alean"
@@ -184,6 +210,79 @@ chmod 755 "$work/one/bin/alean" "$work/two/bin/alean"
 if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$work/one/bin:$work/two/bin:$sys_path" \
   "$shell" "$work/one/bin/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
 check "two launchers stop at the recursion guard" "$( [ "$status" -eq 3 ] && [ "$(wc -l <"$work/err" | tr -d ' ')" -eq 1 ] && echo yes || echo no )"
+
+# One executable that serves several commands and picks one by the name it is run as.
+multi=$work/multi
+mkdir -p "$multi/bin" "$multi/user" "$multi/xdg/alean/bin"
+cat >"$multi/bin/.dispatcher" <<'EOF'
+#!/bin/sh
+{ printf '%s\n' "${0##*/}"; printf '<%s>\n' "$@"; } >>"$CALL_LOG"
+[ "${0##*/}" = alean ] || exit 1
+[ "$1" = hook ] && [ "$FAIL_HOOK" = no ] && { printf '{"name":"%s"}\n' "$2"; exit 0; }
+printf 'noise\n' >&2
+exit 7
+EOF
+chmod 755 "$multi/bin/.dispatcher"
+ln -s .dispatcher "$multi/bin/alean"
+ln -s ../bin/alean "$multi/user/alean"
+ln -s "$multi/bin/.dispatcher" "$multi/xdg/alean/bin/alean"
+
+run_multi() {
+  path=$1
+  xdg=$2
+  shift 2
+  : >"$work/call.log"
+  if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$xdg" PATH="$path" \
+    CALL_LOG="$work/call.log" FAIL_HOOK="$fail" "$shell" "$launcher" "$@" \
+    >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+}
+
+fail=no
+printf '%s\n' alean '<facts>' '<two words>' "<it's \"quoted\">" '<-->' '<>' >"$work/expected"
+for from in bin user xdg; do
+  if [ "$from" = xdg ]; then path=$work/path-bin:$sys_path xdg=$multi/xdg; else path=$multi/$from:$sys_path xdg=$work/no-xdg; fi
+  run_multi "$path" "$xdg" facts 'two words' "it's \"quoted\"" -- ''
+  check "linked binary in $from keeps its name, arguments and exit code" "$( [ "$status" -eq 7 ] && cmp -s "$work/call.log" "$work/expected" && [ "$(cat "$work/err")" = noise ] && echo yes || echo no )"
+done
+
+run_multi "$multi/user" "$work/no-xdg" facts
+check "linked binary is found when PATH holds only its directory" "$( [ "$status" -eq 7 ] && echo yes || echo no )"
+
+mkdir -p "$multi/odd"
+cp "$multi/bin/.dispatcher" "$multi/odd/file
+"
+ln -s "file
+" "$multi/odd/alean"
+run_multi "$multi/odd:$sys_path" "$work/no-xdg" facts
+check "linked binary whose file name ends in a newline is found" "$( [ "$status" -eq 7 ] && echo yes || echo no )"
+
+for event in session-start subagent-start; do
+  run_multi "$multi/user:$sys_path" "$work/no-xdg" hook "$event"
+  check "linked binary answers $event once" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "{\"name\":\"$event\"}" ] && [ ! -s "$work/err" ] && [ "$(grep -c '^alean$' "$work/call.log")" -eq 1 ] && echo yes || echo no )"
+  fail=yes
+  run_multi "$multi/user:$sys_path" "$work/no-xdg" hook "$event"
+  fail=no
+  check "failing linked binary is silent on $event" "$( [ "$status" -eq 0 ] && [ -s "$work/call.log" ] && [ ! -s "$work/out" ] && [ ! -s "$work/err" ] && echo yes || echo no )"
+done
+
+mkdir -p "$work/via-file" "$work/via-dir" "$work/via-alias" "$work/newline" "$work/dangling" "$work/cycle"
+ln -s "$repo_test/file-link/alean" "$work/via-file/alean"
+ln -s "$repo_test/dir-link/alean" "$work/via-dir/alean"
+ln -s "$repo_test/dir-link" "$work/alias"
+ln -s "$work/alias/alean" "$work/via-alias/alean"
+# The shell drops a newline at the end of what readlink prints: not the same file.
+make_echo_binary "$work/newline/file"
+ln -s "$repo_direct" "$work/newline/file
+"
+ln -s "file
+" "$work/newline/alean"
+ln -s "$work/nothing" "$work/dangling/alean"
+ln -s other "$work/cycle/alean"
+ln -s alean "$work/cycle/other"
+for link in via-file via-dir via-alias newline dangling cycle; do
+  if run_missing "$root" "$work/$link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "external symlink ($link) is skipped" "$result"
+done
 
 for skill in use review audit; do
   file=plugin/skills/$skill/SKILL.md
