@@ -10,6 +10,8 @@ use tree_sitter::{
     QueryCursorState, StreamingIterator, Tree,
 };
 
+pub mod clones;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
     Rust,

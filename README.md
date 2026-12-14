@@ -2,8 +2,8 @@
 
 `alean` helps coding agents write less code. It gives them a short set of rules
 (reuse before writing, the standard library before a dependency, the least code
-that works) and the facts to follow them: who calls a symbol, what a change
-added, and which shortcuts the repository has marked. It is one binary, works in
+that works) and the facts to follow them: who calls a symbol, which functions repeat,
+what a change added, and which shortcuts the repository has marked. It is one binary, works in
 any git repository, and needs no agent-hub and no other tool of that family. A
 pinned [ripwire](https://github.com/redhat-et/ripwire) engine can be added for
 the code map and the quality report; nothing else needs it.
@@ -90,6 +90,7 @@ claude plugin marketplace remove agent-lean
 | Command | What it does |
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
+| `alean clones [DIR] [--json] [--limit N] [--offset N]` | Finds duplicate and similar functions without an engine. `alean DIR --clones` gives the XML view. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
 | `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
@@ -98,6 +99,57 @@ claude plugin marketplace remove agent-lean
 | `alean rw <arguments>` | Runs the engine, once installed, with the arguments unchanged and returns its exit code. |
 | `alean block` | Prints the rules for an `AGENTS.md` or `CLAUDE.md` file. |
 | `alean hook session-start \| subagent-start` | Prints the same rules as Claude Code hook output. The plugin calls it. |
+
+### `alean clones`
+
+```sh
+alean test --clones                  # XML groups in the test directory
+alean clones test                    # the same findings as text
+alean clones test --json --limit 10  # the first ten groups
+alean clones                         # search the current directory
+```
+
+`test` is a directory. Use `tests` or another path if that is where the code
+lives. Both forms read the directory on disk, including untracked files. They
+need neither Git nor ripwire. Paths in the result are relative to that directory,
+with one-based lines. Use `--offset N` to skip groups. The default page and
+`--limit 0` show up to 80 groups. Totals cover the full scan.
+
+The detector reads named functions and methods in the same languages as
+`facts`. It ignores comments and spacing, normalizes identifiers and literals,
+and keeps operators and control flow. It also considers the structure inside
+template strings, common in tests that generate programs. Anonymous callbacks
+are outside the scan. A candidate can span languages.
+
+- **Type 2** groups share a normalized body of at least 40 tokens.
+- **Type 3** pairs compare one representative per distinct body. The shorter
+  must have at least 70% of the longer body's token count. The two sets of
+  five-token sequences must have a Jaccard similarity of at least 0.40. A pair
+  needs a score of at least 0.80, twice the longest common subsequence length
+  divided by the two token counts added together.
+- Groups linked by a shared member have the same `gid`. For each cluster,
+  `dup_loc` counts the lines of all members except one longest member.
+  `total_loc` includes short functions. These are function spans, so nested
+  definitions can overlap. Inspect both bodies before extracting a helper.
+
+The directory-first XML view uses `lean.clones/v1`, with `group` elements and
+`f` members carrying `n` (name) and `p` (path and line). Both forms accept
+`--json` for structured members and counts. The native detector can differ
+from [ripwire](https://github.com/redhat-et/ripwire/blob/v0.7.1/src/clones.h)
+in parsing, tokenization and candidate selection. For upstream output, including
+its idiom and exemption labels, use `alean rw test --clones` with the engine.
+
+The root must be a directory. Its parent path resolves normally. The scan
+rejects a symlink as the root and skips links inside it, along with directories named `.git`, `.worktrees`, `target`,
+`node_modules`, `.venv` and `__pycache__`. The `skipped` count includes invalid
+UTF-8 paths and supported files that contain a NUL, exceed 8 MiB or are not
+UTF-8. Counts are lower bounds. `capped` describes paging, while
+`type3_capped` means comparison work or the 10,000-pair limit cut the near
+search short. Narrow the directory in that case. Exact groups are still shown.
+A missing directory, read failure, parser limit or exhausted input budget
+(30 seconds, 200,000 directory entries or 4 million tokens) gives exit 3 and
+`unknown` in JSON. Exit 0 includes scans with no matches. Invalid arguments
+give exit 2.
 
 ### `alean debt`
 
@@ -265,7 +317,7 @@ scripts/check.sh
   Rust, TypeScript, JavaScript, Python and Go (all MIT): the parsers behind
   `alean facts`.
 
-The specifications are STAIxBWLB/agent-lean#1, #8, #15 and #24.
+The specifications are STAIxBWLB/agent-lean#1, #8, #15, #24, #32 and #39.
 
 ## License
 

@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod clones;
 mod debt;
 mod delta;
 mod engine;
@@ -25,6 +26,8 @@ struct Cli {
 enum Command {
     /// Print the alean version.
     Version,
+    /// Find duplicate and similar functions in a directory (also: alean DIR --clones).
+    Clones(clones::ClonesArgs),
     /// List the marked shortcuts of the current git work tree.
     Debt(debt::DebtArgs),
     /// Facts about a committed range A..B: files, dependencies, markers.
@@ -46,12 +49,20 @@ fn version_line() -> String {
 }
 
 fn main() -> ExitCode {
-    let argv: Vec<_> = std::env::args_os().collect();
+    let mut argv: Vec<_> = std::env::args_os().collect();
     // `rw` takes its arguments verbatim, `--` included: clap would drop a leading `--`.
     if argv.get(1).is_some_and(|c| c == "rw") {
         return rw::run(argv.into_iter().skip(2).collect());
     }
-    let command = if argv.get(1).is_some_and(|c| c == "hook") {
+    let hook = argv.get(1).is_some_and(|c| c == "hook");
+    let directory_first = !hook
+        && argv.get(2).is_some_and(|arg| arg == "--clones")
+        && !argv[1].as_encoded_bytes().starts_with(b"-");
+    if directory_first {
+        argv[2] = "clones".into();
+        argv.swap(1, 2);
+    }
+    let command = if hook {
         let Some(event) = hook::parse_event(&argv[2..]) else {
             return ExitCode::SUCCESS;
         };
@@ -69,6 +80,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Hook(args) => hook::run(args.event),
+        Command::Clones(args) => clones::run(args, directory_first),
         Command::Debt(args) => debt::run(args),
         Command::Delta(args) => delta::run(args),
         Command::Engine(args) => engine::run(args),
