@@ -118,6 +118,11 @@ make_echo_binary "$repo_direct"
 if run_missing "$root" "$repo_test/direct:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "binary named inside repository is skipped" "$result"
 
+if [ -e /proc/self/cwd ]; then
+  if run_missing "$repo_test/direct" "/proc/self/cwd:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "binary inside repository named through /proc/self is skipped" "$result"
+fi
+
 mkdir -p "$work/symlink-bin"
 ln -s "$repo_direct" "$work/symlink-bin/alean"
 if run_missing "$root" "$work/symlink-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
