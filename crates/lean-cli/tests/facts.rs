@@ -254,10 +254,15 @@ fn a_called_name_with_many_definitions_is_named_once() {
     );
     d.write("b.rs", "fn run() {\n    two();\n}\n");
     d.write("c.rs", "fn run() {\n    x.six();\n}\n");
+    d.write(
+        "e.py",
+        "def mixed():\n    many()\n    x.many()\n\ndef many(): pass\n",
+    );
     d.write("one.rs", "fn one() {}\nfn two() {}\n");
     for i in 0..6 {
         let five = if i < 5 { "fn five() {}\n" } else { "" };
         d.write(&format!("d{i}.rs"), format!("fn six() {{}}\n{five}"));
+        d.write(&format!("p{i}.py"), "def many(): pass\n");
     }
     d.commit();
     let five: Vec<String> = (0..5).map(|i| format!("d{i}.rs:2 fn five ?")).collect();
@@ -302,6 +307,15 @@ fn a_called_name_with_many_definitions_is_named_once() {
         let v = ask(&["--in", "c.rs"]);
         assert!(rows(&v).is_empty());
         assert_eq!(v["omitted"], six);
+        // The file's own definition is certain, so it stays next to the rows left out.
+        let mixed = |args: &[&str]| known(&d.0, &[&["callees", "mixed"], args, rev].concat());
+        let v = mixed(&[]);
+        assert_eq!(rows(&v), ["e.py:5 fn many"]);
+        assert_eq!(
+            v["omitted"],
+            serde_json::json!([{ "name": "many", "defs": 6 }])
+        );
+        assert_eq!(rows(&mixed(&["--all"])).len(), 7);
         for file in ["one.rs", "gone.rs"] {
             let args = [&["callees", "run", "--in", file], rev].concat();
             assert_eq!(reason(&d.0, &args), "symbol-not-found");
