@@ -19,11 +19,15 @@ physical_parent() (
   fi
 )
 
+# Fails when any link on the way is in the repository: the links are followed again
+# when the file is run, and the repository could point them elsewhere.
 resolve_file() (
   path=$1
   links=0
   while :; do
     physical=$(physical_parent "$path") || exit 1
+    inside_repo "$path" "$repo_root" && exit 1
+    inside_repo "$physical" "$repo_root" && exit 1
     if [ ! -L "$physical" ]; then
       printf '%s\n' "$physical"
       exit 0
@@ -68,6 +72,8 @@ inside_repo() (
   done
 )
 
+# Prints the checked path by its own name and not by that of the file it links to:
+# a binary that serves several commands picks one by the name it is run as.
 usable_binary() (
   candidate=$1
   [ -f "$candidate" ] && [ -x "$candidate" ] || exit 1
@@ -79,12 +85,7 @@ usable_binary() (
   resolved_dir=${resolved%/*}
   [ "$given_dir" -ef "$launcher_dir" ] && exit 1
   [ "$resolved_dir" -ef "$launcher_dir" ] && exit 1
-  if [ -n "$repo_root" ]; then
-    inside_repo "$candidate" "$repo_root" && exit 1
-    inside_repo "$given" "$repo_root" && exit 1
-    inside_repo "$resolved" "$repo_root" && exit 1
-  fi
-  printf '%s\n' "$resolved"
+  printf '%s\n' "$given"
 )
 
 case $0 in
@@ -92,6 +93,7 @@ case $0 in
   *) script_path=$(command -v "$0" 2>/dev/null || printf '%s\n' "$0") ;;
 esac
 case $script_path in /*) ;; *) script_path=$PWD/$script_path ;; esac
+repo_root=
 launcher_file=$(resolve_file "$script_path" 2>/dev/null || physical_parent "$script_path")
 launcher_dir=${launcher_file%/*}
 plugin_dir=${launcher_dir%/*}

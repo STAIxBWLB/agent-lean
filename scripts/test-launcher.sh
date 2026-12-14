@@ -185,6 +185,60 @@ if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$work/one/bin:$work/two
   "$shell" "$work/one/bin/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
 check "two launchers stop at the recursion guard" "$( [ "$status" -eq 3 ] && [ "$(wc -l <"$work/err" | tr -d ' ')" -eq 1 ] && echo yes || echo no )"
 
+# One executable that serves several commands and picks one by the name it is run as.
+multi=$work/multi
+mkdir -p "$multi/bin" "$multi/user" "$multi/xdg/alean/bin"
+cat >"$multi/bin/.dispatcher" <<'EOF'
+#!/bin/sh
+{ printf '%s\n' "${0##*/}"; printf '<%s>\n' "$@"; } >>"$CALL_LOG"
+[ "${0##*/}" = alean ] || exit 1
+[ "$1" = hook ] && [ "$FAIL_HOOK" = no ] && { printf '{"name":"%s"}\n' "$2"; exit 0; }
+printf 'noise\n' >&2
+exit 7
+EOF
+chmod 755 "$multi/bin/.dispatcher"
+ln -s .dispatcher "$multi/bin/alean"
+ln -s ../bin/alean "$multi/user/alean"
+ln -s "$multi/bin/.dispatcher" "$multi/xdg/alean/bin/alean"
+
+run_multi() {
+  path=$1
+  xdg=$2
+  shift 2
+  : >"$work/call.log"
+  if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$xdg" PATH="$path:$sys_path" \
+    CALL_LOG="$work/call.log" FAIL_HOOK="$fail" "$shell" "$launcher" "$@" \
+    >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+}
+
+fail=no
+printf '%s\n' alean '<facts>' '<two words>' "<it's \"quoted\">" '<-->' '<>' >"$work/expected"
+for from in bin user xdg; do
+  if [ "$from" = xdg ]; then path=$work/empty xdg=$multi/xdg; else path=$multi/$from xdg=$work/no-xdg; fi
+  run_multi "$path" "$xdg" facts 'two words' "it's \"quoted\"" -- ''
+  check "linked binary in $from keeps its name, arguments and exit code" "$( [ "$status" -eq 7 ] && cmp -s "$work/call.log" "$work/expected" && [ "$(cat "$work/err")" = noise ] && echo yes || echo no )"
+done
+
+for event in session-start subagent-start; do
+  run_multi "$multi/user" "$work/no-xdg" hook "$event"
+  check "linked binary answers $event once" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "{\"name\":\"$event\"}" ] && [ ! -s "$work/err" ] && [ "$(grep -c '^alean$' "$work/call.log")" -eq 1 ] && echo yes || echo no )"
+  fail=yes
+  run_multi "$multi/user" "$work/no-xdg" hook "$event"
+  fail=no
+  check "failing linked binary is silent on $event" "$( [ "$status" -eq 0 ] && [ -s "$work/call.log" ] && [ ! -s "$work/out" ] && [ ! -s "$work/err" ] && echo yes || echo no )"
+done
+
+mkdir -p "$work/via-file" "$work/via-dir" "$work/dangling" "$work/cycle"
+ln -s "$repo_test/file-link/alean" "$work/via-file/alean"
+ln -s "$repo_test/dir-link/alean" "$work/via-dir/alean"
+ln -s "$work/nothing" "$work/dangling/alean"
+ln -s other "$work/cycle/alean"
+ln -s alean "$work/cycle/other"
+for link in via-file via-dir dangling cycle; do
+  if run_missing "$root" "$work/$link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  check "external symlink ($link) is skipped" "$result"
+done
+
 for skill in use review audit; do
   file=plugin/skills/$skill/SKILL.md
   bytes=$(wc -c <"$file" | tr -d ' ')
