@@ -3,6 +3,8 @@
 # Launch the installed alean without ever executing one from the repository being
 # inspected or recursing through another copy of this launcher.
 
+# The shell drops newlines at the end of what a command prints. An x printed after
+# them keeps them, here and below, so that the path checked is the path that is run.
 physical_parent() (
   given=$1
   case $given in
@@ -11,7 +13,8 @@ physical_parent() (
   esac
   case $directory in /*) ;; *) directory=$PWD/$directory ;; esac
   CDPATH= cd -P "$directory" 2>/dev/null || exit 1
-  parent=$(pwd -P) || exit 1
+  parent=$(pwd -P && printf x) || exit 1
+  parent=${parent%?x}
   if [ "$parent" = / ]; then
     printf '/%s\n' "$basename"
   else
@@ -23,33 +26,28 @@ physical_parent() (
 # file. Fails when the path or any link on it passes through the repository, which
 # could point the link elsewhere before the file is run.
 resolve_file() (
-  newline='
-'
   rest=$1
-  case $rest in *"$newline"*) exit 1 ;; esac
   physical=
   links=0
   while [ -n "$rest" ]; do
     rest=${rest#/}
     name=${rest%%/*}
     case $rest in */*) rest=/${rest#*/} ;; *) rest= ;; esac
+    [ "${physical:-/}" -ef "$repo_root" ] && exit 1
     case $name in
       '' | .) continue ;;
       ..) physical=${physical%/*}; continue ;;
     esac
-    [ "${physical:-/}" -ef "$repo_root" ] && exit 1
     if [ ! -L "$physical/$name" ]; then
       physical=$physical/$name
       continue
     fi
     links=$((links + 1))
     [ "$links" -le 40 ] || exit 1
-    # The x keeps a newline at the end of the target. The system's own readlink is
-    # used, whatever PATH holds.
+    # The system's own readlink, whatever PATH holds.
     target=$(command -p readlink -n "$physical/$name" 2>/dev/null && printf x) || exit 1
     target=${target%x}
     case $target in
-      *"$newline"*) exit 1 ;;
       /*) physical='' rest=$target$rest ;;
       *) rest=/$target$rest ;;
     esac
@@ -58,10 +56,11 @@ resolve_file() (
 )
 
 find_repo_root() (
-  directory=$(pwd -P 2>/dev/null) || exit 1
+  directory=$(pwd -P 2>/dev/null && printf x) || exit 1
+  directory=${directory%?x}
   while :; do
     if [ -e "$directory/.git" ] || [ -L "$directory/.git" ]; then
-      printf '%s\n' "$directory"
+      printf '%s/.\n' "$directory"
       exit 0
     fi
     [ "$directory" != / ] || exit 1

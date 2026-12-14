@@ -79,10 +79,14 @@ odd=$work/'it'"'"'s "a" $HOME `id` \ ''*'"'
 mkdir -p "$odd/bin"
 cp "$launcher" "$odd/bin/alean"
 printf 'printf "stub ran\\n"\n' >"$odd/install.sh"
-if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
-  "$shell" "$odd/bin/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
-sed 's/^alean is not installed. Run: //' "$work/err" >"$work/pasted"
-check "printed install command is safe to paste" "$( [ "$status" -eq 3 ] && [ "$("$shell" "$work/pasted" 2>&1)" = "stub ran" ] && echo yes || echo no )"
+mkdir -p "$work/link-bin"
+ln -s "$odd/bin/alean" "$work/link-bin/alean"
+for called in "$odd/bin" "$work/link-bin"; do
+  if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
+    "$shell" "$called/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+  sed 's/^alean is not installed. Run: //' "$work/err" >"$work/pasted"
+  check "printed install command is safe to paste (${called##*/})" "$( [ "$status" -eq 3 ] && [ "$("$shell" "$work/pasted" 2>&1)" = "stub ran" ] && echo yes || echo no )"
+done
 
 data_bin=$work/data-xdg/alean/bin/alean
 path_bin=$work/path-bin/alean
@@ -124,6 +128,18 @@ make_echo_binary "$work/outside-bin/alean"
 ln -s "$work/outside-bin" "$repo_test/dir-link"
 if run_missing "$root" "$repo_test/dir-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "binary named through a repository directory symlink is skipped" "$result"
+
+up=$(printf '%s' "$root" | sed 's:/[^/]*:/..:g')
+if run_missing "$root" "$root$up$work/outside-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "external binary named by way of the repository is skipped" "$result"
+
+# A repository whose name ends in a newline, next to one without it.
+odd_repo="$work/odd-repo
+"
+make_echo_binary "$odd_repo/bin/alean"
+mkdir -p "$odd_repo/.git" "$work/odd-repo"
+if run_missing "$odd_repo" "$odd_repo/bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+check "binary in a repository whose name ends in a newline is skipped" "$result"
 
 mkdir -p "$repo_test/file-link"
 ln -s "$work/outside-bin/alean" "$repo_test/file-link/alean"
