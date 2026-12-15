@@ -78,33 +78,34 @@ for old in "$data"/.bundle-*; do
   pid=${id%%-*}
   case $pid in '' | *[!0-9]*) continue ;; esac
   n=${id#"$pid"}
-  case $n in '') ;; -*) case ${n#-} in '' | *[!0-9]*) continue ;; esac ;; *) continue ;; esac
+  case $n in '' | -[1-9] | -[1-9][0-9] | -100) ;; *) continue ;; esac
   [ "$pid" = $$ ] || ! kill -0 "$pid" 2>/dev/null || continue
-  # The new alean it put in bin: removed when it is the one it unpacked.
-  f=$data/bin/.alean-$id
-  if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$old/unpack/alean" ] && cmp -s "$f" "$old/unpack/alean"; then
-    rm -f "$f"
-  elif [ -e "$f" ] || [ -h "$f" ]; then
-    say "$f is not the alean a stopped installation unpacked; it stays"
+  # The bin it wrote to, recorded with a trailing bar so that no trailing newline is lost.
+  was=
+  if [ -f "$old/bin" ]; then
+    was=$(cat "$old/bin")
+    was=${was%?|}
+  fi
+  # The new alean it put in bin, there or in today's bin: removed when it is the one it
+  # unpacked, as that is a copy.
+  for f in "$data/bin/.alean-$id" ${was:+"$was/.alean-$id"}; do
+    if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$old/unpack/alean" ] && cmp -s "$f" "$old/unpack/alean"; then
+      rm -f "$f"
+    elif [ -e "$f" ] || [ -h "$f" ]; then
+      say "$f is not the alean a stopped installation unpacked; it stays"
+    fi
+  done
+  # Its copy of the old alean is never removed here: a file of that name may be the only copy
+  # of another installation's old alean, as bin may point to another volume since.
+  if [ -n "$was" ] && [ ! -e "$old/new-alean" ] &&
+    { [ -e "$was/.alean-old-$id" ] || [ -h "$was/.alean-old-$id" ]; }; then
+    say "$was/.alean-old-$id may be the old alean that a stopped installation kept; it stays"
   fi
   if [ -e "$old/placing" ]; then
     say "$old holds files of an installation that stopped halfway; remove it when you do not need them"
-    # The old alean it kept is in bin as it was then. Whose a file there is now is not known.
-    if [ -f "$old/bin" ]; then
-      was=$(cat "$old/bin")
-      was=${was%?|}
-      say "the old alean of that installation was kept as $was/.alean-old-$id"
-    fi
-    continue
+  else
+    rm -rf "$old"
   fi
-  # Before any file is replaced the kept old alean is equal to bin/alean: nothing is lost.
-  f=$data/bin/.alean-old-$id
-  if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$data/bin/alean" ] && cmp -s "$f" "$data/bin/alean"; then
-    rm -f "$f"
-  elif [ -e "$f" ] || [ -h "$f" ]; then
-    say "$f is not a copy of $data/bin/alean; it stays"
-  fi
-  rm -rf "$old"
 done
 
 id=$$
@@ -113,7 +114,7 @@ while [ -e "$data/.bundle-$id" ] || [ -h "$data/.bundle-$id" ] ||
   [ -e "$data/bin/.alean-$id" ] || [ -h "$data/bin/.alean-$id" ] ||
   [ -e "$data/bin/.alean-old-$id" ] || [ -h "$data/bin/.alean-old-$id" ]; do
   n=$((n + 1))
-  [ "$n" -le 100 ] || die "no free staging name for process id $$: $data/.bundle-$$* and $data/bin/.alean-*$$* are taken"
+  [ "$n" -le 100 ] || die "each staging name for process id $$ up to -100 is taken by $data/.bundle-<name> or $data/bin/.alean-<name> or .alean-old-<name>; look at what they keep before you remove any"
   id=$$-$n
 done
 stage=$data/.bundle-$id

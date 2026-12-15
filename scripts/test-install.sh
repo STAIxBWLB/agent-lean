@@ -240,8 +240,9 @@ for f in LICENSE-alean bin/alean; do
   mv "$work/target" "$data/$f"
 done
 
-# What a killed run left in bin goes with its staging directory when it is provably a copy: the
-# new alean it unpacked, and the old alean while nothing was replaced yet.
+# What a killed run left goes with its staging directory when it is provably a copy: the new
+# alean it unpacked. A file named as its copy of the old alean stays and is named: it may be
+# another installation's only copy.
 (exit 0) & dead=$!
 wait "$dead"
 leftover() {
@@ -250,10 +251,14 @@ leftover() {
 }
 leftover
 cp "$data/.bundle-$dead/unpack/alean" "$data/bin/.alean-$dead"
+(cd -P "$data/bin" && pwd -P && printf '|') >"$data/.bundle-$dead/bin"
 cp "$data/bin/alean" "$data/bin/.alean-old-$dead"
-if install_ "$work/dist/good3.tar.gz" && no_staging; then
+if install_ "$work/dist/good3.tar.gz" && [ ! -e "$data/.bundle-$dead" ] &&
+  [ ! -e "$data/bin/.alean-$dead" ] && [ -e "$data/bin/.alean-old-$dead" ] &&
+  grep -q "/.alean-old-$dead may be the old alean" "$work/out"; then
   check "leftovers of a killed run" ok
 else check "leftovers of a killed run" no; fi
+rm -f "$data/bin/.alean-old-$dead"
 
 # A file of that name that is not such a copy stays: bin may point to another volume since,
 # where another installation keeps its files.
@@ -269,16 +274,16 @@ rm -f "$data/bin/.alean-$dead" "$data/bin/.alean-old-$dead"
 
 # A run that stopped halfway while bin pointed elsewhere: its copy of the old alean is named
 # where it is, and the file of that name in today's bin is left alone and not named. The new
-# alean it had put in bin is a copy of the one it unpacked and goes.
+# alean it had put in that bin is a copy of the one it unpacked and goes.
 leftover
 : >"$data/.bundle-$dead/placing"
 mkdir -p "$work/bin-then"
 (cd -P "$work/bin-then" && pwd -P && printf '|') >"$data/.bundle-$dead/bin"
 printf 'old alean bytes\n' >"$work/bin-then/.alean-old-$dead"
 printf 'unrelated\n' >"$data/bin/.alean-old-$dead"
-cp "$data/.bundle-$dead/unpack/alean" "$data/bin/.alean-$dead"
-if install_ "$work/dist/good3.tar.gz" && [ ! -e "$data/bin/.alean-$dead" ] &&
-  grep -q "kept as $(cd -P "$work/bin-then" && pwd -P)/.alean-old-$dead\$" "$work/out" &&
+cp "$data/.bundle-$dead/unpack/alean" "$work/bin-then/.alean-$dead"
+if install_ "$work/dist/good3.tar.gz" && [ ! -e "$work/bin-then/.alean-$dead" ] &&
+  grep -q "$(cd -P "$work/bin-then" && pwd -P)/.alean-old-$dead may be" "$work/out" &&
   ! grep -q "$data/bin/.alean-old-$dead" "$work/out" &&
   [ "$(cat "$work/bin-then/.alean-old-$dead")" = 'old alean bytes' ] &&
   [ "$(cat "$data/bin/.alean-old-$dead")" = unrelated ]; then
@@ -333,6 +338,41 @@ elif [ "$(snapshot)" = "$before_volume" ] && no_staging &&
   grep -q '^\.alean-[0-9]' "$MV_LOG" && grep -q '^\.alean-old-' "$MV_LOG"; then
   check "rollback across volumes" ok
 else check "rollback across volumes" no; fi
+
+# The review's case: another installation, whose bin is the same file system, stopped between
+# its renames; its .alean-old-<id> equals its bin/alean. A dead run here with that id must not
+# take it for its own copy.
+leftover
+(cd -P "$data/bin" && pwd -P && printf '|') >"$data/.bundle-$dead/bin"
+cp "$data/bin/alean" "$work/alean.keep"
+printf 'only copy\n' >"$data/bin/alean"
+ln "$data/bin/alean" "$data/bin/.alean-old-$dead"
+if install_ "$work/dist/good3.tar.gz" &&
+  [ "$(cat "$data/bin/.alean-old-$dead")" = 'only copy' ]; then
+  check "sweep keeps an equal copy of the old alean" ok
+else check "sweep keeps an equal copy of the old alean" no; fi
+mv "$work/alean.keep" "$data/bin/alean"
+
+# When putting the old alean back fails, its copy stays where it is named, with the old bytes,
+# also after the next run.
+cat >"$work/stopbin/mv" <<'EOS'
+#!/bin/sh
+case "$*" in */bin/.alean-old-*) exit 1 ;; esac
+exec /bin/mv "$@"
+EOS
+before_alean=$(cat "$data/bin/alean")
+# shellcheck disable=SC2031 # PATH is meant for this subshell only
+if (PATH=$work/stopbin:$PATH install_closed_stdout "$work/dist/good5.tar.gz"); then
+  check "restoring alean fails: refused" no
+else
+  kept=$(sed -n 's/.*could not restore .*bin\/alean; the old file is //p' "$work/out")
+  if [ -n "$kept" ] && [ "$(cat "$kept")" = "$before_alean" ] &&
+    install_ "$work/dist/good5.tar.gz" && [ "$(cat "$kept")" = "$before_alean" ]; then
+    check "restoring alean fails: the copy is kept" ok
+  else check "restoring alean fails: the copy is kept" no; fi
+  rm -f "$kept"
+  rm -rf "$data"/.bundle-*
+fi
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
