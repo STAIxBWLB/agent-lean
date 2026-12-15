@@ -5,8 +5,8 @@ name: Release
 # attests, uploads to a draft, checks the draft byte for byte against the tested files and
 # publishes. A tag with a prerelease suffix (v0.1.0-rc.1) leaves the draft unpublished, and so
 # does a macOS alean that is not signed and notarized.
-# The archive holds alean and LICENSE, no engine. Linux alean is built for glibc 2.17, and the
-# smoke job runs it there.
+# The archive holds alean, LICENSE and alean-block.md, no engine. Linux alean is built for
+# glibc 2.17, and the smoke job runs it there.
 
 on:
   push:

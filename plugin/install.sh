@@ -221,7 +221,7 @@ expected=$(printf '%s\n' LICENSE alean alean-block.md)
 # The releases up to 0.4.0 have no block file. While this installer downloads one of them,
 # their two names are the whole list; from the first release with the block file it is required.
 case $VERSION in
-  0.[0-4].*)
+  0.[0-3].* | 0.4.0)
     older=$(printf '%s\n' LICENSE alean)
     [ "$list" != "$older" ] || expected=$older
     ;;

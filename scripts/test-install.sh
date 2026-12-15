@@ -52,7 +52,7 @@ make_archive() {
     engine) echo x >"$d/ripwire"; echo x >"$d/LICENSE-ripwire"; files="$files LICENSE-ripwire ripwire" ;;
     missing) files=alean ;;
     # The file list of the releases up to 0.4.0: no block file.
-    noblock) files="LICENSE alean" ;;
+    pinned) fake_alean "$build" 0.4.0 >"$d/alean"; files="LICENSE alean" ;;
     # A later release, with and without the block file.
     next) fake_alean "$build" 0.5.0 >"$d/alean" ;;
     nextnoblock) fake_alean "$build" 0.5.0 >"$d/alean"; files="LICENSE alean" ;;
@@ -447,8 +447,9 @@ rm -rf "$data/.bundle-2147483648-1"
 
 # The releases up to 0.4.0 have no block file: while this installer downloads one of them, that
 # list is whole. From the first release with the block file, it is required.
-make_archive pinned 9 noblock
-if XDG_DATA_HOME=$work/xdg-pinned "$shell" "$installer" "$work/dist/pinned.tar.gz" >"$work/out" 2>&1 &&
+sed 's/^VERSION=.*/VERSION=0.4.0/' "$installer" >"$work/install-pinned.sh"
+make_archive pinned 9 pinned
+if XDG_DATA_HOME=$work/xdg-pinned "$shell" "$work/install-pinned.sh" "$work/dist/pinned.tar.gz" >"$work/out" 2>&1 &&
   grep -q 'build 9' "$work/xdg-pinned/alean/bin/alean"; then
   check "a release archive without the block file, up to 0.4.0" ok
 else check "a release archive without the block file, up to 0.4.0" no; fi
