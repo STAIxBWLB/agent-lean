@@ -510,6 +510,7 @@ impl Tree {
         let files = head_files(&raw, &mut skipped)?;
         let ids = files.iter().map(|f| f.new.to_string()).collect();
         let blobs = read_blobs(git, &ids, Some(until)).map_err(|_| DIFF_FAILED)?;
+        let old_sizes = old_blob_sizes(git, base, &files, until)?;
         let mut rows = BTreeMap::new();
         for HeadFile {
             path,
@@ -534,6 +535,22 @@ impl Tree {
                 None => vec![(1, lines)],
                 Some(id) if id == new => continue, // executable bit only
                 Some(id) => {
+                    // The patch can contain the entire old blob as deleted lines.
+                    let size = match old_sizes.get(id) {
+                        Some(&size) => size,
+                        None => {
+                            let out = git.run(&["cat-file", "-s", id]).map_err(|_| DIFF_FAILED)?;
+                            std::str::from_utf8(line(&out))
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                                .ok_or(DIFF_FAILED)?
+                        }
+                    };
+                    if size > MAX_FILE_BYTES {
+                        skipped.size += 1;
+                        continue;
+                    }
+                    // ponytail: one git diff per file. Switch to one batched diff near the 30 s limit.
                     let patch = git
                         .run(&[
                             "diff",
@@ -588,6 +605,52 @@ struct HeadFile<'a> {
     lang: Lang,
     old: Option<&'a str>,
     new: &'a str,
+}
+
+/// Ask the isolated base tree for sizes without reading the old contents. Modified
+/// paths name both sides. Match by object id so the listing order does not matter.
+fn old_blob_sizes(
+    git: &Isolated,
+    base: &str,
+    files: &[HeadFile<'_>],
+    until: Instant,
+) -> Result<HashMap<String, u64>, String> {
+    let paths: Vec<_> = files
+        .iter()
+        .filter(|f| f.old.is_some_and(|old| old != f.new))
+        .map(|f| f.path)
+        .collect();
+    let mut sizes = HashMap::new();
+    // Bound the argument list even for a range with thousands of paths.
+    for batch in paths.chunks(128) {
+        if Instant::now() >= until {
+            return Err(TRUNCATED.into());
+        }
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-tree",
+            "-lz",
+            "--full-tree",
+            base,
+            "--",
+        ];
+        args.extend_from_slice(batch);
+        // Global pathspec settings can conflict with literal matching. Any uncached
+        // size is checked by object id before diffing, independent of the file name.
+        let Ok(list) = git.run(&args) else {
+            break;
+        };
+        for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let tab = entry.iter().position(|b| *b == b'\t').ok_or(DIFF_FAILED)?;
+            let meta = std::str::from_utf8(&entry[..tab]).map_err(|_| DIFF_FAILED)?;
+            let mut fields = meta.split_ascii_whitespace();
+            let id = fields.nth(2).ok_or(DIFF_FAILED)?;
+            if let Some(size) = fields.next().and_then(|s| s.parse().ok()) {
+                sizes.insert(id.to_owned(), size);
+            }
+        }
+    }
+    Ok(sizes)
 }
 
 fn head_files<'a>(raw: &'a [u8], skipped: &mut Skipped) -> Result<Vec<HeadFile<'a>>, String> {

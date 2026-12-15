@@ -266,6 +266,11 @@ fn changed_lines_spans() {
 #[test]
 fn changed_lines_paths() {
     let d = Dir::repo("line-paths");
+    git(&d.0, &["config", "core.filemode", "true"]);
+    d.write("mode.rs", "fn unchanged() {}\n");
+    // Give the link and its replacement the same blob. Only the type changes.
+    let link = d.0.join("type.rs");
+    std::os::unix::fs::symlink("fn regular() {}", &link).unwrap();
     let nested = "fn outer() {\n fn inner() {\n  a();\n  b();\n  a();\n }\n}\nfn sibling() {}\n";
     d.write("한글 이름.rs", nested);
     d.write("gone.rs", "fn deleted() {}\n");
@@ -276,6 +281,9 @@ fn changed_lines_paths() {
     d.write("removed.txt", "removed");
     d.write("before.txt", "rename");
     let base = d.commit();
+    fs::set_permissions(d.0.join("mode.rs"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(link).unwrap();
+    d.write("type.rs", "fn regular() {}");
     d.write("한글 이름.rs", nested.replace("a();", "c();"));
     for name in ["gone.rs", "removed.txt", "edit.rs"] {
         fs::remove_file(d.0.join(name)).unwrap();
@@ -288,6 +296,21 @@ fn changed_lines_paths() {
     d.write("less.rs", "fn less() {\n b();\n}\n");
     d.write("outside.js", "other();\nfunction untouched() {}\n");
     let head = d.commit();
+    assert_eq!(
+        git(
+            &d.0,
+            &[
+                "diff",
+                "--name-status",
+                &base,
+                &head,
+                "--",
+                "mode.rs",
+                "type.rs"
+            ]
+        ),
+        "M\tmode.rs\nT\ttype.rs"
+    );
     let v = known(
         &d.0,
         &["--rev", &head, "pr-context", &base, "--changed-lines"],
@@ -301,11 +324,41 @@ fn changed_lines_paths() {
             "new name.rs:2-2 fn edited",
             "same.rs:1-2 fn f",
             "same.rs:1-3 fn f",
+            "type.rs:1-1 fn regular",
             "한글 이름.rs:1-7 fn outer",
             "한글 이름.rs:2-6 fn inner",
         ]
     );
     assert_eq!(v["skipped"]["unsupported_language"], 0);
+}
+
+#[test]
+fn changed_lines_old_blob_limit() {
+    let d = Dir::repo("old-blob-limit");
+    let limit = lean_core::MAX_FILE_BYTES as usize;
+    let large = vec![b' '; limit + 1];
+    d.write("large.rs", &large);
+    d.write("at limit.rs", &large[..limit]);
+    let base = d.commit();
+    d.write("large.rs", "fn skipped() {}\n");
+    d.write("at limit.rs", "fn included() {}\n");
+    let head = d.commit();
+    let args = ["pr-context", &base, "--rev", &head, "--changed-lines"];
+    let v = known(&d.0, &args);
+    assert_eq!(v["skipped"]["size"], 1);
+    assert_eq!(rows(&v), ["at limit.rs:1-1 fn included"]);
+
+    // A global pathspec setting conflicts with --literal-pathspecs on ls-tree.
+    let out = command(BIN)
+        .arg("facts")
+        .args(args)
+        .current_dir(&d.0)
+        .env("PATH", common::git_only_path())
+        .env("GIT_GLOB_PATHSPECS", "1")
+        .output()
+        .unwrap();
+    assert_eq!(json(&out), v);
+    assert!(out.status.success());
 }
 
 #[test]
