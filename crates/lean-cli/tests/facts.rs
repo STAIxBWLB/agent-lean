@@ -462,22 +462,45 @@ fn usage_errors_exit_2() {
     for args in [
         &["callers", "--mcp"][..],
         &["callees", ""],
-        &["callees", "a", "--in", "../a.rs"],
         &["callees", "a", "--in", "--all"],
         &["callers", "a", "--all"],
         &["pr-context", "--output=x"],
         &["callers", "a", "--rev", "--all"],
         &["callers", "a", "--rev", ""],
         &["at", "a.rs"],
-        &["at", "../a.rs:3"],
         &["at", "a/../a.rs:3"],
-        &["at", "/a.rs:3"],
-        &["at", "./:3"],
         &["at", "a.rs:0"],
         &["nope", "x"],
     ] {
         let o = alean(&d.0, args);
         assert_eq!(o.status.code(), Some(2), "{args:?}");
         assert!(o.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn file_usage_errors_name_the_reason() {
+    let d = Dir::new("file-usage");
+    let relative = "the file must be a path relative to the root, inside it";
+    for (file, message) in [
+        ("/a.rs", relative),
+        ("../a.rs", relative),
+        ("./", relative),
+        (
+            "./-draft.rs",
+            "use a file path without a leading '-' ('./' is ignored)",
+        ),
+        ("a\tb.rs", "use a file path without control characters"),
+    ] {
+        for args in [
+            &["at", &format!("{file}:1")][..],
+            &["callees", "run", "--in", file],
+        ] {
+            let o = alean(&d.0, args);
+            assert_eq!(o.status.code(), Some(2), "{args:?}");
+            assert!(o.stdout.is_empty(), "{args:?}");
+            let stderr = String::from_utf8(o.stderr).unwrap();
+            assert!(stderr.contains(message), "{args:?}: {stderr}");
+        }
     }
 }

@@ -128,7 +128,14 @@ fn parse_file(file: &str) -> Result<String, String> {
         .collect();
     let file = parts.unwrap_or_default().join("/");
     if unsafe_value(&file) {
-        return Err("the file must be a path relative to the root, inside it".into());
+        let message = if file.is_empty() {
+            "the file must be a path relative to the root, inside it"
+        } else if file.starts_with('-') {
+            "use a file path without a leading '-' ('./' is ignored)"
+        } else {
+            "use a file path without control characters"
+        };
+        return Err(message.into());
     }
     Ok(file)
 }
