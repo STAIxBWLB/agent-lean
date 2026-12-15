@@ -94,6 +94,7 @@ claude plugin marketplace remove agent-lean
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
 | `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
+| `alean facts pr-context BASE --rev HEAD --changed-lines [--root DIR]` | Definitions spanning an added or replaced line in the specified commit, compared with the merge base. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
 | `alean rw <arguments>` | Runs the engine, once installed, with the arguments unchanged and returns its exit code. |
@@ -222,6 +223,28 @@ base of `<base>` and HEAD, whether or not the definition itself changed; a
 deleted file has no rows. `base` is the merge base as a full hash. `--root DIR`
 names the repository; the file in `at` and `--in` is relative to its top
 directory.
+
+For line-level review, run `alean facts pr-context BASE --rev HEAD --changed-lines`.
+Pass both revisions explicitly. The command reads Git objects and compares the
+merge base with the resolved head using zero lines of context and exact rename
+detection (`-M100%`). An added file or a rename with edits counts as new content.
+Exact renames, deleted files and deletion-only hunks contribute no lines.
+
+The response echoes `query.scope = "changed-lines"`. A known answer has
+`floor = true` and lists each matching definition once, ordered by
+`(path, line, name, kind, end_line)`. Both line numbers are inclusive.
+An edit inside a nested definition can select it and its enclosing definitions.
+An edit outside all definitions produces no row, including no file-scope row.
+An empty result cannot establish that a file was untouched.
+
+For this scope, `skipped` counts changed head paths once each by the first
+applicable rule. `unsupported_kind` counts non-regular files, `encoding` counts
+non-UTF-8 names, `unsupported_language` counts unrecognized extensions,
+`size` counts blobs over 8 MiB, `encoding` also counts non-UTF-8 content,
+and `python_indentation` counts Python sources with more than 383 indent widths.
+The CLI applies no row or output cap. A failed diff, missing required object or
+invalid hunk yields `unknown` without rows or skip counts. The 30-second deadline
+takes precedence and yields `unknown` with reason `truncated`.
 
 A called name that many definitions share says little about what is called. When
 `callees` has more than 5 ambiguous rows of one name, it leaves them out and

@@ -226,6 +226,166 @@ fn the_files_on_disk() {
 }
 
 #[test]
+fn changed_lines_spans() {
+    let d = Dir::repo("spans");
+    let siblings: String = (0..300)
+        .map(|i| format!("fn f{i}() {{ a(); }}\n"))
+        .collect();
+    d.write("many.rs", &siblings);
+    let base = d.commit();
+    d.write("many.rs", siblings.replace("f89() { a", "f89() { b"));
+    let head = d.commit();
+    let old = known(&d.0, &["pr-context", &base, "--rev", &head]);
+    assert_eq!(rows(&old).len(), 300);
+    assert!(old["query"].get("scope").is_none());
+    assert!(old.get("floor").is_none() && old.get("skipped").is_none());
+    assert!(old["symbols"][0].get("end_line").is_none());
+
+    let args = ["pr-context", &base, "--rev", &head, "--changed-lines"];
+    let v = known(&d.0, &args);
+    assert_eq!(rows(&v), ["many.rs:90-90 fn f89"]);
+    assert_eq!(v["query"]["scope"], "changed-lines");
+    assert_eq!(v["floor"], true);
+    assert_eq!(v["head"], head);
+    assert_eq!(v["base"], base);
+    // A different checkout, staged files, attributes and diff settings cannot change the result.
+    git(&d.0, &["checkout", "-q", &base]);
+    d.write("many.rs", "fn dirty() {}\n");
+    d.write(".gitattributes", "*.rs -diff\n");
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["config", "diff.external", "false"]);
+    git(&d.0, &["config", "diff.context", "200"]);
+    git(&d.0, &["config", "core.bigFileThreshold", "1"]);
+    assert_eq!(known(&d.0, &args), v);
+    assert_eq!(
+        fs::read_to_string(d.0.join("many.rs")).unwrap(),
+        "fn dirty() {}\n"
+    );
+}
+
+#[test]
+fn changed_lines_paths() {
+    let d = Dir::repo("line-paths");
+    let nested = "fn outer() {\n fn inner() {\n  a();\n  b();\n  a();\n }\n}\nfn sibling() {}\n";
+    d.write("한글 이름.rs", nested);
+    d.write("gone.rs", "fn deleted() {}\n");
+    d.write("old.rs", "fn same() {}\n");
+    d.write("edit.rs", "fn kept() {}\nfn edited() { a(); }\n");
+    d.write("less.rs", "fn less() {\n a();\n b();\n}\n");
+    d.write("outside.js", "call();\nfunction untouched() {}\n");
+    d.write("removed.txt", "removed");
+    d.write("before.txt", "rename");
+    let base = d.commit();
+    d.write("한글 이름.rs", nested.replace("a();", "c();"));
+    for name in ["gone.rs", "removed.txt", "edit.rs"] {
+        fs::remove_file(d.0.join(name)).unwrap();
+    }
+    git(&d.0, &["mv", "before.txt", "after.txt"]);
+    git(&d.0, &["mv", "old.rs", "renamed.rs"]);
+    d.write("new name.rs", "fn kept() {}\nfn edited() { b(); }\n");
+    d.write("added.rs", "fn z() {} fn a() {} fn a() {}");
+    d.write("same.rs", "fn f() { fn f() {\n }\n}\n");
+    d.write("less.rs", "fn less() {\n b();\n}\n");
+    d.write("outside.js", "other();\nfunction untouched() {}\n");
+    let head = d.commit();
+    let v = known(
+        &d.0,
+        &["--rev", &head, "pr-context", &base, "--changed-lines"],
+    );
+    assert_eq!(
+        rows(&v),
+        [
+            "added.rs:1-1 fn a",
+            "added.rs:1-1 fn z",
+            "new name.rs:1-1 fn kept",
+            "new name.rs:2-2 fn edited",
+            "same.rs:1-2 fn f",
+            "same.rs:1-3 fn f",
+            "한글 이름.rs:1-7 fn outer",
+            "한글 이름.rs:2-6 fn inner",
+        ]
+    );
+    assert_eq!(v["skipped"]["unsupported_language"], 0);
+}
+
+#[test]
+fn changed_lines_skips() {
+    let d = Dir::repo("line-skips");
+    let base = d.commit();
+    d.write("notes.txt", "text");
+    d.write("bad.rs", [255]);
+    d.write("huge.js", vec![b' '; 8 * 1024 * 1024 + 1]);
+    std::os::unix::fs::symlink("ok.rs", d.0.join("link.rs")).unwrap();
+    d.write("ok.rs", "fn found() {}\n");
+    let deep: String = (1..=384).map(|i| format!("{}x\n", " ".repeat(i))).collect();
+    d.write("deep.py", format!("def hidden(): pass\n{deep}"));
+    let head = d.commit();
+    let v = known(
+        &d.0,
+        &["pr-context", &base, "--rev", &head, "--changed-lines"],
+    );
+    assert_eq!(rows(&v), ["ok.rs:1-1 fn found"]);
+    assert_eq!(
+        v["skipped"],
+        serde_json::json!({
+            "unsupported_language": 1, "unsupported_kind": 1, "size": 1,
+            "encoding": 1, "python_indentation": 1
+        })
+    );
+}
+
+#[test]
+fn changed_lines_failures() {
+    let d = Dir::repo("line-missing");
+    d.write("file.rs", "fn before() {}\n");
+    let base = d.commit();
+    d.write("file.rs", "fn after() {}\n");
+    let head = d.commit();
+    let o = alean(&d.0, &["pr-context", &base, "--changed-lines"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--rev"));
+
+    // Make the blobs available only via a local promisor. No object may be fetched.
+    git(&d.0, &["config", "uploadpack.allowFilter", "true"]);
+    let other = Dir::new("line-blobless");
+    let url = format!("file://{}", d.0.display());
+    git(
+        &other.0,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            &url,
+            ".",
+        ],
+    );
+    git(&other.0, &["config", "protocol.file.allow", "always"]);
+    let missing = || {
+        let out = command("git")
+            .current_dir(&other.0)
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["rev-list", "--objects", "--all", "--missing=print"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = missing();
+    assert_eq!(before.lines().filter(|s| s.starts_with('?')).count(), 2);
+    let args = ["pr-context", &base, "--rev", &head, "--changed-lines"];
+    assert!(reason(&other.0, &args).starts_with("git-failed:"));
+    assert_eq!(missing(), before);
+
+    // The head is readable but the old side needed for its hunk is missing.
+    let old = git(&d.0, &["rev-parse", &format!("{base}:file.rs")]);
+    fs::remove_file(d.0.join(".git/objects").join(&old[..2]).join(&old[2..])).unwrap();
+    assert!(reason(&d.0, &args).starts_with("git-failed:"));
+}
+
+#[test]
 fn an_edge_stays_in_its_language() {
     let d = Dir::repo("languages");
     d.write("a.rs", "fn a() {\n    shared();\n    script();\n}\n");
