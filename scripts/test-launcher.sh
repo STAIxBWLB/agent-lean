@@ -81,8 +81,10 @@ cp "$launcher" "$odd/bin/alean"
 printf 'printf "stub ran\\n"\n' >"$odd/install.sh"
 mkdir -p "$work/link-bin"
 ln -s "$odd/bin/alean" "$work/link-bin/alean"
-for called in "$odd/bin" "$work/link-bin"; do
-  if (HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
+# The last one is the link again, named by way of the directory the shell is in.
+for called in "$odd/bin" "$work/link-bin" /proc/self/cwd; do
+  [ -e "$called" ] || continue
+  if (cd "$work/link-bin" && HOME="$work/home" XDG_DATA_HOME="$work/no-xdg" PATH="$no_binary_path" \
     "$shell" "$called/alean" version >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
   sed 's/^alean is not installed. Run: //' "$work/err" >"$work/pasted"
   check "printed install command is safe to paste (${called##*/})" "$( [ "$status" -eq 3 ] && [ "$("$shell" "$work/pasted" 2>&1)" = "stub ran" ] && echo yes || echo no )"
@@ -134,12 +136,22 @@ ln -s "$work/outside-bin" "$repo_test/dir-link"
 if run_missing "$root" "$repo_test/dir-link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "binary named through a repository directory symlink is skipped" "$result"
 
-up=$(printf '%s' "$root" | sed 's:/[^/]*:/..:g')
-if run_missing "$root" "$root$up$work/outside-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+# One step up for each name in the path, counted here: sed works by line and the
+# path may hold a newline. Each check first shows that its path names the binary.
+up='' rest=$root
+while :; do
+  case $rest in
+    */*) up=$up/..; rest=${rest#*/} ;;
+    *) break ;;
+  esac
+done
+named=$root$up$work/outside-bin
+if [ "$named/alean" -ef "$work/outside-bin/alean" ] && run_missing "$root" "$named:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
 check "external binary named by way of the repository is skipped" "$result"
 if [ -e /proc/self/cwd ]; then
   # Three more steps than needed: as many as there are names in /proc/<id>/cwd.
-  if run_missing "$root" "/proc/self/cwd$up/../../..$work/outside-bin:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
+  named=/proc/self/cwd$up/../../..$work/outside-bin
+  if [ "$named/alean" -ef "$work/outside-bin/alean" ] && run_missing "$root" "$named:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
   check "external binary named by way of /proc/self and the repository is skipped" "$result"
 fi
 
