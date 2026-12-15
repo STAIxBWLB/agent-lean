@@ -270,7 +270,7 @@ check "linked binary whose file name ends in a newline is found" "$( [ "$status"
 
 for event in session-start subagent-start; do
   run_multi "$multi/user:$sys_path" "$work/no-xdg" hook "$event"
-  check "linked binary answers $event once" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "{\"name\":\"$event\"}" ] && [ ! -s "$work/err" ] && [ "$(grep -c '^alean$' "$work/call.log")" -eq 1 ] && echo yes || echo no )"
+  check "linked binary answers $event once" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "{\"name\":\"$event\"}" ] && [ ! -s "$work/err" ] && [ "$(grep -c '^<hook>$' "$work/call.log")" -eq 1 ] && echo yes || echo no )"
   fail=yes
   run_multi "$multi/user:$sys_path" "$work/no-xdg" hook "$event"
   fail=no
@@ -295,6 +295,65 @@ for link in via-file via-dir via-alias newline dangling cycle; do
   if run_missing "$root" "$work/$link:$sys_path" "$work/call.log"; then result=yes; else result=no; fi
   check "external symlink ($link) is skipped" "$result"
 done
+
+# A3: at session start, one notice when the binary and the plugin differ in version. The fake
+# binary prints $VERSION_LINE for `version` (fails when it is empty) and $ANSWER for the hook.
+plugin_version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$root/plugin/.claude-plugin/plugin.json")
+versioned=$work/versioned/alean/bin/alean
+mkdir -p "${versioned%/*}"
+cat >"$versioned" <<'EOF'
+#!/bin/sh
+printf '<%s>\n' "$@" >>"$CALL_LOG"
+case $1 in
+  version) [ -n "$VERSION_LINE" ] || exit 2; printf '%s\n' "$VERSION_LINE" ;;
+  hook) [ -z "$ANSWER" ] || printf '%s\n' "$ANSWER" ;;
+esac
+EOF
+chmod 755 "$versioned"
+answer='{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"rules \"quoted\"\nline"}}'
+run_versioned() {
+  : >"$work/call.log"
+  if (cd "$work/cwd" && HOME="$work/home" XDG_DATA_HOME="$work/versioned" PATH="$sys_path" \
+    CALL_LOG="$work/call.log" VERSION_LINE="$1" ANSWER="$2" "$shell" "$3" hook "$4" \
+    >"$work/out" 2>"$work/err"); then status=0; else status=$?; fi
+}
+json_path=$(printf '%s' "$root/plugin/install.sh" | sed 's/\\/\\\\/g; s/"/\\"/g')
+notice="\"systemMessage\":\"alean 9.9.9 is installed, but the alean plugin is version $plugin_version. To install alean $plugin_version, run: sh '$json_path'\""
+
+run_versioned 'alean 9.9.9' "$answer" "$launcher" session-start
+check "other version: rules and one notice" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "${answer%?},$notice}" ] && [ ! -s "$work/err" ] && [ "$(grep -c '^<version>$' "$work/call.log")" -eq 1 ] && echo yes || echo no )"
+
+run_versioned 'alean 9.9.9' '' "$launcher" session-start
+check "other version, no rules: the notice alone" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "{$notice}" ] && echo yes || echo no )"
+
+run_versioned "alean $plugin_version" "$answer" "$launcher" session-start
+check "equal version: answer unchanged" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "$answer" ] && echo yes || echo no )"
+
+run_versioned 'alean 9.9.9' "$answer" "$launcher" subagent-start
+check "subagent start: no notice" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "$answer" ] && ! grep -q '^<version>$' "$work/call.log" && echo yes || echo no )"
+
+run_versioned '' "$answer" "$launcher" session-start
+check "version that fails: no notice, rules kept" "$( [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = "$answer" ] && echo yes || echo no )"
+
+# A plugin directory whose path holds a quote, a backslash and a newline: still one JSON line.
+# shellcheck disable=SC1003 # a backslash in the name, not an escaped quote
+odd_plugin=$work/'q'"'"'"b\'"
+"'p'
+mkdir -p "$odd_plugin/bin" "$odd_plugin/.claude-plugin"
+cp "$launcher" "$odd_plugin/bin/alean"
+cp "$root/plugin/.claude-plugin/plugin.json" "$odd_plugin/.claude-plugin/plugin.json"
+run_versioned 'alean 9.9.9' "$answer" "$odd_plugin/bin/alean" session-start
+if command -v python3 >/dev/null 2>&1; then
+  check "notice for an odd plugin path is valid JSON" "$( [ "$status" -eq 0 ] && [ "$(wc -l <"$work/out" | tr -d ' ')" -eq 1 ] && python3 -c '
+import json, sys
+v = json.load(open(sys.argv[1]))
+assert v["hookSpecificOutput"]["additionalContext"] == "rules \"quoted\"\nline"
+assert v["systemMessage"].endswith(sys.argv[2])
+assert "9.9.9" in v["systemMessage"]
+' "$work/out" "run: sh '$(printf '%s' "$odd_plugin/install.sh" | sed "s/'/'\\\\''/g")'" && echo yes || echo no )"
+else
+  check "notice for an odd plugin path is one line" "$( [ "$status" -eq 0 ] && [ "$(wc -l <"$work/out" | tr -d ' ')" -eq 1 ] && echo yes || echo no )"
+fi
 
 for skill in use review audit; do
   file=plugin/skills/$skill/SKILL.md
