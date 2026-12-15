@@ -216,7 +216,9 @@ have=$(sha256 "$archive")
 
 # 2. Exactly the three expected names. The block file (the text of `alean block`, named by
 # `alean manifest --json`) is checked like the others but not installed.
-list=$(tar -tzf "$archive" | LC_ALL=C sort) || die "cannot read $archive"
+# The status of tar itself: in a pipe, sh and dash return the status of sort.
+members=$(tar -tzf "$archive") || die "cannot read $archive"
+list=$(printf '%s\n' "$members" | LC_ALL=C sort)
 expected=$(printf '%s\n' LICENSE alean alean-block.md)
 # The releases up to 0.4.0 have no block file. While this installer downloads one of them,
 # their two names are the whole list; from the first release with the block file it is required.
