@@ -45,11 +45,17 @@ make_archive() {
   fake_alean "$build" >"$d/alean"
   echo "alean license $build" >"$d/LICENSE"
   chmod 755 "$d/alean"
-  files="LICENSE alean"
+  printf '## agent-lean rules %s\n' "$build" >"$d/alean-block.md"
+  files="LICENSE alean alean-block.md"
   case $variant in
     # The file list of a 0.1.0 archive.
     engine) echo x >"$d/ripwire"; echo x >"$d/LICENSE-ripwire"; files="$files LICENSE-ripwire ripwire" ;;
     missing) files=alean ;;
+    # The file list of a 0.3.0 archive: no block file.
+    noblock) files="LICENSE alean" ;;
+    fourth) echo x >"$d/README"; files="$files README" ;;
+    blocklink) rm "$d/alean-block.md"; ln "$d/LICENSE" "$d/alean-block.md" ;;
+    blocksymlink) rm "$d/alean-block.md"; ln -s /etc/hosts "$d/alean-block.md" ;;
     symlink) rm "$d/LICENSE"; ln -s /etc/hosts "$d/LICENSE" ;;
     hardlink) rm "$d/LICENSE"; ln "$d/alean" "$d/LICENSE" ;;
     norun) printf '#!/bin/sh\nexit 126\n' >"$d/alean" ;;
@@ -98,11 +104,12 @@ engine_untouched() {
 old ripwire license" ]
 }
 
-# Fresh installation: alean and its licence, and no engine.
+# Fresh installation: alean and its licence, no engine, and not the block file.
 make_archive good1 1
 if install_ "$work/dist/good1.tar.gz" && grep -q 'build 1' "$data/bin/alean" &&
   grep -q 'alean license 1' "$data/LICENSE-alean" && [ -x "$data/bin/alean" ] &&
-  [ ! -e "$data/bin/ripwire" ] && [ ! -e "$data/LICENSE" ] && no_staging; then
+  [ ! -e "$data/bin/ripwire" ] && [ ! -e "$data/LICENSE" ] && no_staging &&
+  [ "$(cd "$data" && find . | LC_ALL=C sort | tr '\n' ' ')" = ". ./LICENSE-alean ./bin ./bin/alean " ]; then
   check "fresh installation" ok
 else check "fresh installation" no; fi
 
@@ -115,7 +122,7 @@ refused() {
   if install_ "$@"; then check "$label: refused" no; return; fi
   if [ "$(snapshot)" = "$before" ] && no_staging; then check "$label" ok; else check "$label" no; fi
 }
-for v in badsum engine missing symlink hardlink norun oldversion; do
+for v in badsum engine missing noblock fourth blocklink blocksymlink symlink hardlink norun oldversion; do
   make_archive "bad-$v" 9 "$v"
   refused "$v" "$work/dist/bad-$v.tar.gz"
 done

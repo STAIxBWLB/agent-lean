@@ -214,11 +214,12 @@ have=$(sha256 "$archive")
 [ -n "$want" ] && [ "$want" = "$have" ] ||
   die "checksum mismatch for $archive: expected $want, got $have; nothing was installed"
 
-# 2. Exactly the two expected names.
+# 2. Exactly the three expected names. The block file (the text of `alean block`, named by
+# `alean manifest --json`) is checked like the others but not installed.
 list=$(tar -tzf "$archive" | LC_ALL=C sort) || die "cannot read $archive"
-expected=$(printf '%s\n' LICENSE alean)
+expected=$(printf '%s\n' LICENSE alean alean-block.md)
 [ "$list" = "$expected" ] ||
-  die "unexpected file list in $archive; nothing was installed"
+  die "unexpected file list in $archive, expected exactly LICENSE, alean and alean-block.md; nothing was installed"
 
 # 3. Unpack into staging; every member must be a regular file.
 tar -xzf "$archive" -C "$stage/unpack" || die "cannot unpack $archive"
@@ -229,8 +230,10 @@ for f in $expected; do
   [ -f "$stage/unpack/$f" ] && [ ! -h "$stage/unpack/$f" ] ||
     die "$f is not a regular file in the archive; nothing was installed"
 done
-[ ! "$stage/unpack/LICENSE" -ef "$stage/unpack/alean" ] ||
-  die "LICENSE and alean are one file in the archive; nothing was installed"
+for pair in LICENSE:alean LICENSE:alean-block.md alean:alean-block.md; do
+  [ ! "$stage/unpack/${pair%:*}" -ef "$stage/unpack/${pair#*:}" ] ||
+    die "${pair%:*} and ${pair#*:} are one file in the archive; nothing was installed"
+done
 
 # 4. The new alean runs in bin and is this version, with a minimal environment. bin may be a
 # link to another file system: one that runs no programs, or that a file enters only by a copy.

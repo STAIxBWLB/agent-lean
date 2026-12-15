@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Pack one release archive: alean, and LICENSE with the notices of what is linked into it.
-#   scripts/package-release.sh <tag> <rust target> <path to alean> <output directory>
+# Pack one release archive: alean, LICENSE with the notices of what is linked into it, and
+# alean-block.md with the text of `alean block`.
+#   scripts/package-release.sh <tag> <rust target> <path to alean> <output directory> [<block>]
+# <block> is a file with the text of `alean block` of the same source, for a binary that does
+# not run on this machine; without it the binary prints it.
 set -euo pipefail
 
 tag="${1:?release tag is required}"
 target="${2:?Rust target is required}"
 binary="${3:?path to alean is required}"
 output="${4:?output directory is required}"
+block="${5:-}"
 max_bytes=$((5 * 1000 * 1000))
 
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ ]] ||
@@ -35,6 +39,13 @@ mkdir "$work/pack"
 install -m 755 "$binary" "$work/pack/alean"
 install -m 644 "$project/LICENSE" "$work/pack/LICENSE"
 "$project/scripts/notices.py" "$target" >>"$work/pack/LICENSE"
+if [[ -n "$block" ]]; then
+  install -m 644 "$block" "$work/pack/alean-block.md"
+else
+  "$binary" block >"$work/pack/alean-block.md"
+  chmod 644 "$work/pack/alean-block.md"
+fi
+[[ -s "$work/pack/alean-block.md" ]] || { echo "The block file is empty" >&2; exit 1; }
 
 stem="alean-$tag-$target"
 # No builder's user name in the archive. bsdtar would also store extended attributes that
@@ -44,7 +55,7 @@ if tar --version | grep -q bsdtar; then
 else
   tar_flags=(--owner=0 --group=0 --numeric-owner -czf)
 fi
-tar "${tar_flags[@]}" "$output/$stem.tar.gz" -C "$work/pack" alean LICENSE
+tar "${tar_flags[@]}" "$output/$stem.tar.gz" -C "$work/pack" alean LICENSE alean-block.md
 size="$(wc -c <"$output/$stem.tar.gz" | tr -d ' ')"
 if (( size > max_bytes )); then
   rm -f "$output/$stem.tar.gz"

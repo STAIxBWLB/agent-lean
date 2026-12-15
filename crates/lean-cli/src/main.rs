@@ -15,6 +15,10 @@ mod rw;
 /// The version printed by `alean version`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The file in the release archive that holds the text of `alean block`, as
+/// `alean manifest --json` names it.
+const BLOCK_FILE: &str = "alean-block.md";
+
 #[derive(Parser)]
 #[command(name = "alean", version = VERSION, about = "Code facts, repository shortcuts and an optional pinned ripwire engine")]
 struct Cli {
@@ -36,6 +40,8 @@ enum Command {
     Engine(engine::EngineArgs),
     /// Print the agent rules block.
     Block,
+    /// Print the tool manifest that agent-suite reads.
+    Manifest(ManifestArgs),
     /// Print Claude hook context without resolving the engine.
     Hook(hook::Args),
     /// Code facts read from the files git tracks: at, callers, callees, pr-context.
@@ -46,6 +52,22 @@ enum Command {
 
 fn version_line() -> String {
     format!("alean {VERSION}")
+}
+
+#[derive(clap::Args)]
+struct ManifestArgs {
+    /// Print JSON (the only format).
+    #[arg(long, required = true)]
+    json: bool,
+}
+
+/// The manifest: fields of agent-suite `contracts/tool-manifest-v1.schema.json`.
+fn manifest() -> serde_json::Value {
+    serde_json::json!({
+        "version": VERSION,
+        "name": "alean",
+        "instructionBlock": BLOCK_FILE,
+    })
 }
 
 fn main() -> ExitCode {
@@ -79,6 +101,12 @@ fn main() -> ExitCode {
             print!("{}", lean_core::rules::rules_text());
             ExitCode::SUCCESS
         }
+        Command::Manifest(args) => {
+            // `--json` is required: JSON is the only format.
+            debug_assert!(args.json);
+            println!("{}", manifest());
+            ExitCode::SUCCESS
+        }
         Command::Hook(args) => hook::run(args.event),
         Command::Clones(args) => clones::run(args, directory_first),
         Command::Debt(args) => debt::run(args),
@@ -103,5 +131,16 @@ mod tests {
     fn version_subcommand_parses() {
         let cli = Cli::try_parse_from(["alean", "version"]).unwrap();
         assert!(matches!(cli.command, Command::Version));
+    }
+
+    #[test]
+    fn manifest_names_the_version_and_the_block_file() {
+        assert!(Cli::try_parse_from(["alean", "manifest"]).is_err());
+        assert!(Cli::try_parse_from(["alean", "manifest", "--json"]).is_ok());
+        let m = manifest();
+        assert_eq!(m["version"], VERSION);
+        assert_eq!(m["name"], "alean");
+        assert_eq!(m["instructionBlock"], BLOCK_FILE);
+        assert_eq!(m.as_object().unwrap().len(), 3);
     }
 }
