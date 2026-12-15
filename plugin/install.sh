@@ -65,25 +65,54 @@ if [ -e "$root/.git" ] || [ -L "$root/.git" ]; then
   done
 fi
 
+# The bin directory as it resolves now; a run records it before it writes there.
+bin_now() { [ -d "$data/bin" ] && (cd -P "$data/bin" && pwd -P); }
+
 # Remove staging directories left by an install that was killed, but not one that had begun to
-# replace files: it may hold the only copy of an old file.
+# replace files: it may hold the only copy of an old file. A run is named by its process id,
+# with -N added when that name was taken. A run with this process id is not this one, which
+# has made nothing yet: in a container the installer can be PID 1 on every retry.
 for old in "$data"/.bundle-*; do
   [ -d "$old" ] || continue
-  pid=${old##*/.bundle-}
+  id=${old##*/.bundle-}
+  pid=${id%%-*}
   case $pid in '' | *[!0-9]*) continue ;; esac
-  ! kill -0 "$pid" 2>/dev/null || continue
-  rm -f "$data/bin/.alean-$pid"
+  n=${id#"$pid"}
+  case $n in '') ;; -*) case ${n#-} in '' | *[!0-9]*) continue ;; esac ;; *) continue ;; esac
+  [ "$pid" = $$ ] || ! kill -0 "$pid" 2>/dev/null || continue
   if [ -e "$old/placing" ]; then
-    say "$old/old holds files of an installation that stopped halfway; remove $old when you do not need them"
-  else
-    rm -rf "$old"
+    kept=$old/old
+    [ ! -e "$data/bin/.alean-old-$id" ] || kept="$kept and $data/bin/.alean-old-$id"
+    say "$kept hold files of an installation that stopped halfway; remove them when you do not need them"
+    continue
   fi
+  # Only a file this run made: bin may point elsewhere since.
+  if [ -f "$old/bin" ] && [ "$(cat "$old/bin")" = "$(bin_now)" ]; then
+    rm -f "$data/bin/.alean-$id" "$data/bin/.alean-old-$id"
+  fi
+  rm -rf "$old"
 done
 
-stage=$data/.bundle-$$
-new=$data/bin/.alean-$$
-[ ! -e "$stage/placing" ] || die "$stage is in use; run this again"
-[ ! -e "$new" ] && [ ! -h "$new" ] || die "$new exists; run this again"
+id=$$
+n=0
+while [ -e "$data/.bundle-$id" ] || [ -h "$data/.bundle-$id" ] ||
+  [ -e "$data/bin/.alean-$id" ] || [ -h "$data/bin/.alean-$id" ] ||
+  [ -e "$data/bin/.alean-old-$id" ] || [ -h "$data/bin/.alean-old-$id" ]; do
+  n=$((n + 1))
+  [ "$n" -le 100 ] || die "no free staging name in $data; remove $data/.bundle-$$-* left by stopped runs"
+  id=$$-$n
+done
+stage=$data/.bundle-$id
+new=$data/bin/.alean-$id
+# The copy of an old file, set in $kept: in its own directory, so putting it back is a rename
+# there, also when bin is a link to another volume. No command substitution: the cleanup runs
+# when stdout may be closed.
+backup() {
+  case $1 in
+    bin/alean) kept=$data/bin/.alean-old-$id ;;
+    *) kept=$stage/old/$1 ;;
+  esac
+}
 placing=
 done_ok=
 cleanup() {
@@ -99,16 +128,19 @@ cleanup() {
       src=${pair%%:*} rel=${pair#*:}
       # Not replaced yet: a rename on one file system happens as a whole or not at all.
       [ ! -e "$data/$src" ] || continue
-      if [ -e "$stage/old/$rel" ]; then
-        mv -f "$stage/old/$rel" "$data/$rel" || [ ! -e "$stage/old/$rel" ] || lost="$lost $rel"
+      backup "$rel"
+      if [ -e "$kept" ]; then
+        mv -f "$kept" "$data/$rel" || [ ! -e "$kept" ] || lost="$lost $rel"
       elif [ -e "$stage/new-${rel#*/}" ]; then
         rm -f "$data/$rel"
       fi
     done
     [ "$status" -ne 0 ] || status=1
   fi
-  for rel in $lost; do say "could not restore $data/$rel; the old file is $stage/old/$rel"; done
+  for rel in $lost; do backup "$rel"; say "could not restore $data/$rel; the old file is $kept"; done
   rm -f "$new"
+  backup bin/alean
+  case " $lost " in *" bin/alean "*) ;; *) rm -f "$kept" ;; esac
   [ -n "$lost" ] || rm -rf "$stage"
   exit "$status"
 }
@@ -118,7 +150,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 141' PIPE
 
-rm -rf "$stage"
 mkdir -m 700 "$stage" "$stage/old" "$stage/old/bin" "$stage/unpack"
 
 if [ -z "$archive" ]; then
@@ -172,6 +203,7 @@ done
 # link to another file system: one that runs no programs, or that a file enters only by a copy.
 chmod 755 "$stage/unpack/alean"
 mkdir -p "$data/bin"
+bin_now >"$stage/bin"
 cp -p "$stage/unpack/alean" "$new"
 got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$new" version 2>&1) ||
   die "the new alean does not run: $got"
@@ -180,7 +212,7 @@ got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$new" version 2>&1) ||
 # 5. Move into place, alean last. Each replaced file is kept until the end.
 # $data/LICENSE belongs to the engine: `alean engine install` writes it.
 chmod 644 "$stage/unpack/LICENSE"
-pairs=".bundle-$$/unpack/LICENSE:LICENSE-alean bin/.alean-$$:bin/alean"
+pairs=".bundle-$id/unpack/LICENSE:LICENSE-alean bin/.alean-$id:bin/alean"
 # Keep a copy of each old file first; each new file then replaces its old one in one rename,
 # so the old installation stays whole until the last rename.
 for pair in $pairs; do
@@ -188,7 +220,8 @@ for pair in $pairs; do
   if [ -e "$data/$rel" ] || [ -h "$data/$rel" ]; then
     [ -f "$data/$rel" ] && [ ! -h "$data/$rel" ] ||
       die "$data/$rel is not a regular file; nothing was installed"
-    ln "$data/$rel" "$stage/old/$rel" 2>/dev/null || cp -p "$data/$rel" "$stage/old/$rel"
+    backup "$rel"
+    ln "$data/$rel" "$kept" 2>/dev/null || cp -p "$data/$rel" "$kept"
   else
     : >"$stage/new-${rel#*/}"
   fi

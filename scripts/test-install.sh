@@ -125,7 +125,7 @@ mkdir -p "$work/stopbin"
 cat >"$work/stopbin/mv" <<'EOF'
 #!/bin/sh
 case "$*" in
-  */bin/.alean-*)
+  */bin/.alean-[0-9]*)
     if [ "$STOP_MODE" = signal ]; then kill -TERM "$PPID"; fi
     exit 1 ;;
 esac
@@ -150,7 +150,7 @@ done
 # When the old licence cannot be put back either, its copy stays, also after the next run.
 cat >"$work/stopbin/mv" <<'EOF'
 #!/bin/sh
-case "$*" in */bin/.alean-* | */old/LICENSE-alean*) exit 1 ;; esac
+case "$*" in */bin/.alean-[0-9]* | */old/LICENSE-alean*) exit 1 ;; esac
 exec /bin/mv "$@"
 EOF
 if stopped fail "$work/dist/good2.tar.gz"; then
@@ -217,7 +217,7 @@ else check "alean is replaced from inside bin" no; fi
 for tool in cp 'chmod a-x'; do
   cat >"$work/stopbin/cp" <<EOF
 #!/bin/sh
-case "\$*" in */bin/.alean-*) for f do :; done; /bin/cp "\$@" && chmod a-x "\$f" && [ "$tool" != cp ]; exit ;; esac
+case "\$*" in */bin/.alean-[0-9]*) for f do :; done; /bin/cp "\$@" && chmod a-x "\$f" && [ "$tool" != cp ]; exit ;; esac
 exec /bin/cp "\$@"
 EOF
   chmod 755 "$work/stopbin/cp"
@@ -244,10 +244,64 @@ done
 (exit 0) & dead=$!
 wait "$dead"
 mkdir "$data/.bundle-$dead"
+(cd -P "$data/bin" && pwd -P) >"$data/.bundle-$dead/bin"
 : >"$data/bin/.alean-$dead"
 if install_ "$work/dist/good3.tar.gz" && no_staging; then
   check "leftovers of a killed run" ok
 else check "leftovers of a killed run" no; fi
+
+# A file in bin that the killed run did not make there stays: bin pointed elsewhere then, or
+# the run had not written to bin yet.
+for made_in in "$work" none; do
+  mkdir "$data/.bundle-$dead"
+  [ "$made_in" = none ] || printf '%s\n' "$made_in" >"$data/.bundle-$dead/bin"
+  printf 'not the installer\n' >"$data/bin/.alean-$dead"
+  if install_ "$work/dist/good3.tar.gz" && [ ! -e "$data/.bundle-$dead" ] &&
+    [ "$(cat "$data/bin/.alean-$dead")" = 'not the installer' ]; then
+    check "sweep keeps a file it did not make ($made_in)" ok
+  else check "sweep keeps a file it did not make ($made_in)" no; fi
+  rm -f "$data/bin/.alean-$dead"
+done
+
+# A retry with the process id of a run that was killed halfway, as PID 1 in a container: it
+# installs under a fresh name and names the kept copies.
+make_archive good4 4
+# shellcheck disable=SC2016 # expanded by the inner shell, whose $$ is the installer's
+retry_same_pid() {
+  XDG_DATA_HOME=$work/xdg D=$data I=$installer "$shell" -c '
+    mkdir -p "$D/.bundle-$$/old"
+    : >"$D/.bundle-$$/placing"
+    printf "kept\n" >"$D/.bundle-$$/old/LICENSE-alean"
+    printf "kept\n" >"$D/bin/.alean-old-$$"
+    exec "$0" "$I" "$1"' "$shell" "$1" >"$work/out" 2>&1
+}
+if retry_same_pid "$work/dist/good4.tar.gz" && grep -q 'build 4' "$data/bin/alean" &&
+  grep -q 'stopped halfway' "$work/out" && grep -q '/bin/.alean-old-' "$work/out" &&
+  [ "$(cat "$data"/.bundle-*/old/LICENSE-alean)" = kept ]; then
+  check "retry with the same process id" ok
+else check "retry with the same process id" no; fi
+rm -rf "$data"/.bundle-*
+rm -f "$data"/bin/.alean-*
+
+# bin on another volume: a move into bin/alean from another directory removes it and fails.
+# Rolling back an update that failed after alean was placed must still leave the old alean.
+cat >"$work/stopbin/mv" <<'EOF'
+#!/bin/sh
+for dst do src=${dst_prev:-}; dst_prev=$dst; done
+case "$dst" in
+  */bin/alean)
+    if [ "${src%/*}" != "${dst%/*}" ]; then rm -f "$dst"; exit 1; fi ;;
+esac
+exec /bin/mv "$@"
+EOF
+make_archive good5 5
+before_volume=$(snapshot)
+# shellcheck disable=SC2031 # PATH is meant for this subshell only
+if (PATH=$work/stopbin:$PATH install_closed_stdout "$work/dist/good5.tar.gz"); then
+  check "rollback across volumes: refused" no
+elif [ "$(snapshot)" = "$before_volume" ] && no_staging; then
+  check "rollback across volumes" ok
+else check "rollback across volumes" no; fi
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
