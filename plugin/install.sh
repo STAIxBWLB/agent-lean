@@ -65,13 +65,13 @@ if [ -e "$root/.git" ] || [ -L "$root/.git" ]; then
   done
 fi
 
-# The bin directory as it resolves now; a run records it before it writes there.
-bin_now() { [ -d "$data/bin" ] && (cd -P "$data/bin" && pwd -P); }
-
-# Remove staging directories left by an install that was killed, but not one that had begun to
-# replace files: it may hold the only copy of an old file. A run is named by its process id,
-# with -N added when that name was taken. A run with this process id is not this one, which
-# has made nothing yet: in a container the installer can be PID 1 on every retry.
+# Remove what an install that was killed left, but only what is provably a copy: a file this
+# installer would have made may also be another one's, as bin can point to another volume since.
+# A staging directory that had begun to replace files may hold the only copy of an old file and
+# stays. A run is named by its process id, with -N added when that name was taken. A run with
+# this process id is not this one, which has made nothing yet: in a container the installer can
+# be PID 1 on every retry. One installer per data directory at a time is assumed: two
+# containers that share it, both PID 1, would take each other's staging for a leftover.
 for old in "$data"/.bundle-*; do
   [ -d "$old" ] || continue
   id=${old##*/.bundle-}
@@ -80,15 +80,29 @@ for old in "$data"/.bundle-*; do
   n=${id#"$pid"}
   case $n in '') ;; -*) case ${n#-} in '' | *[!0-9]*) continue ;; esac ;; *) continue ;; esac
   [ "$pid" = $$ ] || ! kill -0 "$pid" 2>/dev/null || continue
+  # The new alean it put in bin: removed when it is the one it unpacked.
+  f=$data/bin/.alean-$id
+  if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$old/unpack/alean" ] && cmp -s "$f" "$old/unpack/alean"; then
+    rm -f "$f"
+  elif [ -e "$f" ] || [ -h "$f" ]; then
+    say "$f is not the alean a stopped installation unpacked; it stays"
+  fi
   if [ -e "$old/placing" ]; then
-    kept=$old/old
-    [ ! -e "$data/bin/.alean-old-$id" ] || kept="$kept and $data/bin/.alean-old-$id"
-    say "$kept hold files of an installation that stopped halfway; remove them when you do not need them"
+    say "$old holds files of an installation that stopped halfway; remove it when you do not need them"
+    # The old alean it kept is in bin as it was then. Whose a file there is now is not known.
+    if [ -f "$old/bin" ]; then
+      was=$(cat "$old/bin")
+      was=${was%?|}
+      say "the old alean of that installation was kept as $was/.alean-old-$id"
+    fi
     continue
   fi
-  # Only a file this run made: bin may point elsewhere since.
-  if [ -f "$old/bin" ] && [ "$(cat "$old/bin")" = "$(bin_now)" ]; then
-    rm -f "$data/bin/.alean-$id" "$data/bin/.alean-old-$id"
+  # Before any file is replaced the kept old alean is equal to bin/alean: nothing is lost.
+  f=$data/bin/.alean-old-$id
+  if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$data/bin/alean" ] && cmp -s "$f" "$data/bin/alean"; then
+    rm -f "$f"
+  elif [ -e "$f" ] || [ -h "$f" ]; then
+    say "$f is not a copy of $data/bin/alean; it stays"
   fi
   rm -rf "$old"
 done
@@ -99,7 +113,7 @@ while [ -e "$data/.bundle-$id" ] || [ -h "$data/.bundle-$id" ] ||
   [ -e "$data/bin/.alean-$id" ] || [ -h "$data/bin/.alean-$id" ] ||
   [ -e "$data/bin/.alean-old-$id" ] || [ -h "$data/bin/.alean-old-$id" ]; do
   n=$((n + 1))
-  [ "$n" -le 100 ] || die "no free staging name in $data; remove $data/.bundle-$$-* left by stopped runs"
+  [ "$n" -le 100 ] || die "no free staging name for process id $$: $data/.bundle-$$* and $data/bin/.alean-*$$* are taken"
   id=$$-$n
 done
 stage=$data/.bundle-$id
@@ -203,7 +217,9 @@ done
 # link to another file system: one that runs no programs, or that a file enters only by a copy.
 chmod 755 "$stage/unpack/alean"
 mkdir -p "$data/bin"
-bin_now >"$stage/bin"
+# Where bin is, for a later run that finds this one stopped halfway: the bar keeps a trailing
+# newline of the path.
+(cd -P "$data/bin" && pwd -P && printf '|') >"$stage/bin"
 cp -p "$stage/unpack/alean" "$new"
 got=$(cd / && env -i HOME="$stage" PATH=/usr/bin:/bin "$new" version 2>&1) ||
   die "the new alean does not run: $got"

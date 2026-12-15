@@ -240,28 +240,52 @@ for f in LICENSE-alean bin/alean; do
   mv "$work/target" "$data/$f"
 done
 
-# What a killed run left in bin goes with its staging directory.
+# What a killed run left in bin goes with its staging directory when it is provably a copy: the
+# new alean it unpacked, and the old alean while nothing was replaced yet.
 (exit 0) & dead=$!
 wait "$dead"
-mkdir "$data/.bundle-$dead"
-(cd -P "$data/bin" && pwd -P) >"$data/.bundle-$dead/bin"
-: >"$data/bin/.alean-$dead"
+leftover() {
+  mkdir -p "$data/.bundle-$dead/unpack"
+  printf 'unpacked\n' >"$data/.bundle-$dead/unpack/alean"
+}
+leftover
+cp "$data/.bundle-$dead/unpack/alean" "$data/bin/.alean-$dead"
+cp "$data/bin/alean" "$data/bin/.alean-old-$dead"
 if install_ "$work/dist/good3.tar.gz" && no_staging; then
   check "leftovers of a killed run" ok
 else check "leftovers of a killed run" no; fi
 
-# A file in bin that the killed run did not make there stays: bin pointed elsewhere then, or
-# the run had not written to bin yet.
-for made_in in "$work" none; do
-  mkdir "$data/.bundle-$dead"
-  [ "$made_in" = none ] || printf '%s\n' "$made_in" >"$data/.bundle-$dead/bin"
-  printf 'not the installer\n' >"$data/bin/.alean-$dead"
-  if install_ "$work/dist/good3.tar.gz" && [ ! -e "$data/.bundle-$dead" ] &&
-    [ "$(cat "$data/bin/.alean-$dead")" = 'not the installer' ]; then
-    check "sweep keeps a file it did not make ($made_in)" ok
-  else check "sweep keeps a file it did not make ($made_in)" no; fi
-  rm -f "$data/bin/.alean-$dead"
-done
+# A file of that name that is not such a copy stays: bin may point to another volume since,
+# where another installation keeps its files.
+leftover
+printf 'not the installer\n' >"$data/bin/.alean-$dead"
+printf 'not the installer\n' >"$data/bin/.alean-old-$dead"
+if install_ "$work/dist/good3.tar.gz" && [ ! -e "$data/.bundle-$dead" ] &&
+  [ "$(cat "$data/bin/.alean-$dead" "$data/bin/.alean-old-$dead")" = 'not the installer
+not the installer' ] && grep -q "it stays" "$work/out"; then
+  check "sweep keeps files it did not make" ok
+else check "sweep keeps files it did not make" no; fi
+rm -f "$data/bin/.alean-$dead" "$data/bin/.alean-old-$dead"
+
+# A run that stopped halfway while bin pointed elsewhere: its copy of the old alean is named
+# where it is, and the file of that name in today's bin is left alone and not named. The new
+# alean it had put in bin is a copy of the one it unpacked and goes.
+leftover
+: >"$data/.bundle-$dead/placing"
+mkdir -p "$work/bin-then"
+(cd -P "$work/bin-then" && pwd -P && printf '|') >"$data/.bundle-$dead/bin"
+printf 'old alean bytes\n' >"$work/bin-then/.alean-old-$dead"
+printf 'unrelated\n' >"$data/bin/.alean-old-$dead"
+cp "$data/.bundle-$dead/unpack/alean" "$data/bin/.alean-$dead"
+if install_ "$work/dist/good3.tar.gz" && [ ! -e "$data/bin/.alean-$dead" ] &&
+  grep -q "kept as $(cd -P "$work/bin-then" && pwd -P)/.alean-old-$dead\$" "$work/out" &&
+  ! grep -q "$data/bin/.alean-old-$dead" "$work/out" &&
+  [ "$(cat "$work/bin-then/.alean-old-$dead")" = 'old alean bytes' ] &&
+  [ "$(cat "$data/bin/.alean-old-$dead")" = unrelated ]; then
+  check "halfway run with bin repointed since" ok
+else check "halfway run with bin repointed since" no; fi
+rm -rf "$data/.bundle-$dead"
+rm -f "$data/bin/.alean-old-$dead"
 
 # A retry with the process id of a run that was killed halfway, as PID 1 in a container: it
 # installs under a fresh name and names the kept copies.
@@ -271,35 +295,42 @@ retry_same_pid() {
   XDG_DATA_HOME=$work/xdg D=$data I=$installer "$shell" -c '
     mkdir -p "$D/.bundle-$$/old"
     : >"$D/.bundle-$$/placing"
+    (cd -P "$D/bin" && pwd -P && printf "|") >"$D/.bundle-$$/bin"
     printf "kept\n" >"$D/.bundle-$$/old/LICENSE-alean"
     printf "kept\n" >"$D/bin/.alean-old-$$"
     exec "$0" "$I" "$1"' "$shell" "$1" >"$work/out" 2>&1
 }
 if retry_same_pid "$work/dist/good4.tar.gz" && grep -q 'build 4' "$data/bin/alean" &&
   grep -q 'stopped halfway' "$work/out" && grep -q '/bin/.alean-old-' "$work/out" &&
-  [ "$(cat "$data"/.bundle-*/old/LICENSE-alean)" = kept ]; then
+  [ "$(cat "$data"/.bundle-*/old/LICENSE-alean "$data"/bin/.alean-old-*)" = 'kept
+kept' ]; then
   check "retry with the same process id" ok
 else check "retry with the same process id" no; fi
 rm -rf "$data"/.bundle-*
 rm -f "$data"/bin/.alean-*
 
 # bin on another volume: a move into bin/alean from another directory removes it and fails.
-# Rolling back an update that failed after alean was placed must still leave the old alean.
-cat >"$work/stopbin/mv" <<'EOF'
+# An update that fails after alean was placed is rolled back, and the old alean comes back.
+cat >"$work/stopbin/mv" <<'EOS'
 #!/bin/sh
 for dst do src=${dst_prev:-}; dst_prev=$dst; done
 case "$dst" in
   */bin/alean)
+    echo "${src##*/}" >>"$MV_LOG"
     if [ "${src%/*}" != "${dst%/*}" ]; then rm -f "$dst"; exit 1; fi ;;
 esac
 exec /bin/mv "$@"
-EOF
+EOS
 make_archive good5 5
 before_volume=$(snapshot)
+MV_LOG=$work/mv.log
+export MV_LOG
+: >"$MV_LOG"
 # shellcheck disable=SC2031 # PATH is meant for this subshell only
 if (PATH=$work/stopbin:$PATH install_closed_stdout "$work/dist/good5.tar.gz"); then
   check "rollback across volumes: refused" no
-elif [ "$(snapshot)" = "$before_volume" ] && no_staging; then
+elif [ "$(snapshot)" = "$before_volume" ] && no_staging &&
+  grep -q '^\.alean-[0-9]' "$MV_LOG" && grep -q '^\.alean-old-' "$MV_LOG"; then
   check "rollback across volumes" ok
 else check "rollback across volumes" no; fi
 
