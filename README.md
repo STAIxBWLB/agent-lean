@@ -87,6 +87,9 @@ claude plugin marketplace remove agent-lean
 
 ## Commands
 
+The [JSON contract reference](docs/contracts.md) lists fields, reasons, limits
+and exit codes for each command that returns a versioned answer.
+
 | Command | What it does |
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
@@ -149,8 +152,9 @@ UTF-8. Counts are lower bounds. `capped` describes paging, while
 search short. Narrow the directory in that case. Exact groups are still shown.
 A missing directory, read failure, parser limit or exhausted input budget
 (30 seconds, 200,000 directory entries or 4 million tokens) gives exit 3 and
-`unknown` in JSON. Exit 0 includes scans with no matches. Invalid arguments
-give exit 2.
+`unknown` in JSON. Both JSON answers include the requested `root`. A write
+failure also gives exit 3. Exit 0 includes scans with no matches. Invalid
+arguments give exit 2.
 
 ### `alean debt`
 
@@ -260,7 +264,10 @@ has no receiver (`f()`, not `x.f()`). `callees` gives a call without a receiver 
 on the object itself (`self.f()`, `this.f()`) to the definitions in the same file
 when there are any, and only those then count. An import under another name
 (`a as b`) is not followed.
-`floor` is always true: a row can be missing, so no rows does not prove no calls.
+
+Only known answers to `callers`, `callees` and `pr-context --changed-lines`
+carry `floor = true`. Rows can be missing, so an empty list cannot prove absence.
+Every facts answer identifies the reader in `engine` as `"native <version>"`.
 
 The files are those git tracks, as they are on disk; `head` is the commit checked
 out, not a promise that the tree is clean. With `--rev COMMIT` they are the files
