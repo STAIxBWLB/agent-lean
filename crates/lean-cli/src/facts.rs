@@ -62,6 +62,9 @@ enum Verb {
     PrContext {
         #[arg(value_name = "BASE", value_parser = check_value, allow_hyphen_values = true)]
         base: String,
+        /// Only definitions spanning an added or replaced line at --rev.
+        #[arg(long)]
+        changed_lines: bool,
     },
 }
 
@@ -78,22 +81,34 @@ enum Query {
         file: Option<String>,
         all: bool,
     },
-    PrContext(String),
+    PrContext {
+        base: String,
+        changed_lines: bool,
+    },
 }
 
 impl Query {
     fn view(&self) -> QueryView {
-        let (verb, arg) = match self {
-            Query::At { file, line } => ("at", format!("{file}:{line}")),
-            Query::Callers(s) => ("callers", s.clone()),
-            Query::Callees { name, .. } => ("callees", name.clone()),
-            Query::PrContext(s) => ("pr-context", s.clone()),
+        let (verb, arg, file, scope) = match self {
+            Query::At { file, line } => ("at", format!("{file}:{line}"), None, None),
+            Query::Callers(s) => ("callers", s.clone(), None, None),
+            Query::Callees { name, file, .. } => ("callees", name.clone(), file.clone(), None),
+            Query::PrContext {
+                base,
+                changed_lines,
+            } => (
+                "pr-context",
+                base.clone(),
+                None,
+                changed_lines.then_some("changed-lines"),
+            ),
         };
-        let file = match self {
-            Query::Callees { file, .. } => file.clone(),
-            _ => None,
-        };
-        QueryView { verb, arg, file }
+        QueryView {
+            verb,
+            arg,
+            file,
+            scope,
+        }
     }
 }
 
@@ -157,6 +172,17 @@ struct QueryView {
     arg: String,
     #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
     file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
+}
+
+#[derive(Default, Serialize)]
+struct Skipped {
+    unsupported_language: usize,
+    unsupported_kind: usize,
+    size: usize,
+    encoding: usize,
+    python_indentation: usize,
 }
 
 #[derive(Serialize)]
@@ -207,6 +233,8 @@ struct Facts {
     floor: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<Skipped>,
 }
 
 pub fn run(args: FactsArgs) -> ExitCode {
@@ -218,7 +246,20 @@ pub fn run(args: FactsArgs) -> ExitCode {
             file,
             all,
         },
-        Verb::PrContext { base } => Query::PrContext(base),
+        Verb::PrContext {
+            base,
+            changed_lines,
+        } => {
+            // Only after parsing does clap propagate a global --rev given before pr-context.
+            if changed_lines && args.rev.is_none() {
+                eprintln!("alean: --changed-lines requires a pinned revision. Pass --rev COMMIT");
+                return ExitCode::from(2);
+            }
+            Query::PrContext {
+                base,
+                changed_lines,
+            }
+        }
     };
     let dir = args
         .root
@@ -236,7 +277,13 @@ pub fn run(args: FactsArgs) -> ExitCode {
 }
 
 fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts {
-    let mut f = Facts {
+    let mut f = pending(dir, query);
+    let answered = answer(dir, query, rev, until, &mut f);
+    finish(f, answered, until)
+}
+
+fn pending(dir: &Path, query: &Query) -> Facts {
+    Facts {
         v: 1,
         kind: "lean.facts",
         query: query.view(),
@@ -250,8 +297,11 @@ fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts 
         defs: None,
         floor: None,
         base: None,
-    };
-    let mut answered = answer(dir, query, rev, until, &mut f);
+        skipped: None,
+    }
+}
+
+fn finish(mut f: Facts, mut answered: Result<Vec<Symbol>, String>, until: Instant) -> Facts {
     if Instant::now() >= until {
         // No answer past the limit, and any other failure, such as a reader cut short, is its effect.
         answered = Err(TRUNCATED.into());
@@ -262,7 +312,12 @@ fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts 
             f.symbols = Some(symbols);
         }
         Err(reason) => {
-            f.reason = Some(reason);
+            f.reason = Some(if f.query.scope.is_some() && reason.len() > 256 {
+                "git-failed: check the revisions and local objects".into()
+            } else {
+                reason
+            });
+            f.skipped = None;
             (f.defs, f.floor) = (None, None);
             f.omitted.clear();
         }
@@ -410,30 +465,244 @@ impl Tree {
         }
     }
 
-    /// The paths that differ from `base`.
-    fn changed(&self, root: &Path, base: &str) -> Result<HashSet<Vec<u8>>, String> {
+    /// NUL-delimited paths or raw records, with the query's rename policy.
+    fn changed(&self, root: &Path, base: &str, options: &[&str]) -> Result<Vec<u8>, String> {
         let mut args = vec![
             "diff",
-            "--name-only",
             "-z",
-            "--no-renames",
             "--no-relative",
             "--no-ext-diff",
             "--no-textconv",
-            base,
         ];
-        let out = match self {
+        args.extend_from_slice(options);
+        args.push(base);
+        match self {
             Tree::Disk => {
                 args.push("--");
-                git(root, &args)?
+                git(root, &args)
             }
             Tree::Commit { id, git } => {
                 args.extend([id, "--"]);
-                git.run(&args).map_err(|e| git_failed(&e))?
+                git.run(&args).map_err(|e| git_failed(&e))
             }
-        };
-        Ok(out.split(|b| *b == 0).map(<[u8]>::to_vec).collect())
+        }
     }
+
+    /// Only additions, modifications and type changes have a head to inspect after exact
+    /// renames are removed. Read names from raw records, never from quoted patch headers.
+    fn changed_lines(
+        &self,
+        root: &Path,
+        base: &str,
+        until: Instant,
+    ) -> Result<(Vec<Symbol>, Skipped), String> {
+        let Tree::Commit { git, .. } = self else {
+            return Err("git-failed: specify --rev for --changed-lines".into());
+        };
+        let raw = self
+            .changed(
+                root,
+                base,
+                &["--raw", "--no-abbrev", "-M100%", "--diff-filter=AMT"],
+            )
+            .map_err(|_| DIFF_FAILED)?;
+        let mut skipped = Skipped::default();
+        let files = head_files(&raw, &mut skipped)?;
+        let ids = files.iter().map(|f| f.new.to_string()).collect();
+        let blobs = read_blobs(git, &ids, Some(until)).map_err(|_| DIFF_FAILED)?;
+        let mut rows = BTreeMap::new();
+        for HeadFile {
+            path,
+            lang,
+            old,
+            new,
+        } in files
+        {
+            if Instant::now() >= until {
+                return Err(TRUNCATED.into());
+            }
+            let Some(blob) = blobs.get(new).ok_or(DIFF_FAILED)? else {
+                skipped.size += 1;
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(blob) else {
+                skipped.encoding += 1;
+                continue;
+            };
+            let lines = text.lines().count();
+            let ranges = match old {
+                None => vec![(1, lines)],
+                Some(id) if id == new => continue, // executable bit only
+                Some(id) => {
+                    let patch = git
+                        .run(&[
+                            "diff",
+                            "-M100%",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--text",
+                            "-U0",
+                            id,
+                            new,
+                            "--",
+                        ])
+                        .map_err(|_| DIFF_FAILED)?;
+                    head_ranges(&patch, lines)?
+                }
+            };
+            if ranges.is_empty() {
+                continue;
+            }
+            let Some(file) = read(lang, text, false, until) else {
+                // The reader's only pre-deadline refusal is Python's indentation limit.
+                if lang == Lang::Python && Instant::now() < until {
+                    skipped.python_indentation += 1;
+                    continue;
+                }
+                return Err(TRUNCATED.into());
+            };
+            for d in file.defs {
+                let first = ranges.partition_point(|&(_, end)| end < d.line);
+                if ranges
+                    .get(first)
+                    .is_some_and(|&(start, _)| start <= d.end_line)
+                {
+                    rows.insert(
+                        (path, d.line, d.name.clone(), d.kind, d.end_line),
+                        Symbol {
+                            end_line: Some(d.end_line),
+                            ..symbol(path, Some(&d), false)
+                        },
+                    );
+                }
+            }
+        }
+        Ok((rows.into_values().collect(), skipped))
+    }
+}
+
+const DIFF_FAILED: &str = "git-failed: cannot read the diff, check the local objects";
+
+struct HeadFile<'a> {
+    path: &'a str,
+    lang: Lang,
+    old: Option<&'a str>,
+    new: &'a str,
+}
+
+fn head_files<'a>(raw: &'a [u8], skipped: &mut Skipped) -> Result<Vec<HeadFile<'a>>, String> {
+    let mut files = Vec::new();
+    let mut fields = raw.split_inclusive(|b| *b == 0);
+    while let Some(meta) = fields.next() {
+        let meta = std::str::from_utf8(meta.strip_suffix(&[0]).ok_or(DIFF_FAILED)?)
+            .map_err(|_| DIFF_FAILED)?;
+        let parts: Vec<_> = meta.split(' ').collect();
+        let [_, mode, old, new, status] = parts[..] else {
+            return Err(DIFF_FAILED.into());
+        };
+        let name = fields
+            .next()
+            .and_then(|n| n.strip_suffix(&[0]))
+            .filter(|n| !n.is_empty())
+            .ok_or(DIFF_FAILED)?;
+        if !meta.starts_with(':')
+            || !is_object_id(old)
+            || !is_object_id(new)
+            || !matches!(status, "A" | "M" | "T")
+        {
+            return Err(DIFF_FAILED.into());
+        }
+        if !is_blob_mode(mode) {
+            skipped.unsupported_kind += 1;
+            continue;
+        }
+        let Ok(path) = std::str::from_utf8(name) else {
+            skipped.encoding += 1;
+            continue;
+        };
+        let Some(lang) = Lang::of(path) else {
+            skipped.unsupported_language += 1;
+            continue;
+        };
+        // A new regular file (including a rename with edits) is all new content.
+        files.push(HeadFile {
+            path,
+            lang,
+            old: (status == "M").then_some(old),
+            new,
+        });
+    }
+    Ok(files)
+}
+
+/// Convert a unified diff range to a zero-based half-open interval. For an empty
+/// range git gives the preceding line number, which is already the right offset.
+fn hunk_side(field: &[u8], sign: u8) -> Option<std::ops::Range<usize>> {
+    let s = std::str::from_utf8(field.strip_prefix(&[sign])?).ok()?;
+    let (start, count) = s.split_once(',').unwrap_or((s, "1"));
+    if !start
+        .bytes()
+        .chain(count.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let count = count.parse::<usize>().ok()?;
+    let offset = start
+        .parse::<usize>()
+        .ok()?
+        .checked_sub(usize::from(count != 0))?;
+    Some(offset..offset.checked_add(count)?)
+}
+
+/// The inclusive head spans of a zero-context patch between different blobs. Only
+/// hunk coordinates are text. The optional heading and old lines can be arbitrary bytes.
+fn head_ranges(patch: &[u8], head_lines: usize) -> Result<Vec<(usize, usize)>, String> {
+    let mut ranges = Vec::new();
+    let mut previous = None;
+    let mut remaining = (0, 0);
+    for line in patch.split(|b| *b == b'\n') {
+        if line.starts_with(b"@") {
+            let mut fields = line.split(|b| *b == b' ');
+            if remaining != (0, 0) || fields.next() != Some(&b"@@"[..]) {
+                return Err(DIFF_FAILED.into());
+            }
+            let old = fields
+                .next()
+                .and_then(|s| hunk_side(s, b'-'))
+                .ok_or(DIFF_FAILED)?;
+            let new = fields
+                .next()
+                .and_then(|s| hunk_side(s, b'+'))
+                .ok_or(DIFF_FAILED)?;
+            let (before, after) = previous.unwrap_or((0, 0));
+            if fields.next() != Some(&b"@@"[..])
+                || old.start < before
+                || new.start < after
+                || old.start - before != new.start - after
+                || new.end > head_lines
+                || (old.is_empty() && new.is_empty())
+            {
+                return Err(DIFF_FAILED.into());
+            }
+            previous = Some((old.end, new.end));
+            remaining = (old.len(), new.len());
+            if !new.is_empty() {
+                ranges.push((new.start + 1, new.end));
+            }
+        } else if previous.is_some() {
+            match line.first() {
+                Some(b'-') if remaining.0 > 0 => remaining.0 -= 1,
+                Some(b'+') if remaining.1 > 0 => remaining.1 -= 1,
+                Some(b'\\') | None => {} // no final newline marker or end of patch
+                _ => return Err(DIFF_FAILED.into()),
+            }
+        }
+    }
+    if previous.is_none() || remaining != (0, 0) {
+        return Err(DIFF_FAILED.into());
+    }
+    Ok(ranges)
 }
 
 /// A regular file below `root`, reached through no symlink: git does not look behind one. `None` is
@@ -647,7 +916,10 @@ fn answer(
     let mut rows = Rows::default();
     match query {
         Query::At { file, line } => return at(root, &tree, file, *line, until),
-        Query::PrContext(base) => {
+        Query::PrContext {
+            base,
+            changed_lines,
+        } => {
             let head = f
                 .head
                 .as_deref()
@@ -660,7 +932,15 @@ fn answer(
                     let head = rev.unwrap_or("HEAD");
                     format!("git-failed: no merge base of {base} and {head}")
                 })?;
-            let changed = tree.changed(root, &fork)?;
+            if *changed_lines {
+                let (spans, skipped) = tree.changed_lines(root, &fork, until)?;
+                f.base = Some(fork);
+                f.floor = Some(true);
+                f.skipped = Some(skipped);
+                return Ok(spans);
+            }
+            let out = tree.changed(root, &fork, &["--name-only", "--no-renames"])?;
+            let changed = out.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
             f.base = Some(fork);
             let sources = tree.sources(root, Some(&changed), until)?;
             let files = each(&sources, until, |s| {
@@ -807,6 +1087,43 @@ fn callees(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_context_ranges() {
+        let patch = b"@@ -0,0 +1 @@\n+@@\n@@ -2 +2,0 @@\n-old\n@@ -4 +4,2 @@ heading\n-x\n+y\n+z\n";
+        assert_eq!(head_ranges(patch, 5).unwrap(), [(1, 1), (4, 5)]);
+        for bad in [
+            "",
+            "@@ -1 +0 @@\n-x\n+y\n",
+            "@@ -1 +1,2 @@\n-x\n+y\n",
+            "@@ -1 +1 @@\n-x\n+y\n@@ -1 +1 @@\n-x\n+y\n",
+            "@@ -1 +1,18446744073709551616 @@\n",
+            "@@ -1 +no @@\n",
+            "@@ -4 +4 @@\n-x\n+y\n",
+        ] {
+            assert_eq!(head_ranges(bad.as_bytes(), 3).unwrap_err(), DIFF_FAILED);
+        }
+    }
+
+    #[test]
+    fn changed_lines_deadline_discards_rows_and_skips() {
+        let query = Query::PrContext {
+            base: "base".into(),
+            changed_lines: true,
+        };
+        let mut f = pending(Path::new("."), &query);
+        f.floor = Some(true);
+        f.skipped = Some(Skipped {
+            python_indentation: 1,
+            ..Skipped::default()
+        });
+        let rows = vec![symbol("a.rs", None, false)];
+        let result = finish(f, Ok(rows), Instant::now());
+        assert!(result.status == Status::Unknown);
+        assert_eq!(result.reason.as_deref(), Some(TRUNCATED));
+        assert!(result.symbols.is_none() && result.skipped.is_none() && result.floor.is_none());
+        assert_eq!(result.query.scope, Some("changed-lines"));
+    }
 
     #[test]
     fn at_arguments() {
