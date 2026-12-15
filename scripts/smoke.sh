@@ -56,6 +56,8 @@ needs_engine() {
 }
 
 answers 'alean ' version
+answers '"instructionBlock":"alean-block.md"' manifest --json
+answers '## agent-lean rules' block
 answers '"name": "caller"' facts at a.rs:4
 answers '"name": "caller"' facts callers callee
 answers '"name": "callee"' facts callees caller

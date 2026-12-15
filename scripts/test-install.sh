@@ -45,11 +45,20 @@ make_archive() {
   fake_alean "$build" >"$d/alean"
   echo "alean license $build" >"$d/LICENSE"
   chmod 755 "$d/alean"
-  files="LICENSE alean"
+  printf '## agent-lean rules %s\n' "$build" >"$d/alean-block.md"
+  files="LICENSE alean alean-block.md"
   case $variant in
     # The file list of a 0.1.0 archive.
     engine) echo x >"$d/ripwire"; echo x >"$d/LICENSE-ripwire"; files="$files LICENSE-ripwire ripwire" ;;
     missing) files=alean ;;
+    # The file list of the releases up to 0.4.0: no block file.
+    pinned) fake_alean "$build" 0.4.0 >"$d/alean"; files="LICENSE alean" ;;
+    # A later release, with and without the block file.
+    next) fake_alean "$build" 0.5.0 >"$d/alean" ;;
+    nextnoblock) fake_alean "$build" 0.5.0 >"$d/alean"; files="LICENSE alean" ;;
+    fourth) echo x >"$d/README"; files="$files README" ;;
+    blocklink) rm "$d/alean-block.md"; ln "$d/LICENSE" "$d/alean-block.md" ;;
+    blocksymlink) rm "$d/alean-block.md"; ln -s /etc/hosts "$d/alean-block.md" ;;
     symlink) rm "$d/LICENSE"; ln -s /etc/hosts "$d/LICENSE" ;;
     hardlink) rm "$d/LICENSE"; ln "$d/alean" "$d/LICENSE" ;;
     norun) printf '#!/bin/sh\nexit 126\n' >"$d/alean" ;;
@@ -98,11 +107,12 @@ engine_untouched() {
 old ripwire license" ]
 }
 
-# Fresh installation: alean and its licence, and no engine.
+# Fresh installation: alean and its licence, no engine, and not the block file.
 make_archive good1 1
 if install_ "$work/dist/good1.tar.gz" && grep -q 'build 1' "$data/bin/alean" &&
   grep -q 'alean license 1' "$data/LICENSE-alean" && [ -x "$data/bin/alean" ] &&
-  [ ! -e "$data/bin/ripwire" ] && [ ! -e "$data/LICENSE" ] && no_staging; then
+  [ ! -e "$data/bin/ripwire" ] && [ ! -e "$data/LICENSE" ] && no_staging &&
+  [ "$(cd "$data" && find . | LC_ALL=C sort | tr '\n' ' ')" = ". ./LICENSE-alean ./bin ./bin/alean " ]; then
   check "fresh installation" ok
 else check "fresh installation" no; fi
 
@@ -115,7 +125,7 @@ refused() {
   if install_ "$@"; then check "$label: refused" no; return; fi
   if [ "$(snapshot)" = "$before" ] && no_staging; then check "$label" ok; else check "$label" no; fi
 }
-for v in badsum engine missing symlink hardlink norun oldversion; do
+for v in badsum engine missing fourth blocklink blocksymlink symlink hardlink norun oldversion; do
   make_archive "bad-$v" 9 "$v"
   refused "$v" "$work/dist/bad-$v.tar.gz"
 done
@@ -434,6 +444,27 @@ if install_ "$work/dist/good7.tar.gz" && [ -d "$data/.bundle-2147483648-1" ]; th
   check "an impossible process id is left alone" ok
 else check "an impossible process id is left alone" no; fi
 rm -rf "$data/.bundle-2147483648-1"
+
+# The releases up to 0.4.0 have no block file: while this installer downloads one of them, that
+# list is whole. From the first release with the block file, it is required.
+sed 's/^VERSION=.*/VERSION=0.4.0/' "$installer" >"$work/install-pinned.sh"
+make_archive pinned 9 pinned
+if XDG_DATA_HOME=$work/xdg-pinned "$shell" "$work/install-pinned.sh" "$work/dist/pinned.tar.gz" >"$work/out" 2>&1 &&
+  grep -q 'build 9' "$work/xdg-pinned/alean/bin/alean"; then
+  check "a release archive without the block file, up to 0.4.0" ok
+else check "a release archive without the block file, up to 0.4.0" no; fi
+sed 's/^VERSION=.*/VERSION=0.5.0/' "$installer" >"$work/install-next.sh"
+make_archive next-ok 9 next
+make_archive next-noblock 9 nextnoblock
+if XDG_DATA_HOME=$work/xdg-next "$shell" "$work/install-next.sh" "$work/dist/next-noblock.tar.gz" \
+  >"$work/out" 2>&1; then
+  check "no block file after 0.4.0: refused" no
+elif grep -q 'expected exactly LICENSE, alean and alean-block.md' "$work/out" &&
+  [ ! -e "$work/xdg-next/alean/bin/alean" ] &&
+  XDG_DATA_HOME=$work/xdg-next "$shell" "$work/install-next.sh" "$work/dist/next-ok.tar.gz" \
+    >"$work/out" 2>&1 && grep -q 'build 9' "$work/xdg-next/alean/bin/alean"; then
+  check "no block file after 0.4.0" ok
+else check "no block file after 0.4.0" no; fi
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
