@@ -6,10 +6,10 @@ def 4-4 fn App
 def 5-5 fn Plain
 def 6-6 fn Member
 def 8-8 cls View
-def 8-8 method render
-def 8-8 method part
+def 8-8 method render in View
+def 8-8 method part in View
 def 9-9 cls Owns
-def 9-9 method render
+def 9-9 method render in Owns
 def 10-10 fn Tags
 call 4 plain Parent in App
 call 4 plain go in App

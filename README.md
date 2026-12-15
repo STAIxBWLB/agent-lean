@@ -96,7 +96,7 @@ and exit codes for each command that returns a versioned answer.
 | `alean clones [DIR] [--json] [--limit N] [--offset N]` | Finds duplicate and similar functions without an engine. `alean DIR --clones` gives the XML view. |
 | `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
-| `alean facts at <file>:<line> \| callers <symbol> \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
+| `alean facts at <file>:<line> \| callers <symbol> [--in FILE] \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
 | `alean facts pr-context BASE --rev HEAD --changed-lines [--root DIR]` | Definitions spanning an added or replaced line in the specified commit, compared with the merge base. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
@@ -228,6 +228,31 @@ deleted file has no rows. `base` is the merge base as a full hash. `--root DIR`
 names the repository; the file in `at` and `--in` is relative to its top
 directory.
 
+To distinguish definitions of `run`, use `Job.run`, `Job::run` or `Job#run`.
+All three select the same owner. Both edge queries accept `--in FILE` to
+restrict the definitions counted in `defs`. Calls can still cross files.
+Rust raw identifiers retain their `r#` prefix, as in `r#match` or
+`Job::r#match`. For an owner literally named `r`, use `r.name` or `r::name`.
+
+```sh
+alean facts callers Job.run --in src/job.rs
+alean facts callees Job::run --rev HEAD
+alean facts callers --in src/job.rs run
+```
+
+For a qualified name or `--in`, `definitions` gives the path, inclusive line
+range, kind and owner of each match. Each `symbols` row also has an `owner`,
+as it does for `at`. This is the nearest enclosing type or module, or `null`
+at top level. Rust methods use the implementing type, including in
+`impl<T> Trait for Job<T>`. Go methods use the declared receiver type.
+Only one owner is matched. The reader recognizes explicit qualifiers and
+self calls. It cannot infer the type of an arbitrary variable, follow
+imports or distinguish overloads by signature.
+
+These queries report `skipped` counts even on `symbol-not-found`. A zero
+match is `unknown`. Check the counts for unread files before interpreting
+an absence. A bare name without `--in` keeps the 0.4.0 response unchanged.
+
 For line-level review, run `alean facts pr-context BASE --rev HEAD --changed-lines`.
 Pass both revisions explicitly. The command reads Git objects and compares the
 merge base with the resolved head using zero lines of context and exact rename
@@ -254,8 +279,8 @@ A called name that many definitions share says little about what is called. When
 `callees` has more than 5 ambiguous rows of one name, it leaves them out and
 names it once in `omitted`, as `{"name": "get", "defs": 218}` with the number of
 rows left out; the field is absent when nothing was. A row with `ambiguous: false`
-always stays. `--all` gives every row. `--in FILE` reads only the definitions of
-`<symbol>` in that file, and `defs` counts those; the file is then in `query.in`.
+always stays. `--all` gives every row. `query.in` echoes the normalized
+file path when `--in` is set.
 
 Edges are found by name: there is no type information. A call is joined with the
 definitions of that name in its own language (TypeScript and JavaScript are one).

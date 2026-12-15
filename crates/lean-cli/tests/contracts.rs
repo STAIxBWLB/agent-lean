@@ -143,6 +143,12 @@ fn json_contracts() {
 
     run(&["facts", "at", "main.rs:4"], "known", 0);
     run(&["facts", "callers", "remote"], "known", 0);
+    run(
+        &["facts", "callers", "Job.step", "--in", "main.rs"],
+        "known",
+        0,
+    );
+    run(&["facts", "callees", "Missing.run"], "unknown", 3);
     run(&["facts", "callers", "missing"], "unknown", 3);
     let callees = run(&["facts", "callees", "run", "--in", "main.rs"], "known", 0);
     assert_eq!(callees["omitted"][0]["name"], "shared");

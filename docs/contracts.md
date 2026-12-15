@@ -26,7 +26,7 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `query` | Always | Request object |
 | `query.verb` | Always | `at`, `callers`, `callees` or `pr-context` |
 | `query.arg` | Always | Normalized `file:line`, requested name or requested base revision |
-| `query.in` | `callees --in FILE` | Normalized repository-relative source path |
+| `query.in` | `callers` or `callees` with `--in FILE` | Normalized repository-relative path of the requested definitions |
 | `query.scope` | `pr-context --changed-lines` | `changed-lines`, even on failure |
 | `root` | Always | Repository top directory, or starting directory before discovery |
 | `head` | Always | Full commit ID, or `null` if unborn or unresolved |
@@ -37,17 +37,24 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `symbols[].line` | Each row | First line, 1 for file scope |
 | `symbols[].end_line` | `at` and `pr-context --changed-lines` rows | Inclusive last line |
 | `symbols[].name` | Each row | Definition name or `<file-scope>` |
+| `symbols[].owner` | `at` and qualified or file-scoped edge rows | Nearest enclosing type or module, or `null` |
 | `symbols[].kind` | Each row | `fn`, `method`, `cls`, `struct`, `iface`, `type`, `alias`, `functype`, `var`, `macro`, `other` or `modscope` for file scope |
 | `symbols[].ambiguous` | Each row | Boolean flag for an uncertain call edge, false for non-edge queries |
-| `defs` | Known `callers` and `callees` | Count of definitions of the requested name, restricted by `--in` if supplied |
+| `defs` | Known `callers` and `callees` | Count of definitions matching the name, owner and file filters |
+| `definitions` | Known `callers` and `callees` with a qualified name or `--in` | Array of the definitions counted in `defs` |
+| `definitions[].path` | Each definition | Repository-relative defining file |
+| `definitions[].line` | Each definition | First line |
+| `definitions[].end_line` | Each definition | Inclusive last line |
+| `definitions[].owner` | Each definition | Nearest enclosing type or module, or `null` |
+| `definitions[].kind` | Each definition | Same definition kinds as `symbols[].kind` |
 | `floor` | Known `callers`, `callees` and `pr-context --changed-lines` | `true`. Results are lower bounds |
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
-| `skipped` | Known `pr-context --changed-lines` | Changed head paths counted once by the first applicable rule |
-| `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules |
+| `skipped` | Known `pr-context --changed-lines` and completed `at`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
+| `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules, or tracked paths missing on disk |
 | `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
-| `skipped.size` | With `skipped` | Head blob or modified file's old blob over 8 MiB |
+| `skipped.size` | With `skipped` | File over 8 MiB, including an oversized old blob for `--changed-lines` |
 | `skipped.encoding` | With `skipped` | Non-UTF-8 path or head content |
 | `skipped.python_indentation` | With `skipped` | Python sources over 383 indent widths |
 
@@ -57,6 +64,19 @@ candidate definitions make an edge ambiguous. `callees` prefers same-file
 definitions for calls without a receiver or on the object itself. If a
 called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
+
+`Owner.name`, `Owner::name` and `Owner#name` select the same single owner.
+`query.arg` keeps the input spelling. A leading `r#` belongs to a Rust raw
+identifier on either side of a separator. Use `r.name` or `r::name` for an
+owner named `r`. Rust uses the impl type and Go uses
+the method receiver type. A file scope (`--in`) restricts the requested
+definitions and still permits callers and callees in other files. A bare
+name without `--in` omits `owner`, `definitions` and `skipped`.
+
+`at` counts skips for its requested path. Qualified and file-scoped
+edge queries count skips across tracked paths in the selected tree.
+These lookups keep `skipped` on `symbol-not-found` and `at` also keeps it
+on `file-not-read`. An incomplete scan or failed revision lookup omits it.
 
 Plain `pr-context` includes all definitions in changed files. `--changed-lines`
 requires `--rev` and selects definitions spanning added or replaced head
@@ -75,7 +95,7 @@ without `base`, even if Git found the merge base. Both modes keep a recorded
 The reader supports Rust, TypeScript, JavaScript, Python and Go. It skips
 non-regular files, invalid UTF-8 paths or content, files over 8 MiB and
 Python files with more than 383 indent widths. The deadline is 30 seconds.
-Unknown answers omit rows and skip counts. Reasons are `not-a-git-work-tree`,
+Unknown answers omit rows. Reasons are `not-a-git-work-tree`,
 `git-failed: <detail>` (including missing Git, revisions, objects or a failed
 diff), `file-not-read`, `file-unreadable: <path>: <detail>`,
 `symbol-not-found` and `truncated` (deadline). For `--changed-lines`, reasons

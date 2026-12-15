@@ -1,19 +1,19 @@
 # The engine names a caller inside a type `Type.name`; here the name is plain.
 def 1-1 cls E
 def 2-2 cls DE
-def 3-3 fn inNs
-def 3-3 var IN_NS
-def 4-4 fn extFn
+def 3-3 fn inNs in Ns
+def 3-3 var IN_NS in Ns
+def 4-4 fn extFn in ext
 def 5-14 cls Abs
-def 6-6 method foo
-def 7-7 method bar
-def 8-8 method #priv
-def 10-10 method g
-def 11-11 method constructor
+def 6-6 method foo in Abs
+def 7-7 method bar in Abs
+def 8-8 method #priv in Abs
+def 10-10 method g in Abs
+def 11-11 method constructor in Abs
 def 15-15 iface I
-def 15-15 method meth
+def 15-15 method meth in I
 def 16-16 struct Obj
-def 16-16 method tm
+def 16-16 method tm in Obj
 def 17-17 struct Fn
 def 20-20 var UPPER
 def 22-22 var EXPORTED
@@ -67,14 +67,14 @@ def 83-83 fn uArrow
 def 84-84 fn uNested
 def 84-84 fn inNested
 def 86-86 cls U
-def 86-86 method uThis
-def 86-86 method uField
+def 86-86 method uThis in U
+def 86-86 method uField in U
 def 87-87 var U_MEMO
-def 91-91 var SCOPED_OUT
+def 91-91 var SCOPED_OUT in Scoped
 def 97-97 fn castAs
 def 98-98 fn castSatisfies
 def 102-102 cls Builds
-def 102-102 method make
+def 102-102 method make in Builds
 def 103-103 fn uBy
 def 104-104 fn uAwait
 def 105-105 fn pairA
