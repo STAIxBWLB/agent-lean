@@ -1,7 +1,7 @@
 //! Resolution with a fake engine and a test-only pin table (criterion 4).
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -49,11 +49,29 @@ fn table(platform: &str) -> PinTable {
     }
 }
 
+/// Writes an executable test file from a child shell, so this process never holds a writable
+/// descriptor on it. A descriptor held here leaks into any child another test thread forks in
+/// that moment, and running the file while such a child lives fails with ETXTBSY (#42).
+fn write_exec(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "writing {}",
+        path.display()
+    );
+}
+
 fn put(dir: &Path, bytes: &[u8]) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
     let p = dir.join("ripwire");
-    fs::write(&p, bytes).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    write_exec(&p, bytes);
     p
 }
 
@@ -173,13 +191,9 @@ fn changed_binary_at_a_remembered_path_is_hashed_again() {
     let mut other = FAKE.to_vec();
     *other.last_mut().unwrap() = b'\t';
     std::thread::sleep(Duration::from_millis(20));
-    fs::write(&p, &other).unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&p)
-        .unwrap()
-        .set_modified(mtime)
-        .unwrap();
+    write_exec(&p, &other);
+    // A read-only descriptor sets the time too, and leaks nothing writable.
+    fs::File::open(&p).unwrap().set_modified(mtime).unwrap();
     assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), mtime);
     let st = resolve(&table("test-os"), &c);
     assert_eq!(st.status, Status::Missing);

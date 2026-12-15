@@ -54,6 +54,26 @@ fn write(root: &Path, path: &str, content: &[u8]) {
     fs::write(p, content).unwrap();
 }
 
+/// Writes an executable test file from a child shell, so this process never holds a writable
+/// descriptor on it. A descriptor held here leaks into any child another test thread forks in
+/// that moment, and running the file while such a child lives fails with ETXTBSY (#42).
+#[cfg(unix)]
+fn write_exec(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "writing {}",
+        path.display()
+    );
+}
+
 const RENAMED: &str = "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\n";
 
 /// Two commits that cover every case of criterion 3. Returns (dir, base, head).
@@ -307,7 +327,7 @@ fn a_replace_ref_does_not_move_the_range() {
 
 #[test]
 fn a_partial_clone_does_not_fetch() {
-    let (origin, _) = one_commit("partial-origin", &[("a.rs", b"fn a() {}\n")]);
+    let (origin, local) = one_commit("partial-origin", &[("a.rs", b"fn a() {}\n")]);
     git(&origin.0, &["config", "uploadpack.allowFilter", "true"]);
     git(
         &origin.0,
@@ -338,32 +358,45 @@ fn a_partial_clone_does_not_fetch() {
         json(&out)["reason"],
         format!("unknown-revision: {remote_only}")
     );
-    let present = command("git")
-        .arg("-C")
-        .arg(&c)
-        .args(["cat-file", "-e", &remote_only])
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .status()
-        .unwrap();
-    assert!(!present.success(), "the commit was fetched");
+    // The probes themselves must not fetch either: a git before 2.45 ignores
+    // GIT_NO_LAZY_FETCH, and only the empty protocol allow list stops it (#31).
+    let probe = |git: &std::ffi::OsStr, rev: &str, path: Option<&std::ffi::OsStr>| {
+        let mut cmd = command(git);
+        cmd.arg("-C")
+            .arg(&c)
+            .args(["cat-file", "-e", rev])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("REAL_GIT", git_path());
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+        cmd.status().unwrap().success()
+    };
+    // Positive control: the closed probe still finds a local object.
+    assert!(
+        probe("git".as_ref(), &local, None),
+        "a local object is not found"
+    );
+    assert!(
+        !probe("git".as_ref(), &remote_only, None),
+        "the commit was fetched"
+    );
     // A git that ignores GIT_NO_LAZY_FETCH (before 2.45), simulated by a wrapper that drops
     // it: the empty protocol allow list must still block the fetch.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let bin = Dir::new("partial-bin");
         let shim = bin.0.join("git");
-        fs::write(
+        write_exec(
             &shim,
-            "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec \"$REAL_GIT\" \"$@\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+            b"#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec \"$REAL_GIT\" \"$@\"\n",
+        );
         let path = format!("{}:{}", bin.0.display(), std::env::var("PATH").unwrap());
         let out = command(BIN)
             .args(["delta", &format!("HEAD..{remote_only}"), "--json"])
             .current_dir(&c)
-            .env("PATH", path)
+            .env("PATH", &path)
             .env("REAL_GIT", git_path())
             .env("GIT_CEILING_DIRECTORIES", &clone.0)
             .output()
@@ -373,15 +406,14 @@ fn a_partial_clone_does_not_fetch() {
             json(&out)["reason"],
             format!("unknown-revision: {remote_only}")
         );
-        let present = command("git")
-            .arg("-C")
-            .arg(&c)
-            .args(["cat-file", "-e", &remote_only])
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .status()
-            .unwrap();
+        // The probe runs through the same wrapper: without the empty allow list it would
+        // fetch the commit itself and fail this test on such a git.
         assert!(
-            !present.success(),
+            probe(shim.as_os_str(), &local, Some(path.as_ref())),
+            "a local object is not found through the wrapper"
+        );
+        assert!(
+            !probe(shim.as_os_str(), &remote_only, Some(path.as_ref())),
             "fetched when GIT_NO_LAZY_FETCH is ignored"
         );
     }

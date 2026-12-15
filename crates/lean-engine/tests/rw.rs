@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use lean_engine::{Context, PinTable, PlatformPin, Status, engine_command, resolve};
@@ -10,14 +9,32 @@ use sha2::{Digest, Sha256};
 
 const FAKE: &[u8] = b"#!/bin/sh\nprintf 'out:%s|' \"$@\"\necho err >&2\nexit 7\n";
 
+/// Writes an executable test file from a child shell, so this process never holds a writable
+/// descriptor on it. A descriptor held here leaks into any child another test thread forks in
+/// that moment, and running the file while such a child lives fails with ETXTBSY (#42).
+fn write_exec(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "writing {}",
+        path.display()
+    );
+}
+
 #[test]
 fn engine_output_and_exit_code_are_unchanged() {
     let dir: PathBuf = std::env::temp_dir().join(format!("alean-engine-rw-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("ripwire"), FAKE).unwrap();
-    fs::set_permissions(bin.join("ripwire"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_exec(&bin.join("ripwire"), FAKE);
     let sha: String = Sha256::digest(FAKE)
         .iter()
         .map(|b| format!("{b:02x}"))
