@@ -1,5 +1,6 @@
 //! `alean`: code facts, a repository's marked shortcuts, and an optional pinned ripwire engine.
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -104,8 +105,12 @@ fn main() -> ExitCode {
         Command::Manifest(args) => {
             // `--json` is required: JSON is the only format.
             debug_assert!(args.json);
-            println!("{}", manifest());
-            ExitCode::SUCCESS
+            // A failed write (a full device) is exit 3, as for the other JSON reports.
+            let mut out = std::io::stdout().lock();
+            match writeln!(out, "{}", manifest()).and_then(|()| out.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(3),
+            }
         }
         Command::Hook(args) => hook::run(args.event),
         Command::Clones(args) => clones::run(args, directory_first),

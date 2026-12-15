@@ -20,6 +20,8 @@ case "$target" in
   *) echo "Unsupported target: $target" >&2; exit 2 ;;
 esac
 [[ -f "$binary" && -x "$binary" ]] || { echo "Missing executable: $binary" >&2; exit 1; }
+# Run the given file, not a command of that name on PATH.
+[[ "$binary" == */* ]] || binary="./$binary"
 
 project="$(cd "$(dirname "$0")/.." && pwd)"
 

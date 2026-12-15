@@ -218,6 +218,14 @@ have=$(sha256 "$archive")
 # `alean manifest --json`) is checked like the others but not installed.
 list=$(tar -tzf "$archive" | LC_ALL=C sort) || die "cannot read $archive"
 expected=$(printf '%s\n' LICENSE alean alean-block.md)
+# The releases up to 0.4.0 have no block file. While this installer downloads one of them,
+# their two names are the whole list; from the first release with the block file it is required.
+case $VERSION in
+  0.[0-4].*)
+    older=$(printf '%s\n' LICENSE alean)
+    [ "$list" != "$older" ] || expected=$older
+    ;;
+esac
 [ "$list" = "$expected" ] ||
   die "unexpected file list in $archive, expected exactly LICENSE, alean and alean-block.md; nothing was installed"
 
@@ -231,6 +239,7 @@ for f in $expected; do
     die "$f is not a regular file in the archive; nothing was installed"
 done
 for pair in LICENSE:alean LICENSE:alean-block.md alean:alean-block.md; do
+  [ -e "$stage/unpack/${pair#*:}" ] || continue
   [ ! "$stage/unpack/${pair%:*}" -ef "$stage/unpack/${pair#*:}" ] ||
     die "${pair%:*} and ${pair#*:} are one file in the archive; nothing was installed"
 done
