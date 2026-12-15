@@ -74,36 +74,49 @@ fi
 # A run with this process id is not this one, which has made nothing yet: in a container the
 # installer can be PID 1 on every retry. One installer per data directory at a time is
 # assumed: two containers that share it, both PID 1, would take each other's staging for a
-# leftover.
+# leftover. A bin shared by installers with separate data directories is not supported either.
+# Its notices are written best effort: one that cannot be written does not end the run.
+note() { say "$@" || :; }
+nl='
+'
 for old in "$data"/.bundle-*; do
   [ -d "$old" ] || continue
   id=${old##*/.bundle-}
   pid=${id%%-*}
-  case $pid in '' | 0* | *[!0-9]*) continue ;; esac
+  case $pid in '' | 0* | *[!0-9]* | ???????????*) continue ;; esac
+  [ "$pid" -le 2147483647 ] || continue
   n=${id#"$pid"}
   case $n in '' | -[1-9] | -[1-9][0-9] | -100) ;; *) continue ;; esac
   [ "$pid" = $$ ] || ! kill -0 "$pid" 2>/dev/null || continue
   f=$data/bin/.alean-$id
   if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$old/unpack/alean" ] && cmp -s "$f" "$old/unpack/alean"; then
-    rm -f "$f" 2>/dev/null || say "could not remove $f, left by a stopped installation; it stays"
+    rm -f "$f" 2>/dev/null || note "could not remove $f, left by a stopped installation; it stays"
   elif [ -e "$f" ] || [ -h "$f" ]; then
-    say "$f could not be shown to be a copy left by a stopped installation; it stays"
+    note "$f could not be shown to be a copy left by a stopped installation; it stays"
   fi
   # The bin it wrote to, recorded with a trailing bar so that no trailing newline is lost. What
   # is there is only named.
-  if [ -f "$old/bin" ] && was=$(cat "$old/bin" 2>/dev/null); then
-    was=${was%?|}
+  # Only a whole record is used: an absolute path, a newline and the bar.
+  was=
+  if [ -e "$old/bin" ] || [ -h "$old/bin" ]; then
+    was=$(cat "$old/bin" 2>/dev/null) || was=
+    case $was in
+      /*"$nl|") was=${was%?|} ;;
+      *) was= && note "$old/bin cannot be used; what that installation left in bin is not looked for" ;;
+    esac
+  fi
+  if [ -n "$was" ]; then
     for f in "$was/.alean-$id" "$was/.alean-old-$id"; do
       [ "$f" != "$data/bin/.alean-$id" ] || [ ! -e "$f" ] || continue
       if [ -e "$f" ] || [ -h "$f" ]; then
-        say "$f may be a file a stopped installation left; it stays"
+        note "$f may be a file a stopped installation left; it stays"
       fi
     done
   fi
   if [ -e "$old/placing" ]; then
-    say "$old holds files of an installation that stopped halfway; remove it when you do not need them"
+    note "$old holds files of an installation that stopped halfway; remove it when you do not need them"
   else
-    rm -rf "$old" 2>/dev/null || say "could not remove all of $old, left by a stopped installation"
+    rm -rf "$old" 2>/dev/null || note "could not remove all of $old, left by a stopped installation"
   fi
 done
 
@@ -137,13 +150,19 @@ cleanup() {
   set +e
   lost=
   if [ -z "$done_ok" ]; then
-    # Put back every file this run replaced, and remove the ones it added.
-    for pair in $placing; do
+    # Put back every file this run replaced, and remove the ones it added, alean first. When a
+    # file cannot be put back, the ones placed before it stay new, so that no new alean runs
+    # with an old licence, and their old files are kept and named.
+    reverse=
+    for pair in $placing; do reverse="$pair $reverse"; done
+    for pair in $reverse; do
       src=${pair%%:*} rel=${pair#*:}
       # Not replaced yet: a rename on one file system happens as a whole or not at all.
       [ ! -e "$data/$src" ] || continue
       backup "$rel"
-      if [ -e "$kept" ]; then
+      if [ -n "$lost" ]; then
+        [ ! -e "$kept" ] || lost="$lost $rel"
+      elif [ -e "$kept" ]; then
         mv -f "$kept" "$data/$rel" || [ ! -e "$kept" ] || lost="$lost $rel"
       elif [ -e "$stage/new-${rel#*/}" ]; then
         rm -f "$data/$rel"

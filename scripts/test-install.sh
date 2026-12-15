@@ -302,6 +302,7 @@ case "$f" in */bin/.alean-*-*) ;; */bin/.alean-[0-9]*) echo "rm: read-only file 
 exec /bin/rm "$@"
 EOS
 chmod 755 "$work/stopbin/rm"
+make_archive good6 6
 # shellcheck disable=SC2016,SC2031 # expanded by the inner shell, whose $$ is the installer's
 sweep_fails() {
   XDG_DATA_HOME=$work/xdg D=$data I=$installer PATH=$work/stopbin:$PATH "$shell" -c '
@@ -311,7 +312,8 @@ sweep_fails() {
     echo "$$" >"$D/pid"
     exec "$0" "$I" "$1"' "$shell" "$1" >"$work/out" 2>&1
 }
-if sweep_fails "$work/dist/good3.tar.gz" && grep -q 'build 3' "$data/bin/alean" &&
+if sweep_fails "$work/dist/good6.tar.gz" && grep -q 'build 6' "$data/bin/alean" &&
+  grep -q 'alean license 6' "$data/LICENSE-alean" &&
   [ -e "$data/bin/.alean-$(cat "$data/pid")" ] && grep -q 'could not remove' "$work/out" &&
   [ ! -e "$data/.bundle-$(cat "$data/pid")" ] && [ ! -e "$data/.bundle-$(cat "$data/pid")-1" ]; then
   check "a removal that fails in the sweep stops nothing" ok
@@ -381,25 +383,57 @@ else check "sweep keeps an equal copy of the old alean" no; fi
 mv "$work/alean.keep" "$data/bin/alean"
 
 # When putting the old alean back fails, its copy stays where it is named, with the old bytes,
-# also after the next run.
+# also after the next run. The licence is not put back either: the new alean and its licence
+# stay a pair, and the old licence is named too.
 cat >"$work/stopbin/mv" <<'EOS'
 #!/bin/sh
 case "$*" in */bin/.alean-old-*) exit 1 ;; esac
 exec /bin/mv "$@"
 EOS
 before_alean=$(cat "$data/bin/alean")
+before_licence=$(cat "$data/LICENSE-alean")
 # shellcheck disable=SC2031 # PATH is meant for this subshell only
 if (PATH=$work/stopbin:$PATH install_closed_stdout "$work/dist/good5.tar.gz"); then
   check "restoring alean fails: refused" no
 else
   kept=$(sed -n 's/.*could not restore .*bin\/alean; the old file is //p' "$work/out")
+  kept_licence=$(sed -n 's/.*could not restore .*LICENSE-alean; the old file is //p' "$work/out")
   if [ -n "$kept" ] && [ "$(cat "$kept")" = "$before_alean" ] &&
+    grep -q 'build 5' "$data/bin/alean" && grep -q 'alean license 5' "$data/LICENSE-alean" &&
+    [ "$(cat "$kept_licence")" = "$before_licence" ] &&
     install_ "$work/dist/good5.tar.gz" && [ "$(cat "$kept")" = "$before_alean" ]; then
     check "restoring alean fails: the copy is kept" ok
   else check "restoring alean fails: the copy is kept" no; fi
   rm -f "$kept"
   rm -rf "$data"/.bundle-*
 fi
+
+# A notice of the sweep that cannot be written does not end the run: stderr is closed.
+make_archive good7 7
+mkdir -p "$data/.bundle-$dead"
+: >"$data/.bundle-$dead/placing"
+if XDG_DATA_HOME=$work/xdg "$shell" "$installer" "$work/dist/good7.tar.gz" >"$work/out" 2>&- &&
+  grep -q 'build 7' "$data/bin/alean" && grep -q 'alean license 7' "$data/LICENSE-alean"; then
+  check "sweep notice to a closed stderr" ok
+else check "sweep notice to a closed stderr" no; fi
+rm -rf "$data/.bundle-$dead"
+
+# A record of bin that is cut off is not used: it would name a file in another directory.
+mkdir -p "$data/.bundle-$dead" "$work/cut"
+printf '%s' "$work/cut" >"$data/.bundle-$dead/bin"
+: >"$work/cut/.alean-old-$dead"
+if install_ "$work/dist/good7.tar.gz" && grep -q 'cannot be used' "$work/out" &&
+  ! grep -q "cut/.alean-old-$dead" "$work/out"; then
+  check "a cut record of bin is not used" ok
+else check "a cut record of bin is not used" no; fi
+rm -rf "$data/.bundle-$dead" "$work/cut"
+
+# A name whose process id part no process id can have is not a stopped run's.
+mkdir "$data/.bundle-2147483648-1"
+if install_ "$work/dist/good7.tar.gz" && [ -d "$data/.bundle-2147483648-1" ]; then
+  check "an impossible process id is left alone" ok
+else check "an impossible process id is left alone" no; fi
+rm -rf "$data/.bundle-2147483648-1"
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
