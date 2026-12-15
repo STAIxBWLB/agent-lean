@@ -252,16 +252,17 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
 pub fn run(args: ClonesArgs, xml: bool) -> ExitCode {
     let mut out = io::stdout().lock();
     match scan(&args.dir) {
-        Ok(scan) => match render(&mut out, &args, xml, &scan) {
+        Ok(scan) => match render(&mut out, &args, xml, &scan).and_then(|()| out.flush()) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
+            Err(_) => ExitCode::from(3),
         },
         Err(reason) => {
             if args.json {
                 let _ = writeln!(
                     out,
                     "{}",
-                    json!({"kind":KIND,"v":1,"status":"unknown","reason":reason})
+                    json!({"kind":KIND,"v":1,"status":"unknown","reason":reason,
+                        "root":args.dir.to_string_lossy()})
                 );
             }
             eprintln!("alean: {reason}. Check the directory or narrow the scan.");

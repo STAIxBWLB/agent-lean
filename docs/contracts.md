@@ -1,0 +1,292 @@
+# JSON contracts
+
+Read `kind` and the integer `v` together. **v1 only grows.** Readers should
+ignore unfamiliar fields. Removing a field or changing its meaning requires
+a new version. Each command below writes one JSON object to stdout. Diagnostics
+go to stderr. Exit 2 means invalid arguments and carries no JSON guarantee.
+A write failure gives exit 3. Discard incomplete output.
+
+In the tables, `[]` addresses each array element. A row field is present on
+every element unless qualified. Line numbers start at 1. Counts are integers.
+Treat `unknown` as unavailable evidence, even when arrays are empty. Match
+reason prefixes through the colon, since the detail after it can vary.
+
+## lean.facts
+
+`alean facts` always emits JSON. Exit 0 means `known` and exit 3 means
+`unknown`. With `--rev` the reader uses Git objects at that commit. Otherwise
+it reads files on disk, so `head` alone cannot identify their contents.
+
+| Field | Present | Meaning |
+| --- | --- | --- |
+| `kind` | Always | `lean.facts` |
+| `v` | Always | `1` |
+| `status` | Always | `known` or `unknown` |
+| `reason` | Unknown | Failure described below |
+| `query` | Always | Request object |
+| `query.verb` | Always | `at`, `callers`, `callees` or `pr-context` |
+| `query.arg` | Always | Normalized `file:line`, requested name or requested base revision |
+| `query.in` | `callees --in FILE` | Normalized repository-relative source path |
+| `query.scope` | `pr-context --changed-lines` | `changed-lines`, even on failure |
+| `root` | Always | Repository top directory, or starting directory before discovery |
+| `head` | Always | Full commit ID, or `null` if unborn or unresolved |
+| `engine` | Always | `"native <version>"` with the alean version |
+| `base` | `pr-context` once the change set is available | Full merge-base ID, retained on a late failure |
+| `symbols` | Known | Array of matching definitions or file scopes |
+| `symbols[].path` | Each row | Repository-relative path |
+| `symbols[].line` | Each row | First line, 1 for file scope |
+| `symbols[].end_line` | `at` and `pr-context --changed-lines` rows | Inclusive last line |
+| `symbols[].name` | Each row | Definition name or `<file-scope>` |
+| `symbols[].kind` | Each row | `fn`, `method`, `cls`, `struct`, `iface`, `type`, `alias`, `functype`, `var`, `macro`, `other` or `modscope` for file scope |
+| `symbols[].ambiguous` | Each row | Boolean flag for an uncertain call edge, false for non-edge queries |
+| `defs` | Known `callers` and `callees` | Count of definitions of the requested name, restricted by `--in` if supplied |
+| `floor` | Known `callers`, `callees` and `pr-context --changed-lines` | `true`. Results are lower bounds |
+| `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
+| `omitted[].name` | Each omission | Called name |
+| `omitted[].defs` | Each omission | Number of withheld rows |
+| `skipped` | Known `pr-context --changed-lines` | Changed head paths counted once by the first applicable rule |
+| `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules |
+| `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
+| `skipped.size` | With `skipped` | Head blob or modified file's old blob over 8 MiB |
+| `skipped.encoding` | With `skipped` | Non-UTF-8 path or head content |
+| `skipped.python_indentation` | With `skipped` | Python sources over 383 indent widths |
+
+`at` finds enclosing definitions. `callers` and `callees` match by name within
+a language, treating JavaScript and TypeScript as one. A receiver or multiple
+candidate definitions make an edge ambiguous. `callees` prefers same-file
+definitions for calls without a receiver or on the object itself. If a
+called name has more than five ambiguous rows, `callees` omits all its
+ambiguous rows unless `--all` is set.
+
+Plain `pr-context` includes all definitions in changed files. `--changed-lines`
+requires `--rev` and selects definitions spanning added or replaced head
+lines since the merge base. The zero-context diff uses `-M100%`. Edited
+renames count as new files. Exact renames, mode-only changes, deletions and
+edits outside definitions contribute no rows. Nested spans can both match.
+There is no page or output limit for this query.
+
+The reader supports Rust, TypeScript, JavaScript, Python and Go. It skips
+non-regular files, invalid UTF-8 paths or content, files over 8 MiB and
+Python files with more than 383 indent widths. The deadline is 30 seconds.
+Unknown answers omit rows and skip counts. Reasons are `not-a-git-work-tree`,
+`git-failed: <detail>` (including missing Git, revisions, objects or a failed
+diff), `file-not-read`, `file-unreadable: <path>: <detail>`,
+`symbol-not-found` and `truncated` (deadline). For `--changed-lines`, reasons
+over 256 bytes become `git-failed: check the revisions and local objects`.
+
+## lean.debt
+
+`alean debt --json` reads tracked files on disk. Exit 0 means a known ledger.
+`--fail-on empty` gives exit 1 for a known ledger with any empty marker.
+Exit 3 means unknown. An unknown ledger has empty arrays and zero totals.
+Each matching line contributes one marker or one mention. Marker text
+includes continuations up to 400 UTF-8 bytes. Only complete issue references
+within that text are returned.
+
+| Field | Present | Meaning |
+| --- | --- | --- |
+| `kind` | Always | `lean.debt` |
+| `v` | Always | `1` |
+| `status` | Always | `known` or `unknown` |
+| `reason` | Unknown | `git-not-found`, `not-a-git-work-tree` or `git-failed: <detail>` |
+| `root` | Always | Repository top directory, or starting directory before discovery |
+| `head` | Always | Full HEAD commit ID, or `null` for an unborn branch or unknown ledger |
+| `marker` | Always | Marker word, default `ponytail`. `--marker` takes a nonempty word without whitespace or colons |
+| `markers` | Always | Array of marked comments |
+| `markers[].path` | Each marker | Repository-relative path |
+| `markers[].line` | Each marker | Starting line |
+| `markers[].text` | Each marker | Explanation including continuations |
+| `markers[].issues` | Each marker | Array of issue references in the explanation |
+| `markers[].empty` | Each marker | Boolean indicating an empty explanation |
+| `markers[].age` | `--age` with successful attribution | Blame result for the starting line |
+| `markers[].age.commit` | With `age` | Full commit ID |
+| `markers[].age.days` | With `age` | Whole days since the committer timestamp, at least zero |
+| `age_unknown` | `--age` with any missing ages | Array of markers without attribution |
+| `age_unknown[].path` | Each missing age | Marker path |
+| `age_unknown[].line` | Each missing age | Marker line |
+| `age_unknown[].reason` | Each missing age | `no-commits`, `uncommitted`, `not-attributed`, `shallow-boundary`, `git-failed: <detail>` or `blame-failed: <detail>` |
+| `mentions` | Always | Array of matching lines without a marker |
+| `mentions[].path` | Each mention | Repository-relative path |
+| `mentions[].line` | Each mention | Occurrence line |
+| `skipped` | Always | Array of tracked paths left unread |
+| `skipped[].path` | Each skip | Repository-relative path |
+| `skipped[].reason` | Each skip | `missing`, `symlink`, `submodule`, `unreadable`, `too-large` (over 8 MiB) or `binary` (NUL in first 8,000 bytes) |
+| `totals` | Always | Ledger counts |
+| `totals.markers` | Always | Number of markers |
+| `totals.mentions` | Always | Number of mentions |
+| `totals.empty` | Always | Number of empty markers |
+| `totals.files` | Always | Files with a marker or mention |
+
+## lean.delta
+
+`alean delta A..B --json` compares two commits. Either empty side means
+`HEAD`. Exit 0 means a known delta. Exit 3 means an unknown delta or an
+explicit `--quality` request with unknown quality. Check both statuses.
+An unknown delta keeps empty lists, zero totals and `quality.reason` set
+to `not-computed`. All file paths are repository-relative.
+
+| Field | Present | Meaning |
+| --- | --- | --- |
+| `kind` | Always | `lean.delta` |
+| `v` | Always | `1` |
+| `status` | Always | `known` or `unknown` for the Git comparison |
+| `reason` | Unknown | `git-not-found`, `not-a-git-work-tree`, `unknown-revision: <side>` or `git-failed: <detail>` |
+| `root` | Always | Repository top directory, or starting directory if resolution failed |
+| `base` | Always | Full left commit ID, or input revision if resolution failed |
+| `head` | Always | Full right commit ID, or input revision if resolution failed |
+| `files` | Always | Array of changed paths |
+| `files[].path` | Each file | Destination path, original path for a deletion |
+| `files[].old_path` | Renames | Original path |
+| `files[].change` | Each file | `added`, `modified`, `deleted`, `renamed` or `type` |
+| `files[].added` | Each file | Lines added, `null` for a binary diff |
+| `files[].removed` | Each file | Lines removed, `null` for a binary diff |
+| `dependencies` | Always | Dependency names compared per manifest path, ignoring version-only edits |
+| `dependencies.added` | Always | Array of introduced names |
+| `dependencies.added[].manifest` | Each addition | Manifest path |
+| `dependencies.added[].name` | Each addition | Dependency name |
+| `dependencies.removed` | Always | Array of dropped names |
+| `dependencies.removed[].manifest` | Each removal | Manifest path |
+| `dependencies.removed[].name` | Each removal | Dependency name |
+| `dependencies.unread` | Always | Array of manifests left unexamined |
+| `dependencies.unread[].path` | Each unread manifest | Manifest path |
+| `dependencies.unread[].reason` | Each unread manifest | Blob reason below, `unsupported-manifest`, `not-utf-8` or `parse-error` |
+| `markers` | Always | Marker texts compared per file, counting repetitions and ignoring moves within a file |
+| `markers.word` | Always | `ponytail` |
+| `markers.added` | Always | Array of new markers |
+| `markers.added[].path` | Each addition | Head path |
+| `markers.added[].line` | Each addition | Starting line at head |
+| `markers.added[].text` | Each addition | Marker explanation |
+| `markers.removed` | Always | Array of lost markers |
+| `markers.removed[].path` | Each removal | Base path |
+| `markers.removed[].line` | Each removal | Starting line at base |
+| `markers.removed[].text` | Each removal | Marker explanation |
+| `markers.unread` | Always | Array of paths where marker comparison failed |
+| `markers.unread[].path` | Each unread file | Changed path |
+| `markers.unread[].reason` | Each unread file | Blob reason below |
+| `totals` | Always | Counts across the range |
+| `totals.files` | Always | Changed files |
+| `totals.added` | Always | Lines added, excluding binary diffs |
+| `totals.removed` | Always | Lines removed, excluding binary diffs |
+| `totals.new_files` | Always | Files with change `added` |
+| `quality` | Always | Independent quality result |
+| `quality.status` | Always | `known` or `unknown` |
+| `quality.reason` | Quality unknown | Reason below |
+| `quality.cached` | Quality known | `true` for a cache hit, `false` for a new computation |
+| `quality.engine` | Quality known | SHA-256 of the pinned engine binary |
+| `quality.regressions` | Quality known | Number of regressions |
+| `quality.gating` | Quality known | Number marked as gating by the engine |
+| `quality.minor` | Quality known | Number with minor severity |
+| `quality.rows` | Quality known | Array of regressions |
+| `quality.rows[].kind` | Each regression | Engine finding kind |
+| `quality.rows[].symbol` | Each regression | Symbol or member list as a string |
+| `quality.rows[].path` | Each regression | File path or `null` if unlocated |
+| `quality.rows[].line` | Each regression | Line or `null` if unlocated |
+| `quality.rows[].was` | Each regression | Previous value as a string, or `null` |
+| `quality.rows[].now` | Each regression | Current value as a string, or `null` |
+| `quality.rows[].severity` | Each regression | `major` or `minor` |
+| `quality.rows[].origin` | Each regression | `preexisting-worse`, `new-symbol` or `moved` |
+
+Both unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
+8 MiB per blob) and `binary` (NUL in the first 8,000 bytes). Dependency
+extraction supports `Cargo.toml`, `package.json` and `pyproject.toml`.
+Marker comparisons use the same 400-byte text limit as `debt`. An unread
+entry leaves the range known but can hide changes.
+
+Quality uses a cached report when available. The cache keeps up to 512
+entries keyed by both commits, engine hash, quality contract version and
+the hash or absence of `.ripwire_quality_acks`. Only `--quality` runs the
+engine on a miss. A complete report requires engine exit 0 or 2.
+Unknown quality carries one of these reasons.
+
+- `not-computed`, `engine-missing` or `acks-unreadable: <detail>`
+- `engine-failed: exit <code>`, `engine-failed: signal` or `engine-failed: not started`
+- `engine-timeout` (30 seconds) or `engine-output-too-large` (stdout over 8 MiB).
+  The reader retains up to 64 KiB of stderr.
+- `engine-output-unexpected` or `engine-partial: <why>`. The latter keeps
+  up to 32 ASCII letters, digits or hyphens and defaults to `unstated`.
+
+## lean.engine
+
+`alean engine status --json` checks the data directory's `bin/ripwire`
+first, then `PATH` in order. It checks each distinct resolved file once,
+stops at the first matching binary SHA-256 and never runs the candidate.
+Exit 0 means `verified`. Exit 3 means `missing` or `unsupported`.
+
+| Field | Present | Meaning |
+| --- | --- | --- |
+| `kind` | Always | `lean.engine` |
+| `v` | Always | `1` |
+| `pin` | Always | Compiled-in release selection |
+| `pin.version` | Always | Pinned ripwire version string |
+| `pin.platform` | Always | Host OS and architecture, even if unsupported |
+| `status` | Always | `verified`, `missing` (no match) or `unsupported` (no platform pin) |
+| `path` | Verified | Absolute path of the chosen candidate before resolving symlinks |
+| `rejected` | Always | Array of rejected candidates sorted by path, possibly empty |
+| `rejected[].path` | Each rejection | Absolute candidate path |
+| `rejected[].reason` | Each rejection | `not-found` (data-directory candidate), `inside-repo`, `unsupported-platform` or `hash-mismatch` |
+
+The current pin supports `macos-arm64`, `linux-arm64` and `linux-x64`.
+A path inside the current repository is ineligible by either its given
+or resolved name. Rejection reasons appear only on individual candidates.
+
+## lean.clones
+
+`alean clones [DIR] --json` and `alean DIR --clones --json` scan the
+directory on disk, including untracked files. Exit 0 means `known`, even
+with no matches. Exit 3 means `unknown` or a write failure. Without
+`--json` a failed scan writes diagnostics to stderr and leaves stdout empty.
+
+| Field | Present | Meaning |
+| --- | --- | --- |
+| `kind` | Always | `lean.clones` |
+| `v` | Always | `1` |
+| `status` | Always | `known` or `unknown` |
+| `root` | Always | Directory argument as supplied, default `.` |
+| `reason` | Unknown | Scan failure below |
+| `floor` | Known | `true`. Findings are lower bounds |
+| `files` | Known | Source files analyzed |
+| `skipped` | Known | Files skipped by the rules below |
+| `total_loc` | Known | Sum of inclusive function spans, including short functions and overlaps |
+| `dup_loc` | Known | Lines in matched spans, excluding one longest member per cluster |
+| `dup_pct` | Known | Duplicated percentage of `total_loc` rounded to one decimal, zero if empty |
+| `type2` | Known | Exact normalized groups |
+| `type3` | Known | Similar pairs found |
+| `type3_capped` | Known | Boolean indicating the near-match search stopped at a budget |
+| `clone_groups` | Known | Connected clusters of groups sharing members |
+| `total` | Known | `type2` plus `type3` before paging |
+| `shown` | Known | Groups returned on this page |
+| `capped` | Known | `true` when `shown` differs from `total` |
+| `offset` | Known | Zero-based starting index, default 0, at most `total` |
+| `limit` | Known | Page size, 80 by default or for `--limit 0` |
+| `has_more` | Known | `true` when later groups remain |
+| `next_offset` | Known | `offset` plus `shown`, including on the last page |
+| `groups` | Known | Array of groups on this page, exact groups first |
+| `groups[].type` | Each group | Integer 2 for exact or 3 for near |
+| `groups[].gid` | Each group | Zero-based cluster ID shared across pages of the same scan |
+| `groups[].tokens` | Each group | Normalized body length in tokens, the longer length for a pair |
+| `groups[].similarity` | Each group | `null` for type 2, similarity from 0 to 1 rounded to two decimals for type 3 |
+| `groups[].members` | Each group | Array of matched functions or methods |
+| `groups[].members[].path` | Each member | Path relative to the scan directory |
+| `groups[].members[].name` | Each member | Definition name |
+| `groups[].members[].line` | Each member | Starting line |
+| `groups[].members[].end_line` | Each member | Inclusive last line |
+
+The scan uses the languages of `facts`. It ignores symlinks, other
+extensions and directories named `.git`, `.worktrees`, `target`,
+`node_modules`, `.venv` or `__pycache__`. It counts invalid UTF-8 file
+paths in `skipped`, as well as selected files that exceed 8 MiB, contain
+NUL or invalid UTF-8, or cease to be regular files.
+
+Candidates need 40 normalized tokens. Type 3 compares one representative
+per distinct body. The shorter needs at least 70% of the longer's length,
+Jaccard similarity of five-token sets must reach 0.40, and twice the longest
+common subsequence length divided by the sum of lengths must reach 0.80.
+The search allows 150 million index visits, 128 million 64-bit word
+operations and 10,000 near pairs. Reaching a near-match budget can set
+`type3_capped` while retaining exact groups and a known answer.
+
+Scan failure reasons are `expected a readable directory`, `cannot read directory`,
+`cannot list directory`, `cannot read file type`, `cannot inspect source`,
+`cannot read source`, `truncated` (30 seconds, 200,000 directory entries
+or a parser limit), `token-limit` (4 million tokens), `vocabulary-limit`
+(65,536 distinct tokens) and `python-indent-limit` (over 383 indent widths).

@@ -145,11 +145,41 @@ fn empty_short_unrelated_and_missing_are_distinct() {
         "x();".repeat(9), "x();".repeat(9), "run(3);".repeat(12), "if (x) break;".repeat(13)
     )).unwrap();
     assert_eq!(d.json()["total"], 0);
-    let missing = d.run(&["missing", "--clones", "--json"], 3);
+    let missing = d.run(&["clones", "missing", "--json"], 3);
+    assert_eq!(
+        missing.stdout,
+        d.run(&["missing", "--clones", "--json"], 3).stdout
+    );
     let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
     assert_eq!(report["status"], "unknown");
+    assert_eq!(report["root"], "missing");
     assert!(report["reason"].is_string());
     d.run(&["clones", "test", "--limit=no"], 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unwritable_output_exits_3() {
+    let d = Dir::new("full");
+    for args in [
+        &["clones", "test"][..],
+        &["clones", "test", "--json"],
+        &["test", "--clones"],
+    ] {
+        let status = common::command(env!("CARGO_BIN_EXE_alean"))
+            .current_dir(&d.0)
+            .env("PATH", "")
+            .args(args)
+            .stdout(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(3), "{args:?}");
+    }
 }
 
 #[test]
