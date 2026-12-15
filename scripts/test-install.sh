@@ -49,13 +49,16 @@ make_archive() {
   files="LICENSE alean alean-block.md"
   case $variant in
     # The file list of a 0.1.0 archive.
-    engine) echo x >"$d/ripwire"; echo x >"$d/LICENSE-ripwire"; files="$files LICENSE-ripwire ripwire" ;;
+    engine) echo x >"$d/ripwire"; echo x >"$d/LICENSE-ripwire"; files="LICENSE alean LICENSE-ripwire ripwire" ;;
     missing) files=alean ;;
     # The file list of the releases up to 0.4.0: no block file.
     pinned) fake_alean "$build" 0.4.0 >"$d/alean"; files="LICENSE alean" ;;
     # A later release, with and without the block file.
     next) fake_alean "$build" 0.5.0 >"$d/alean" ;;
     nextnoblock) fake_alean "$build" 0.5.0 >"$d/alean"; files="LICENSE alean" ;;
+    # The first version after the cutoff: 0.4.1.
+    patch) fake_alean "$build" 0.4.1 >"$d/alean" ;;
+    patchnoblock) fake_alean "$build" 0.4.1 >"$d/alean"; files="LICENSE alean" ;;
     fourth) echo x >"$d/README"; files="$files README" ;;
     blocklink) rm "$d/alean-block.md"; ln "$d/LICENSE" "$d/alean-block.md" ;;
     blocksymlink) rm "$d/alean-block.md"; ln -s /etc/hosts "$d/alean-block.md" ;;
@@ -465,6 +468,20 @@ elif grep -q 'expected exactly LICENSE, alean and alean-block.md' "$work/out" &&
     >"$work/out" 2>&1 && grep -q 'build 9' "$work/xdg-next/alean/bin/alean"; then
   check "no block file after 0.4.0" ok
 else check "no block file after 0.4.0" no; fi
+
+# The same for 0.4.1, the first version after the cutoff: two files are refused, three installed.
+sed 's/^VERSION=.*/VERSION=0.4.1/' "$installer" >"$work/install-patch.sh"
+make_archive patch-ok 9 patch
+make_archive patch-noblock 9 patchnoblock
+if XDG_DATA_HOME=$work/xdg-patch "$shell" "$work/install-patch.sh" "$work/dist/patch-noblock.tar.gz" \
+  >"$work/out" 2>&1; then
+  check "no block file at 0.4.1: refused" no
+elif grep -q 'expected exactly LICENSE, alean and alean-block.md' "$work/out" &&
+  [ ! -e "$work/xdg-patch/alean/bin/alean" ] &&
+  XDG_DATA_HOME=$work/xdg-patch "$shell" "$work/install-patch.sh" "$work/dist/patch-ok.tar.gz" \
+    >"$work/out" 2>&1 && grep -q 'build 9' "$work/xdg-patch/alean/bin/alean"; then
+  check "no block file at 0.4.1" ok
+else check "no block file at 0.4.1" no; fi
 
 # A relative XDG_DATA_HOME is ignored, as in data_dir().
 mkdir -p "$work/home" "$work/cwd"
