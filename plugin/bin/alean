@@ -93,7 +93,10 @@ case $0 in
 esac
 case $script_path in /*) ;; *) script_path=$PWD/$script_path ;; esac
 repo_root=
-launcher_file=$(resolve_file "$script_path" 2>/dev/null || physical_parent "$script_path")
+# The directory first, in this shell: a walk by name cannot follow /proc/self,
+# which names another process by the time it is read.
+launcher_file=$(physical_parent "$script_path" 2>/dev/null || printf '%s\n' "$script_path")
+launcher_file=$(resolve_file "$launcher_file" 2>/dev/null || printf '%s\n' "$launcher_file")
 launcher_dir=${launcher_file%/*}
 plugin_dir=${launcher_dir%/*}
 repo_root=$(find_repo_root 2>/dev/null || :)
