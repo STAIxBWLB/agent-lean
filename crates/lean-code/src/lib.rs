@@ -28,6 +28,8 @@ pub const FILE_SCOPE: (&str, &str) = ("modscope", "<file-scope>");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Def {
     pub name: String,
+    /// The nearest enclosing type or module, including an impl or method receiver.
+    pub owner: Option<String>,
     pub kind: &'static str,
     pub line: usize,
     pub end_line: usize,
@@ -41,6 +43,8 @@ pub struct Call {
     pub receiver: bool,
     /// Called on the object itself: `this.f()`, `(this as T).f()`, `self.f()`, `Self::f()`.
     pub own: bool,
+    /// A syntactic qualifier, or the declared type of a Go method receiver.
+    pub qualifier: Option<String>,
     pub line: usize,
     /// The innermost definition around the call, as an index into `File::defs`.
     pub inside: Option<usize>,
@@ -223,6 +227,7 @@ struct Found {
     at: Range<usize>,
     line: usize,
     how: How,
+    qualifier: Option<String>,
 }
 
 /// A stretch of the file to read: all of it, or what the brackets of a Rust macro hold.
@@ -309,6 +314,7 @@ impl Piece {
             at: self.place(n.byte_range(), before),
             line: self.row + n.start_position().row + 1,
             how,
+            qualifier: None,
         }
     }
 }
@@ -919,6 +925,96 @@ fn go_type(n: Node, src: &str) -> bool {
     true
 }
 
+/// Keep the final type name, ignoring paths, type arguments and indirection.
+fn type_name(mut n: Node) -> Option<Node> {
+    loop {
+        n = match n.kind() {
+            "identifier" | "type_identifier" | "field_identifier" | "property_identifier" => {
+                return (!n.is_missing()).then_some(n);
+            }
+            "generic_type"
+            | "generic_type_with_turbofish"
+            | "reference_type"
+            | "qualified_type"
+            | "composite_literal" => n.child_by_field_name("type")?,
+            "scoped_type_identifier" | "scoped_identifier" => n.child_by_field_name("name")?,
+            "new_expression" => n.child_by_field_name("constructor")?,
+            "call" => n.child_by_field_name("function")?,
+            "pointer_type" => n.child_by_field_name("type").or_else(|| n.named_child(0))?,
+            "parenthesized_expression" | "bracketed_type" => n.named_child(0)?,
+            _ => return None,
+        };
+    }
+}
+
+fn go_receiver(method: Node) -> Option<Node> {
+    let list = method.child_by_field_name("receiver")?;
+    let mut cursor = list.walk();
+    list.named_children(&mut cursor)
+        .find(|n| n.kind() == "parameter_declaration")
+}
+
+fn owner(node: Node, src: &str) -> Option<String> {
+    let mut next = Some(node);
+    while let Some(n) = next {
+        next = n.parent();
+        let name = match n.kind() {
+            "impl_item" => type_name(n.child_by_field_name("type")?),
+            "method_declaration" => type_name(go_receiver(n)?.child_by_field_name("type")?),
+            _ if n == node => continue,
+            "class"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "class_definition"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "type_alias_declaration"
+            | "type_spec"
+            | "type_alias"
+            | "struct_item"
+            | "enum_item"
+            | "trait_item"
+            | "mod_item"
+            | "internal_module"
+            | "module" => n.child_by_field_name("name"),
+            _ => continue,
+        }?;
+        let text = &src[name.byte_range()];
+        // A TypeScript ambient module can have a quoted name.
+        let text = if name.kind() == "string" {
+            text.trim_matches(['\'', '"'])
+        } else {
+            text
+        };
+        return (!text.is_empty()).then(|| text.to_owned());
+    }
+    None
+}
+
+/// Keep explicit names separate from the existing receiver/own classification.
+/// A Go receiver's local name is declared on the method, not fixed by the language.
+fn qualifier(lang: Lang, object: Node, src: &str) -> Option<String> {
+    let name = type_name(object)?;
+    let text = &src[name.byte_range()];
+    if lang == Lang::Go && name.kind() == "identifier" {
+        let mut next = object.parent();
+        while let Some(n) = next {
+            if n.kind() == "method_declaration" {
+                let param = go_receiver(n)?;
+                if param
+                    .child_by_field_name("name")
+                    .is_some_and(|id| &src[id.byte_range()] == text)
+                {
+                    return owner(n, src);
+                }
+                break;
+            }
+            next = n.parent();
+        }
+    }
+    Some(text.to_owned())
+}
+
 /// Whether a call's receiver is the object itself, also in brackets, behind `*` or `&`, or under
 /// another type: `(this as any).f()`.
 fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
@@ -953,7 +1049,7 @@ fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
 /// strings and two bytes for each level, and a level is always wider than the one before it, so
 /// there are no more levels than widths. Widths are counted as the scanner does, or too many.
 // ponytail: goes when tree-sitter-python (0.25.0) checks for both bytes of a level.
-fn too_many_indents(src: &str) -> bool {
+pub fn too_many_indents(src: &str) -> bool {
     let mut widths = HashSet::new();
     let (mut width, mut at_start) = (0u16, true);
     let mut bytes = src.bytes().peekable();
@@ -1116,7 +1212,12 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     }
                 }
                 let own = object.is_some_and(|o| itself(lang, o, code));
-                called.push(piece.found(n, before, if own { How::Own } else { how }));
+                let mut found = piece.found(n, before, if own { How::Own } else { how });
+                if how == How::Receiver && !own {
+                    let target = object.or_else(|| n.parent()?.child_by_field_name("path"));
+                    found.qualifier = target.and_then(|obj| qualifier(lang, obj, code));
+                }
+                called.push(found);
             }
             let tokens =
                 tokens.filter(|n| !of.starts_with("parse_quote") || !for_pattern(*n, code));
@@ -1144,6 +1245,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     n.start_byte(),
                     Def {
                         name: src[n.byte_range()].to_string(),
+                        owner: owner(node, src),
                         kind,
                         line: node.start_position().row + 1,
                         end_line: node.end_position().row + 1,
@@ -1194,6 +1296,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 name: src[call.at].to_string(),
                 receiver: call.how != How::Plain,
                 own: call.how == How::Own,
+                qualifier: call.qualifier,
                 line: call.line,
                 inside: open.last().copied(),
             }

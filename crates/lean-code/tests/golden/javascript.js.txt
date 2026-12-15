@@ -3,12 +3,12 @@
 # The engine also counts `j01.call()` and `j01.apply()` as calls of `j01`; here they are calls of the
 # method only.
 def 1-9 cls K
-def 2-2 method m
-def 3-3 method s
-def 4-4 method #p
-def 5-5 method f
-def 7-7 method constructor
-def 8-8 method q
+def 2-2 method m in K
+def 3-3 method s in K
+def 4-4 method #p in K
+def 5-5 method f in K
+def 7-7 method constructor in K
+def 8-8 method q in K
 def 10-10 fn f1
 def 11-11 fn g1
 def 12-12 fn a1
@@ -45,7 +45,7 @@ def 50-50 fn innerName
 def 51-51 cls PassedClass
 def 54-56 fn wrapped
 def 58-58 cls Builds
-def 58-58 method make
+def 58-58 method make in Builds
 def 59-59 fn Tags
 def 60-60 fn uBy
 def 61-61 fn pairA

@@ -4,8 +4,8 @@
 # definition ends where its own text ends.
 def 3-3 struct S
 def 4-7 iface I
-def 5-5 method M
-def 6-6 method N
+def 5-5 method M in I
+def 6-6 method N in I
 def 8-8 alias Alias
 def 9-9 type B
 def 10-10 struct G
@@ -24,8 +24,8 @@ def 28-28 var c3
 def 29-29 var C4
 def 32-37 fn main
 def 36-36 struct LT
-def 38-38 method M
-def 39-39 method N
+def 38-38 method M in S
+def 39-39 method N in S
 def 40-40 fn gen
 def 42-42 var fnv
 def 44-44 fn g01
@@ -48,7 +48,7 @@ def 64-64 fn uConversion
 def 65-65 fn uParenthesised
 def 66-66 fn uGeneric
 def 67-67 fn uComposite
-def 68-68 method uOwn
+def 68-68 method uOwn in S
 def 70-84 fn callForms
 def 86-94 fn qualifiedGeneric
 def 96-99 fn parenthesised
@@ -57,7 +57,7 @@ def 101-101 var zed
 def 103-103 functype AliasFunc
 def 104-104 struct AliasStruct
 def 105-105 iface AliasIface
-def 105-105 method AM
+def 105-105 method AM in AliasIface
 def 106-106 type AliasOther
 def 108-108 type AliasNamed
 def 109-109 alias AliasPlain

@@ -1,7 +1,7 @@
 //! `alean facts`: definitions and calls read from the source itself, always as `lean.facts/v1`
 //! JSON. Edges are found by name, so every count is a lower bound.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -46,6 +46,9 @@ enum Verb {
     Callers {
         #[arg(value_name = "SYMBOL", value_parser = check_value, allow_hyphen_values = true)]
         symbol: String,
+        /// Only definitions in this repository-relative file. Callers can be anywhere.
+        #[arg(long = "in", value_name = "FILE", value_parser = parse_file, allow_hyphen_values = true)]
+        file: Option<String>,
     },
     /// What a symbol calls directly.
     Callees {
@@ -75,7 +78,10 @@ enum Query {
         file: String,
         line: usize,
     },
-    Callers(String),
+    Callers {
+        name: String,
+        file: Option<String>,
+    },
     Callees {
         name: String,
         file: Option<String>,
@@ -91,7 +97,7 @@ impl Query {
     fn view(&self) -> QueryView {
         let (verb, arg, file, scope) = match self {
             Query::At { file, line } => ("at", format!("{file}:{line}"), None, None),
-            Query::Callers(s) => ("callers", s.clone(), None, None),
+            Query::Callers { name, file } => ("callers", name.clone(), file.clone(), None),
             Query::Callees { name, file, .. } => ("callees", name.clone(), file.clone(), None),
             Query::PrContext {
                 base,
@@ -110,6 +116,24 @@ impl Query {
             scope,
         }
     }
+}
+
+/// Split one owner only. A leading '#' belongs to a private JS method name.
+fn qualified(name: &str) -> (Option<&str>, &str) {
+    for sep in ["::", ".", "#"] {
+        if let Some((owner, member)) = name.split_once(sep)
+            && !owner.is_empty()
+            && !member.is_empty()
+            && !owner.contains(['.', ':', '#'])
+            && !member
+                .strip_prefix('#')
+                .unwrap_or(member)
+                .contains(['.', ':', '#'])
+        {
+            return (Some(owner), member);
+        }
+    }
+    (None, name)
 }
 
 /// A value git could read as something else: empty, an option, or holding a control character.
@@ -194,6 +218,18 @@ struct Symbol {
     #[serde(skip_serializing_if = "Option::is_none")]
     end_line: Option<usize>,
     ambiguous: bool,
+    /// Absent in the original bare-name and pr-context views, null at file scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<Option<String>>,
+}
+
+#[derive(Serialize)]
+struct Definition {
+    path: String,
+    line: usize,
+    end_line: usize,
+    owner: Option<String>,
+    kind: &'static str,
 }
 
 /// A called name whose ambiguous rows are left out, and how many they are.
@@ -230,6 +266,8 @@ struct Facts {
     #[serde(skip_serializing_if = "Option::is_none")]
     defs: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    definitions: Option<Vec<Definition>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     floor: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<String>,
@@ -240,7 +278,7 @@ struct Facts {
 pub fn run(args: FactsArgs) -> ExitCode {
     let query = match args.verb {
         Verb::At { at } => at,
-        Verb::Callers { symbol } => Query::Callers(symbol),
+        Verb::Callers { symbol, file } => Query::Callers { name: symbol, file },
         Verb::Callees { symbol, file, all } => Query::Callees {
             name: symbol,
             file,
@@ -295,6 +333,7 @@ fn pending(dir: &Path, query: &Query) -> Facts {
         symbols: None,
         omitted: Vec::new(),
         defs: None,
+        definitions: None,
         floor: None,
         base: None,
         skipped: None,
@@ -312,12 +351,16 @@ fn finish(mut f: Facts, mut answered: Result<Vec<Symbol>, String>, until: Instan
             f.symbols = Some(symbols);
         }
         Err(reason) => {
+            // Only a completed lookup can account for the paths it skipped.
+            if !matches!(reason.as_str(), NOT_FOUND | "file-not-read") {
+                f.skipped = None;
+            }
             f.reason = Some(if f.query.scope.is_some() && reason.len() > 256 {
                 "git-failed: check the revisions and local objects".into()
             } else {
                 reason
             });
-            f.skipped = None;
+            f.definitions = None;
             (f.defs, f.floor) = (None, None);
             f.omitted.clear();
         }
@@ -380,6 +423,28 @@ struct Source {
     text: Arc<String>,
 }
 
+enum Skip {
+    Kind,
+    Language,
+    Encoding,
+    Size,
+    Unreadable(String),
+}
+
+impl Skipped {
+    fn keep(&mut self, result: Result<Source, Skip>) -> Result<Option<Source>, String> {
+        match result {
+            Ok(source) => return Ok(Some(source)),
+            Err(Skip::Kind) => self.unsupported_kind += 1,
+            Err(Skip::Language) => self.unsupported_language += 1,
+            Err(Skip::Encoding) => self.encoding += 1,
+            Err(Skip::Size) => self.size += 1,
+            Err(Skip::Unreadable(reason)) => return Err(reason),
+        }
+        Ok(None)
+    }
+}
+
 impl Tree {
     fn commit(root: &Path, id: String) -> Result<Tree, String> {
         let out = git(
@@ -407,25 +472,24 @@ impl Tree {
         root: &Path,
         only: Option<&HashSet<Vec<u8>>>,
         until: Instant,
+        skipped: &mut Skipped,
     ) -> Result<Vec<Source>, String> {
-        // A name that is not UTF-8 cannot be given in an answer.
-        let known = |path: &'_ [u8]| {
-            let name = std::str::from_utf8(path).ok()?;
-            let lang = Lang::of(name)?;
-            only.is_none_or(|o| o.contains(path))
-                .then(|| (name.to_string(), lang))
-        };
+        let wanted = |p: &[u8]| !p.is_empty() && only.is_none_or(|o| o.contains(p));
+        let mut sources = Vec::new();
         match self {
             Tree::Disk => {
                 let list = git(root, &["ls-files", "-z"])?;
-                let mut paths: Vec<String> = list
-                    .split(|b| *b == 0)
-                    .filter_map(|p| Some(known(p)?.0))
-                    .collect();
+                let mut paths: Vec<_> = list.split(|b| *b == 0).filter(|p| wanted(p)).collect();
                 paths.dedup(); // unmerged paths appear once per stage
-                each(&paths, until, |p| on_disk(root, p).transpose())?
-                    .into_iter()
-                    .collect()
+                for result in each(&paths, until, |p| {
+                    Some(
+                        std::str::from_utf8(p)
+                            .map_err(|_| Skip::Encoding)
+                            .and_then(|path| on_disk(root, path)),
+                    )
+                })? {
+                    sources.extend(skipped.keep(result)?);
+                }
             }
             Tree::Commit { id, git } => {
                 let list = git
@@ -435,34 +499,55 @@ impl Tree {
                 for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
                     let tab = entry.iter().position(|b| *b == b'\t');
                     let (meta, path) = entry.split_at(tab.ok_or("git-failed: bad tree entry")?);
-                    let meta = String::from_utf8_lossy(meta);
-                    let mut meta = meta.split(' ');
-                    let (mode, blob) = (meta.next(), meta.nth(1));
-                    if let (Some(mode), Some(blob)) = (mode, blob)
-                        && is_blob_mode(mode)
-                        && let Some((path, lang)) = known(&path[1..])
-                    {
-                        files.push((path, lang, blob.to_string()));
+                    let path = &path[1..];
+                    if !wanted(path) {
+                        continue;
                     }
+                    let meta =
+                        std::str::from_utf8(meta).map_err(|_| "git-failed: bad tree entry")?;
+                    let mut meta = meta.split(' ');
+                    let (Some(mode), Some(blob)) = (meta.next(), meta.nth(1)) else {
+                        return Err("git-failed: bad tree entry".into());
+                    };
+                    if !is_blob_mode(mode) {
+                        skipped.unsupported_kind += 1;
+                        continue;
+                    }
+                    let Ok(path) = std::str::from_utf8(path) else {
+                        skipped.encoding += 1;
+                        continue;
+                    };
+                    let Some(lang) = Lang::of(path) else {
+                        skipped.unsupported_language += 1;
+                        continue;
+                    };
+                    files.push((path, lang, blob));
                 }
-                let ids: BTreeSet<String> = files.iter().map(|f| f.2.clone()).collect();
-                let blobs: HashMap<String, Arc<String>> = read_blobs(git, &ids, Some(until))
+                let ids = files.iter().map(|f| f.2.to_owned()).collect();
+                let blobs: HashMap<_, _> = read_blobs(git, &ids, Some(until))
                     .map_err(|e| git_failed(&e))?
                     .into_iter()
-                    .filter_map(|(id, b)| Some((id, Arc::new(String::from_utf8(b?).ok()?))))
-                    .collect();
-                Ok(files
-                    .into_iter()
-                    .filter_map(|(path, lang, id)| {
-                        Some(Source {
-                            path,
-                            lang,
-                            text: blobs.get(&id)?.clone(),
-                        })
+                    .map(|(id, b)| {
+                        (
+                            id,
+                            b.map(|bytes| String::from_utf8(bytes).ok().map(Arc::new)),
+                        )
                     })
-                    .collect())
+                    .collect();
+                for (path, lang, id) in files {
+                    match blobs.get(id).ok_or("git-failed: missing blob")? {
+                        None => skipped.size += 1,
+                        Some(None) => skipped.encoding += 1,
+                        Some(Some(text)) => sources.push(Source {
+                            path: path.to_owned(),
+                            lang,
+                            text: text.clone(),
+                        }),
+                    }
+                }
             }
         }
+        Ok(sources)
     }
 
     /// NUL-delimited paths or raw records, with the query's rename policy.
@@ -770,37 +855,33 @@ fn head_ranges(patch: &[u8], head_lines: usize) -> Result<Vec<(usize, usize)>, S
 
 /// A regular file below `root`, reached through no symlink: git does not look behind one. `None` is
 /// a file that is gone or left out by a rule; one that is there and cannot be read is an error.
-fn on_disk(root: &Path, path: &str) -> Result<Option<Source>, String> {
+fn on_disk(root: &Path, path: &str) -> Result<Source, Skip> {
     use std::io::ErrorKind::{InvalidData, NotADirectory, NotFound};
-    let Some(lang) = Lang::of(path) else {
-        return Ok(None);
-    };
+    let lang = Lang::of(path).ok_or(Skip::Language)?;
     let failed = |e: std::io::Error| match e.kind() {
-        NotFound | NotADirectory | InvalidData => Ok(None),
-        _ => Err(format!("file-unreadable: {path}: {e}")),
+        NotFound | NotADirectory => Skip::Kind,
+        InvalidData => Skip::Encoding,
+        _ => Skip::Unreadable(format!("file-unreadable: {path}: {e}")),
     };
     let rel = Path::new(path);
     let full = root.join(rel);
-    let meta = match std::fs::symlink_metadata(&full) {
-        Ok(meta) => meta,
-        Err(e) => return failed(e),
-    };
-    let linked = || {
-        rel.ancestors()
+    let meta = std::fs::symlink_metadata(&full).map_err(failed)?;
+    if !meta.is_file()
+        || rel
+            .ancestors()
             .skip(1)
-            .any(|d| root.join(d).is_symlink() && d != Path::new(""))
-    };
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES || linked() {
-        return Ok(None);
+            .any(|d| d != Path::new("") && root.join(d).is_symlink())
+    {
+        return Err(Skip::Kind);
     }
-    match std::fs::read_to_string(full) {
-        Ok(text) => Ok(Some(Source {
-            path: path.to_string(),
-            lang,
-            text: Arc::new(text),
-        })),
-        Err(e) => failed(e),
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(Skip::Size);
     }
+    Ok(Source {
+        path: path.to_owned(),
+        lang,
+        text: Arc::new(std::fs::read_to_string(full).map_err(failed)?),
+    })
 }
 
 /// Run `f` over the items on a few threads; the results keep the order of the items.
@@ -893,15 +974,52 @@ fn holding<'a>(
     })
 }
 
-/// Rows by path, line, name and kind. Of two edges to one row the clearer one counts.
+struct Lookup<'a> {
+    owner: Option<&'a str>,
+    name: &'a str,
+    file: Option<&'a str>,
+}
+
+impl Lookup<'_> {
+    fn matches(&self, path: &str, def: &Def) -> bool {
+        def.name == self.name
+            && self.file.is_none_or(|file| file == path)
+            && self
+                .owner
+                .is_none_or(|owner| def.owner.as_deref() == Some(owner))
+    }
+
+    fn detailed(&self) -> bool {
+        self.owner.is_some() || self.file.is_some()
+    }
+}
+
+/// Keep the original key for bare queries. Two owners can have a method on the same line.
+type RowKey = (String, usize, String, &'static str, Option<String>);
+
 #[derive(Default)]
-struct Rows(BTreeMap<(String, usize, String, &'static str), Symbol>);
+struct Rows {
+    detailed: bool,
+    entries: BTreeMap<RowKey, Symbol>,
+}
 
 impl Rows {
     fn add(&mut self, path: &str, def: Option<&Def>, ambiguous: bool) {
-        let row = symbol(path, def, ambiguous);
-        self.0
-            .entry((row.path.clone(), row.line, row.name.clone(), row.kind))
+        let mut row = symbol(path, def, ambiguous);
+        let owner = if self.detailed {
+            def.and_then(|d| d.owner.clone())
+        } else {
+            None
+        };
+        row.owner = self.detailed.then(|| owner.clone());
+        self.entries
+            .entry((
+                row.path.clone(),
+                row.line,
+                row.name.clone(),
+                row.kind,
+                owner,
+            ))
             .and_modify(|r| r.ambiguous &= ambiguous)
             .or_insert(row);
     }
@@ -909,11 +1027,11 @@ impl Rows {
     /// Take out the ambiguous rows of each name that has more than `AMBIGUOUS_ROWS` of them.
     fn omit(&mut self) -> Vec<Omitted> {
         let mut count: BTreeMap<String, usize> = BTreeMap::new();
-        for r in self.0.values().filter(|r| r.ambiguous) {
+        for r in self.entries.values().filter(|r| r.ambiguous) {
             *count.entry(r.name.clone()).or_default() += 1;
         }
         count.retain(|_, n| *n > AMBIGUOUS_ROWS);
-        self.0
+        self.entries
             .retain(|_, r| !r.ambiguous || !count.contains_key(&r.name));
         let omitted = count.into_iter();
         omitted.map(|(name, defs)| Omitted { name, defs }).collect()
@@ -929,6 +1047,7 @@ fn symbol(path: &str, def: Option<&Def>, ambiguous: bool) -> Symbol {
         line: def.map_or(1, |d| d.line),
         end_line: None,
         ambiguous,
+        owner: None,
     }
 }
 
@@ -978,7 +1097,10 @@ fn answer(
     };
     let mut rows = Rows::default();
     match query {
-        Query::At { file, line } => return at(root, &tree, file, *line, until),
+        Query::At { file, line } => {
+            let skipped = f.skipped.insert(Skipped::default());
+            return at(root, &tree, file, *line, until, skipped);
+        }
         Query::PrContext {
             base,
             changed_lines,
@@ -1005,7 +1127,7 @@ fn answer(
             let out = tree.changed(root, &fork, &["--name-only", "--no-renames"])?;
             let changed = out.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
             f.base = Some(fork);
-            let sources = tree.sources(root, Some(&changed), until)?;
+            let sources = tree.sources(root, Some(&changed), until, &mut Skipped::default())?;
             let files = each(&sources, until, |s| {
                 Some((s.path.as_str(), read(s.lang, &s.text, true, until)?))
             })?;
@@ -1018,8 +1140,26 @@ fn answer(
                 }
             }
         }
-        Query::Callers(name) | Query::Callees { name, .. } => {
-            let sources = tree.sources(root, None, until)?;
+        Query::Callers { name, file } | Query::Callees { name, file, .. } => {
+            let (owner, name) = qualified(name);
+            let lookup = Lookup {
+                owner,
+                name,
+                file: file.as_deref(),
+            };
+            rows.detailed = lookup.detailed();
+            let mut skipped = Skipped::default();
+            let mut sources = tree.sources(root, None, until, &mut skipped)?;
+            if rows.detailed {
+                // Count a Python refusal once per path, even if a name filter would skip it
+                // or the callee search would visit it a second time.
+                sources.retain(|s| {
+                    let skip = s.lang == Lang::Python && lean_code::too_many_indents(&s.text);
+                    skipped.python_indentation += usize::from(skip);
+                    !skip
+                });
+                f.skipped = Some(skipped);
+            }
             let from = match query {
                 Query::Callees { file: Some(f), .. } => {
                     let at = sources.iter().position(|s| s.path == *f);
@@ -1027,33 +1167,63 @@ fn answer(
                 }
                 _ => &sources,
             };
-            let files = holding(from, &HashSet::from([name.as_str()]), false, until)?;
-            let mut defs: HashMap<Lang, usize> = HashMap::new();
-            for (_, lang, file) in &files {
-                let here = file.defs.iter().filter(|d| d.name == *name).count();
-                *defs.entry(*lang).or_default() += here;
+            let files = holding(from, &HashSet::from([name]), false, until)?;
+            let mut counts = HashMap::<Lang, usize>::new();
+            let mut matched = HashMap::<Lang, HashSet<Option<&str>>>::new();
+            let mut definitions = Vec::new();
+            let mut total = 0;
+            for (path, lang, file) in &files {
+                for d in file.defs.iter().filter(|d| d.name == name) {
+                    *counts.entry(*lang).or_default() += 1;
+                    if lookup.matches(path, d) {
+                        matched.entry(*lang).or_default().insert(d.owner.as_deref());
+                        total += 1;
+                        if rows.detailed {
+                            definitions.push(Definition {
+                                path: path.to_string(),
+                                line: d.line,
+                                end_line: d.end_line,
+                                owner: d.owner.clone(),
+                                kind: d.kind,
+                            });
+                        }
+                    }
+                }
             }
-            let all = defs.values().sum();
-            if all == 0 {
+            if total == 0 {
                 return Err(NOT_FOUND.into());
             }
-            (f.defs, f.floor) = (Some(all), Some(true));
+            f.definitions = rows.detailed.then_some(definitions);
+            (f.defs, f.floor) = (Some(total), Some(true));
             if let Query::Callees { all, .. } = query {
-                callees(name, &sources, &files, until, &mut rows)?;
+                callees(&lookup, &sources, &files, until, &mut rows)?;
                 if !all {
                     f.omitted = rows.omit();
                 }
             } else {
-                for (path, lang, file) in files.iter().filter(|(_, lang, _)| defs[lang] > 0) {
-                    for c in file.calls.iter().filter(|c| c.name == *name) {
+                for (path, lang, file) in &files {
+                    let Some(owners) = matched.get(lang) else {
+                        continue;
+                    };
+                    for c in file.calls.iter().filter(|c| c.name == name) {
                         let from = c.inside.map(|i| &file.defs[i]);
-                        rows.add(path, from, defs[lang] > 1 || c.receiver);
+                        if owner.is_some() || (lookup.file.is_some() && !owners.contains(&None)) {
+                            let target = if c.own || !c.receiver {
+                                from.and_then(|d| d.owner.as_deref())
+                            } else {
+                                c.qualifier.as_deref()
+                            };
+                            if !owners.contains(&target) {
+                                continue;
+                            }
+                        }
+                        rows.add(path, from, counts[lang] > 1 || c.receiver);
                     }
                 }
             }
         }
     }
-    Ok(rows.0.into_values().collect())
+    Ok(rows.entries.into_values().collect())
 }
 
 fn at(
@@ -1062,15 +1232,22 @@ fn at(
     file: &str,
     line: usize,
     until: Instant,
+    skipped: &mut Skipped,
 ) -> Result<Vec<Symbol>, String> {
     let source = match tree {
-        Tree::Disk => on_disk(root, file)?,
+        Tree::Disk => skipped.keep(on_disk(root, file))?,
         Tree::Commit { .. } => {
             let only = HashSet::from([file.as_bytes().to_vec()]);
-            tree.sources(root, Some(&only), until)?.pop()
+            tree.sources(root, Some(&only), until, skipped)?.pop()
         }
     };
-    let read = source.and_then(|s| read(s.lang, &s.text, false, until));
+    let read = source.and_then(|s| {
+        let file = read(s.lang, &s.text, false, until);
+        if file.is_none() && s.lang == Lang::Python {
+            skipped.python_indentation += 1;
+        }
+        file
+    });
     let chain: Vec<Symbol> = read
         .ok_or("file-not-read")?
         .defs
@@ -1078,6 +1255,7 @@ fn at(
         .filter(|d| (d.line..=d.end_line).contains(&line))
         .map(|d| Symbol {
             end_line: Some(d.end_line),
+            owner: Some(d.owner.clone()),
             ..symbol(file, Some(d), false)
         })
         .collect();
@@ -1089,14 +1267,14 @@ fn at(
 
 /// The definitions that the calls inside `name` point at.
 fn callees(
-    name: &str,
+    lookup: &Lookup<'_>,
     sources: &[Source],
     files: &[Read],
     until: Instant,
     rows: &mut Rows,
 ) -> Result<(), String> {
     // Names to look for in every file of the language, and whether each call has a receiver.
-    let mut elsewhere: HashMap<(Lang, &str), bool> = HashMap::new();
+    let mut elsewhere: HashMap<(Lang, &str, Option<&str>), bool> = HashMap::new();
     for (path, lang, file) in files {
         let mut named: HashMap<&str, Vec<&Def>> = HashMap::new();
         // Whether each definition is one of `name`, or inside one.
@@ -1104,7 +1282,7 @@ fn callees(
         let mut reach = 0;
         for d in &file.defs {
             named.entry(&d.name).or_default().push(d);
-            if d.name == name {
+            if lookup.matches(path, d) {
                 reach = reach.max(d.span.end);
             }
             within.push(d.span.end <= reach);
@@ -1114,6 +1292,18 @@ fn callees(
             .iter()
             .filter(|c| c.inside.is_some_and(|i| within[i]))
         {
+            // A receiver can name a method defined in a different file, even for Self.
+            if lookup.owner.is_some()
+                && c.receiver
+                && let Some(target) = if c.own {
+                    c.inside.and_then(|i| file.defs[i].owner.as_deref())
+                } else {
+                    c.qualifier.as_deref()
+                }
+            {
+                elsewhere.insert((*lang, &c.name, Some(target)), true);
+                continue;
+            }
             // Without a receiver, or on the object itself, the file's own definition is meant.
             match named.get(c.name.as_str()) {
                 Some(here) if !c.receiver || c.own => {
@@ -1122,13 +1312,15 @@ fn callees(
                     }
                 }
                 _ => {
-                    let only = elsewhere.entry((*lang, &c.name)).or_insert(c.receiver);
+                    let only = elsewhere
+                        .entry((*lang, &c.name, None))
+                        .or_insert(c.receiver);
                     *only &= c.receiver;
                 }
             }
         }
     }
-    let names = elsewhere.keys().map(|(_, name)| *name).collect();
+    let names = elsewhere.keys().map(|(_, name, _)| *name).collect();
     let files = holding(sources, &names, true, until)?;
     let mut count: HashMap<(Lang, &str), usize> = HashMap::new();
     for (_, lang, file) in &files {
@@ -1138,9 +1330,12 @@ fn callees(
     }
     for (path, lang, file) in &files {
         for d in &file.defs {
-            let name = (*lang, d.name.as_str());
-            if let Some(receiver) = elsewhere.get(&name) {
-                rows.add(path, Some(d), *receiver || count[&name] > 1);
+            let name = d.name.as_str();
+            if let Some(receiver) = elsewhere
+                .get(&(*lang, name, None))
+                .or_else(|| elsewhere.get(&(*lang, name, d.owner.as_deref())))
+            {
+                rows.add(path, Some(d), *receiver || count[&(*lang, name)] > 1);
             }
         }
     }

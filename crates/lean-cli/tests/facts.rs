@@ -181,6 +181,285 @@ fn each_verb_in_each_language() {
     assert_eq!(list, fs::read_to_string(&file).unwrap());
 }
 
+// Captured with alean 0.4.0. Substitute only the temporary repository, source path
+// and binary version so that whitespace, ordering and the absence of new keys matter.
+fn bare_run(dir: &Path, file: &str, head: &str) {
+    let callers = r#"{
+  "v": 1,
+  "kind": "lean.facts",
+  "query": {
+    "verb": "callers",
+    "arg": "run"
+  },
+  "status": "known",
+  "root": "ROOT",
+  "head": "HEAD",
+  "engine": "native 0.4.0",
+  "symbols": [
+    {
+      "name": "call_a",
+      "kind": "fn",
+      "path": "FILE",
+      "line": 2,
+      "ambiguous": true
+    },
+    {
+      "name": "call_b",
+      "kind": "fn",
+      "path": "FILE",
+      "line": 3,
+      "ambiguous": true
+    }
+  ],
+  "defs": 2,
+  "floor": true
+}
+"#;
+    let callees = r#"{
+  "v": 1,
+  "kind": "lean.facts",
+  "query": {
+    "verb": "callees",
+    "arg": "run"
+  },
+  "status": "known",
+  "root": "ROOT",
+  "head": "HEAD",
+  "engine": "native 0.4.0",
+  "symbols": [
+    {
+      "name": "left",
+      "kind": "fn",
+      "path": "FILE",
+      "line": 4,
+      "ambiguous": false
+    },
+    {
+      "name": "right",
+      "kind": "fn",
+      "path": "FILE",
+      "line": 5,
+      "ambiguous": false
+    }
+  ],
+  "defs": 2,
+  "floor": true
+}
+"#;
+    for (verb, template) in [("callers", callers), ("callees", callees)] {
+        let expected = template
+            .replace("HEAD", head)
+            .replace("FILE", file)
+            .replace("0.4.0", env!("CARGO_PKG_VERSION"))
+            .replace("\"ROOT\"", &serde_json::to_string(dir).unwrap());
+        let out = alean(dir, &[verb, "run"]);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, expected.as_bytes(), "{file} {verb}");
+    }
+}
+
+#[test]
+fn qualified_names_in_each_language() {
+    let ecma = "\nfunction call_a() { A.run(); }\nfunction call_b() { B.run(); }\nfunction left() {}\nfunction right() {}\nclass A {\n    static run() { left(); }\n}\nclass B {\n    static run() { right(); }\n}\n";
+    for (ext, src) in [
+        (
+            "rs",
+            "struct A; struct B;\nfn call_a() { A::run(); }\nfn call_b() { B::run(); }\nfn left() {}\nfn right() {}\nimpl A {\n    fn run() { left(); }\n}\nimpl B {\n    fn run() { right(); }\n}\n",
+        ),
+        ("ts", ecma),
+        ("js", ecma),
+        (
+            "py",
+            "# Python\ndef call_a(): A.run()\ndef call_b(): B.run()\ndef left(): pass\ndef right(): pass\nclass A:\n    def run(): left()\n\nclass B:\n    def run(): right()\n",
+        ),
+        (
+            "go",
+            "package main\nfunc call_a() { A.run(A{}) }\nfunc call_b() { B.run(B{}) }\nfunc left() {}\nfunc right() {}\ntype A struct{}\nfunc (a A) run() { left() }\n\ntype B struct{}\nfunc (b *B) run() { right() }\n",
+        ),
+    ] {
+        let d = Dir::repo(&format!("qualified-{ext}"));
+        let path = format!("sample.{ext}");
+        d.write(&path, src);
+        let head = d.commit();
+        bare_run(&d.0, &path, &head);
+        for (owner, line, caller, callee) in
+            [("A", 7, "call_a", "left"), ("B", 10, "call_b", "right")]
+        {
+            for sep in [".", "::", "#"] {
+                let name = format!("{owner}{sep}run");
+                for (verb, found) in [("callers", caller), ("callees", callee)] {
+                    let v = known(&d.0, &[verb, &name]);
+                    assert_eq!(v["query"]["arg"], name);
+                    assert_eq!(v["defs"], 1);
+                    let kind = if ext == "py" { "fn" } else { "method" };
+                    assert_eq!(
+                        v["definitions"],
+                        serde_json::json!([{
+                            "path":path, "line":line, "end_line":line, "owner":owner, "kind":kind
+                        }]),
+                        "{ext} {name}"
+                    );
+                    assert_eq!(v["symbols"].as_array().unwrap().len(), 1, "{v}");
+                    assert_eq!(v["symbols"][0]["name"], found);
+                    assert_eq!(v["symbols"][0].get("owner"), Some(&Value::Null));
+                    assert_eq!(v["skipped"]["size"], 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn impl_types_and_enclosing_owners() {
+    let d = Dir::repo("impl-owner");
+    d.write("a.rs", "impl Type { fn regular() {} }\nimpl Trait for Type { fn provided() {} }\nimpl<T> crate::Type<T> { fn generic() { Self::regular(); } }\nmod outer { impl Another { fn regular() {} fn invoke() { Self::regular(); } } }\n");
+    d.commit();
+    for (line, method) in [(1, "regular"), (2, "provided"), (3, "generic")] {
+        let v = known(&d.0, &["at", &format!("a.rs:{line}")]);
+        assert_eq!(v["symbols"][0]["owner"], "Type");
+        let v = known(
+            &d.0,
+            &["callers", &format!("Type::{method}"), "--rev", "HEAD"],
+        );
+        assert_eq!(v["defs"], 1);
+        assert_eq!(v["definitions"][0]["line"], line);
+        if line == 1 {
+            assert_eq!(v["symbols"].as_array().unwrap().len(), 1);
+            assert_eq!(v["symbols"][0]["owner"], "Type");
+            assert_eq!(v["symbols"][0]["name"], "generic");
+        }
+    }
+    let v = known(&d.0, &["callees", "Type::generic"]);
+    assert_eq!(v["symbols"].as_array().unwrap().len(), 1);
+    assert_eq!(v["symbols"][0]["owner"], "Type");
+    assert_eq!(
+        reason(&d.0, &["callers", "outer.Another.regular"]),
+        "symbol-not-found"
+    );
+}
+
+#[test]
+fn owned_calls_stay_with_the_receiver() {
+    let samples = [
+        (
+            "ts",
+            "class A { run() {} go() { this.run(); } }\nclass B { run() {} go() { this.run(); } }",
+        ),
+        (
+            "js",
+            "class A { run() {} go() { this.run(); } }\nclass B { run() {} go() { this.run(); } }",
+        ),
+        (
+            "py",
+            "class A:\n    def run(self): pass\n    def go(self): self.run()\nclass B:\n    def run(self): pass\n    def go(self): self.run()\n",
+        ),
+        (
+            "go",
+            "package p\nfunc (a *A[T]) run() {}\nfunc (a *A[T]) goTo() { a.run() }\nfunc (b B) run() {}\nfunc (b B) goTo() { b.run() }",
+        ),
+        (
+            "rs",
+            "impl A { fn run(&self) {} fn go(&self) { self.run(); } }\nimpl B { fn run(&self) {} fn go(&self) { self.run(); } }",
+        ),
+    ];
+    for (ext, src) in samples {
+        let d = Dir::repo(&format!("own-{ext}"));
+        d.write(&format!("sample.{ext}"), src);
+        d.commit();
+        let caller = if ext == "go" { "A.goTo" } else { "A.go" };
+        for (verb, arg) in [("callers", "A.run"), ("callees", caller)] {
+            let v = known(&d.0, &[verb, arg]);
+            assert_eq!(v["symbols"].as_array().unwrap().len(), 1, "{ext} {v}");
+            assert_eq!(v["symbols"][0]["owner"], "A", "{ext} {v}");
+        }
+    }
+}
+
+#[test]
+fn a_qualified_call_can_cross_files() {
+    let d = Dir::repo("across");
+    d.write("a.rs", "impl A { fn go() { Self::run(); } }");
+    d.write("b.rs", "impl B { fn go() { B::run(); } fn run() {} }");
+    d.write("run.rs", "impl A { fn run() {} }");
+    d.commit();
+    for name in ["A::run", "run"] {
+        let v = known(&d.0, &["callers", name, "--in", "run.rs"]);
+        assert_eq!(v["defs"], 1);
+        assert_eq!(v["symbols"].as_array().unwrap().len(), 1);
+        assert_eq!(v["symbols"][0]["path"], "a.rs");
+    }
+    for owner in ["A", "B"] {
+        let v = known(&d.0, &["callees", &format!("{owner}.go")]);
+        assert_eq!(v["symbols"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["symbols"][0]["owner"], owner);
+    }
+}
+
+#[test]
+fn callers_in_restricts_definitions_and_preserves_other_files_callers() {
+    let d = Dir::repo("callers-in");
+    d.write("a.rs", "fn run() {}\n");
+    d.write("b.rs", "fn run() {}\nfn client() { run(); }\n");
+    d.commit();
+    d.write("untracked.rs", "fn run() {}\n");
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        let v = known(&d.0, &[&["callers", "--in", "./a.rs", "run"], rev].concat());
+        assert_eq!(v["query"]["in"], "a.rs");
+        assert_eq!(v["defs"], 1);
+        assert_eq!(
+            v["definitions"],
+            serde_json::json!([{"path":"a.rs","line":1,"end_line":1,"owner":null,"kind":"fn"}])
+        );
+        assert_eq!(v["symbols"][0]["path"], "b.rs");
+        assert_eq!(v["symbols"][0]["name"], "client");
+        assert_eq!(v["symbols"][0]["ambiguous"], true);
+        assert_eq!(
+            reason(
+                &d.0,
+                &[&["callers", "run", "--in", "untracked.rs"], rev].concat()
+            ),
+            "symbol-not-found"
+        );
+    }
+}
+
+#[test]
+fn qualified_absence_reports_skipped_paths() {
+    let d = Dir::repo("qualified-skips");
+    d.write(
+        "large.rs",
+        vec![b' '; lean_core::MAX_FILE_BYTES as usize + 1],
+    );
+    d.write("bad.py", [255]);
+    d.write("readme.txt", "hello");
+    d.write(
+        "deep.py",
+        (1..=384)
+            .map(|i| format!("{}x\n", " ".repeat(i)))
+            .collect::<String>(),
+    );
+    std::os::unix::fs::symlink("bad.py", d.0.join("symlink.rs")).unwrap();
+    d.write("ok.rs", "impl B { fn run() {} }\n");
+    d.commit();
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        for verb in ["callers", "callees"] {
+            let args = [&[verb, "A.run"], rev].concat();
+            let v = json(&alean(&d.0, &args));
+            assert_eq!(v["reason"], "symbol-not-found");
+            assert_eq!(
+                v["skipped"],
+                serde_json::json!({
+                    "unsupported_kind":1, "unsupported_language":1, "encoding":1,
+                    "size":1,"python_indentation":1
+                })
+            );
+            assert!(v.get("definitions").is_none());
+        }
+        let v = json(&alean(&d.0, &[&["at", "large.rs:1"], rev].concat()));
+        assert_eq!(v["skipped"]["size"], 1);
+    }
+}
+
 #[test]
 fn the_files_on_disk() {
     let d = Dir::repo("disk");
@@ -707,6 +986,7 @@ fn file_usage_errors_name_the_reason() {
     ] {
         for args in [
             &["at", &format!("{file}:1")][..],
+            &["callers", "run", "--in", file],
             &["callees", "run", "--in", file],
         ] {
             let o = alean(&d.0, args);

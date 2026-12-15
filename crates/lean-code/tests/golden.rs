@@ -19,7 +19,11 @@ fn listing(lang: Lang, src: &str) -> String {
     let file = read(lang, src, true);
     let mut out = String::new();
     for d in &file.defs {
-        writeln!(out, "def {}-{} {} {}", d.line, d.end_line, d.kind, d.name).unwrap();
+        write!(out, "def {}-{} {} {}", d.line, d.end_line, d.kind, d.name).unwrap();
+        if let Some(owner) = &d.owner {
+            write!(out, " in {owner}").unwrap();
+        }
+        out.push('\n');
     }
     for c in &file.calls {
         let how = match (c.own, c.receiver) {

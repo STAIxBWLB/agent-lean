@@ -9,11 +9,11 @@ def 4-4 cls E
 def 5-5 cls Un
 def 6-6 cls Alias
 def 7-12 iface Tr
-def 9-9 method provided
-def 10-10 var TC
-def 14-14 method required
-def 15-15 var TC
-def 16-16 cls At
+def 9-9 method provided in Tr
+def 10-10 var TC in Tr
+def 14-14 method required in S
+def 15-15 var TC in S
+def 16-16 cls At in S
 def 18-18 var C
 def 19-19 var ST
 def 20-20 fn constant
@@ -22,9 +22,9 @@ def 22-22 fn foreign
 def 25-25 var EXT
 def 27-29 macro mac
 def 30-35 other inline
-def 31-31 method in_mod
-def 32-34 other deep
-def 33-33 method in_deep
+def 31-31 method in_mod in inline
+def 32-34 other deep in inline
+def 33-33 method in_deep in deep
 def 36-36 other file
 def 37-42 fn outer
 def 38-38 fn nested
@@ -60,7 +60,7 @@ def 75-75 fn u_tuple
 def 76-76 fn u_literal
 def 77-77 fn u_macro
 def 78-78 var U_CONST
-def 80-80 method u_self
+def 80-80 method u_self in S
 def 84-84 fn u_attribute
 def 85-88 fn u_turbofish_in_macro
 def 90-90 fn m_nested
