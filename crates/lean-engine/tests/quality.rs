@@ -64,6 +64,25 @@ fn setup(name: &str, out: &str, code: i32) -> Setup {
     )
 }
 
+/// Writes an executable test file from a child shell, so this process never holds a writable
+/// descriptor on it. A descriptor held here leaks into any child another test thread forks in
+/// that moment, and running the file while such a child lives fails with ETXTBSY (#42).
+fn write_exec(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "writing {}",
+        path.display()
+    );
+}
+
 fn setup_script(name: &str, body: &str) -> Setup {
     let tmp = Dir::new(name);
     let root = tmp.0.join("repo");
@@ -72,8 +91,7 @@ fn setup_script(name: &str, body: &str) -> Setup {
     let script = format!("#!/bin/sh\necho run >> '{}'\n{body}", runs.display());
     let bin = tmp.0.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("ripwire"), &script).unwrap();
-    fs::set_permissions(bin.join("ripwire"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_exec(&bin.join("ripwire"), script.as_bytes());
     let sha: String = Sha256::digest(script.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -111,14 +129,29 @@ impl Setup {
     }
 
     fn run(&self, compute: bool) -> Quality {
-        quality(
+        let q = quality(
             &self.root,
             BASE,
             HEAD,
             &self.table,
             &self.ctx,
             &self.opts(compute),
-        )
+        );
+        self.explain(&q);
+        q
+    }
+
+    /// The product names a fake engine that did not start without its system error; start
+    /// the same file again here and print that error, so a failed run shows the cause.
+    fn explain(&self, q: &Quality) {
+        if reason(q) != "engine-failed: not started" {
+            return;
+        }
+        let script = PathBuf::from(self.ctx.path_var.as_ref().unwrap()).join("ripwire");
+        match std::process::Command::new(&script).output() {
+            Ok(_) => eprintln!("fake engine {} starts on a second try", script.display()),
+            Err(e) => eprintln!("fake engine {} does not start: {e:?}", script.display()),
+        }
     }
 
     fn runs(&self) -> usize {
@@ -183,6 +216,7 @@ fn other_outcomes_are_unknown_and_not_cached() {
         ..slow.opts(true)
     };
     let q = quality(&slow.root, BASE, HEAD, &slow.table, &slow.ctx, &opts);
+    slow.explain(&q);
     assert_eq!(reason(&q), "engine-timeout");
     // Nothing was cached: a cached read finds no entry.
     assert_eq!(reason(&slow.run(false)), "not-computed");
