@@ -118,22 +118,28 @@ impl Query {
     }
 }
 
-/// Split one owner only. A leading '#' belongs to a private JS method name.
+/// Split one owner only. Rust raw identifiers keep their r# prefix on either
+/// side of the separator. A leading '#' belongs to a private JS method name.
 fn qualified(name: &str) -> (Option<&str>, &str) {
-    for sep in ["::", ".", "#"] {
-        if let Some((owner, member)) = name.split_once(sep)
-            && !owner.is_empty()
-            && !member.is_empty()
-            && !owner.contains(['.', ':', '#'])
-            && !member
-                .strip_prefix('#')
-                .unwrap_or(member)
-                .contains(['.', ':', '#'])
-        {
-            return (Some(owner), member);
-        }
+    let first = name.strip_prefix("r#").unwrap_or(name);
+    let Some(at) = first.find(['.', ':', '#']).filter(|&i| i > 0) else {
+        return (None, name);
+    };
+    let (owner, suffix) = name.split_at(name.len() - first.len() + at);
+    let Some(member) = suffix
+        .strip_prefix("::")
+        .or_else(|| suffix.strip_prefix(['.', '#']))
+    else {
+        return (None, name);
+    };
+    let word = member
+        .strip_prefix("r#")
+        .or_else(|| member.strip_prefix('#'))
+        .unwrap_or(member);
+    if word.is_empty() || word.contains(['.', ':', '#']) {
+        return (None, name);
     }
-    (None, name)
+    (Some(owner), member)
 }
 
 /// A value git could read as something else: empty, an option, or holding a control character.
@@ -1207,13 +1213,15 @@ fn answer(
                     };
                     for c in file.calls.iter().filter(|c| c.name == name) {
                         let from = c.inside.map(|i| &file.defs[i]);
-                        if owner.is_some() || (lookup.file.is_some() && !owners.contains(&None)) {
+                        // A free function can match a plain call from any scope.
+                        // An explicit receiver must still match a selected owner.
+                        if lookup.detailed() && (c.receiver || !owners.contains(&None)) {
                             let target = if c.own || !c.receiver {
                                 from.and_then(|d| d.owner.as_deref())
                             } else {
                                 c.qualifier.as_deref()
                             };
-                            if !owners.contains(&target) {
+                            if !target.is_some_and(|name| owners.contains(&Some(name))) {
                                 continue;
                             }
                         }

@@ -181,9 +181,9 @@ fn each_verb_in_each_language() {
     assert_eq!(list, fs::read_to_string(&file).unwrap());
 }
 
-// Captured with alean 0.4.0. Substitute only the temporary repository, source path
-// and binary version so that whitespace, ordering and the absence of new keys matter.
-fn bare_run(dir: &Path, file: &str, head: &str) {
+// Captured with alean 0.4.0 for run and r#match. Keep whitespace, ordering
+// and the absence of new keys in the comparison.
+fn bare_answer(dir: &Path, file: &str, head: &str, name: &str) {
     let callers = r#"{
   "v": 1,
   "kind": "lean.facts",
@@ -248,11 +248,12 @@ fn bare_run(dir: &Path, file: &str, head: &str) {
 "#;
     for (verb, template) in [("callers", callers), ("callees", callees)] {
         let expected = template
+            .replace("\"run\"", &serde_json::to_string(name).unwrap())
             .replace("HEAD", head)
             .replace("FILE", file)
             .replace("0.4.0", env!("CARGO_PKG_VERSION"))
             .replace("\"ROOT\"", &serde_json::to_string(dir).unwrap());
-        let out = alean(dir, &[verb, "run"]);
+        let out = alean(dir, &[verb, name]);
         assert!(out.status.success());
         assert_eq!(out.stdout, expected.as_bytes(), "{file} {verb}");
     }
@@ -281,7 +282,7 @@ fn qualified_names_in_each_language() {
         let path = format!("sample.{ext}");
         d.write(&path, src);
         let head = d.commit();
-        bare_run(&d.0, &path, &head);
+        bare_answer(&d.0, &path, &head, "run");
         for (owner, line, caller, callee) in
             [("A", 7, "call_a", "left"), ("B", 10, "call_b", "right")]
         {
@@ -304,6 +305,39 @@ fn qualified_names_in_each_language() {
                     assert_eq!(v["symbols"][0].get("owner"), Some(&Value::Null));
                     assert_eq!(v["skipped"]["size"], 0);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn raw_identifiers_preserve_their_hash() {
+    let d = Dir::repo("raw-identifiers");
+    d.write(
+        "raw.rs",
+        "struct A; struct r#type;
+fn call_a() { A::r#match(); }
+fn call_b() { r#type::r#match(); }
+fn left() {}
+fn right() {}
+impl A {
+    fn r#match() { left(); }
+}
+impl r#type {
+    fn r#match() { right(); }
+}\n",
+    );
+    let head = d.commit();
+    bare_answer(&d.0, "raw.rs", &head, "r#match");
+    for (owner, caller, callee) in [("A", "call_a", "left"), ("r#type", "call_b", "right")] {
+        for sep in ["::", ".", "#"] {
+            let name = format!("{owner}{sep}r#match");
+            for (verb, expected) in [("callers", caller), ("callees", callee)] {
+                let v = known(&d.0, &[verb, &name, "--rev", "HEAD"]);
+                assert_eq!(v["defs"], 1);
+                assert_eq!(v["definitions"][0]["owner"], owner);
+                assert_eq!(v["symbols"].as_array().unwrap().len(), 1);
+                assert_eq!(v["symbols"][0]["name"], expected);
             }
         }
     }
@@ -392,6 +426,43 @@ fn a_qualified_call_can_cross_files() {
         let v = known(&d.0, &["callees", &format!("{owner}.go")]);
         assert_eq!(v["symbols"].as_array().unwrap().len(), 1, "{v}");
         assert_eq!(v["symbols"][0]["owner"], owner);
+    }
+}
+
+#[test]
+fn callers_in_a_file_with_a_free_function_filters_method_calls() {
+    let d = Dir::repo("free-callers");
+    d.write("a.rs", "fn run() {}\n");
+    d.write(
+        "b.rs",
+        "impl A {
+    fn run() {}
+    fn via_self() { Self::run(); }
+    fn via_free() { run(); }
+}
+fn excluded() { A::run(); }
+fn direct() { run(); }
+",
+    );
+    d.write(
+        "mixed.rs",
+        "fn run() {}\nimpl B { fn run() {} }\nfn via_b() { B::run(); }\n",
+    );
+    d.commit();
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        for (file, expected) in [
+            ("a.rs", &["via_free", "direct"][..]),
+            ("mixed.rs", &["via_free", "direct", "via_b"][..]),
+        ] {
+            let v = known(&d.0, &[&["callers", "run", "--in", file], rev].concat());
+            let names: Vec<_> = v["symbols"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, expected, "{file} {rev:?}");
+        }
     }
 }
 

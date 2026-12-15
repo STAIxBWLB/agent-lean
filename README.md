@@ -231,6 +231,8 @@ directory.
 To distinguish definitions of `run`, use `Job.run`, `Job::run` or `Job#run`.
 All three select the same owner. Both edge queries accept `--in FILE` to
 restrict the definitions counted in `defs`. Calls can still cross files.
+Rust raw identifiers retain their `r#` prefix, as in `r#match` or
+`Job::r#match`. For an owner literally named `r`, use `r.name` or `r::name`.
 
 ```sh
 alean facts callers Job.run --in src/job.rs

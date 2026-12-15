@@ -66,7 +66,9 @@ called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
 
 `Owner.name`, `Owner::name` and `Owner#name` select the same single owner.
-`query.arg` keeps the input spelling. Rust uses the impl type and Go uses
+`query.arg` keeps the input spelling. A leading `r#` belongs to a Rust raw
+identifier on either side of a separator. Use `r.name` or `r::name` for an
+owner named `r`. Rust uses the impl type and Go uses
 the method receiver type. A file scope (`--in`) restricts the requested
 definitions and still permits callers and callees in other files. A bare
 name without `--in` omits `owner`, `definitions` and `skipped`.
