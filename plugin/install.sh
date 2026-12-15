@@ -65,46 +65,45 @@ if [ -e "$root/.git" ] || [ -L "$root/.git" ]; then
   done
 fi
 
-# Remove what an install that was killed left, but only what is provably a copy: a file this
-# installer would have made may also be another one's, as bin can point to another volume since.
-# A staging directory that had begun to replace files may hold the only copy of an old file and
-# stays. A run is named by its process id, with -N added when that name was taken. A run with
-# this process id is not this one, which has made nothing yet: in a container the installer can
-# be PID 1 on every retry. One installer per data directory at a time is assumed: two
-# containers that share it, both PID 1, would take each other's staging for a leftover.
+# Remove what an install that was killed left, but only its staging directory and, in today's
+# bin, a new alean that equals the one it unpacked. Anything else it may have left is named,
+# never removed: bin can point to another volume since, where a file of the same name is
+# another installation's. A staging directory that had begun to replace files may hold the only
+# copy of an old file and stays. Nothing here may stop the installation: every step that can
+# fail only says so. A run is named by its process id, with -N added when that name was taken.
+# A run with this process id is not this one, which has made nothing yet: in a container the
+# installer can be PID 1 on every retry. One installer per data directory at a time is
+# assumed: two containers that share it, both PID 1, would take each other's staging for a
+# leftover.
 for old in "$data"/.bundle-*; do
   [ -d "$old" ] || continue
   id=${old##*/.bundle-}
   pid=${id%%-*}
-  case $pid in '' | *[!0-9]*) continue ;; esac
+  case $pid in '' | 0* | *[!0-9]*) continue ;; esac
   n=${id#"$pid"}
   case $n in '' | -[1-9] | -[1-9][0-9] | -100) ;; *) continue ;; esac
   [ "$pid" = $$ ] || ! kill -0 "$pid" 2>/dev/null || continue
-  # The bin it wrote to, recorded with a trailing bar so that no trailing newline is lost.
-  was=
-  if [ -f "$old/bin" ]; then
-    was=$(cat "$old/bin")
-    was=${was%?|}
+  f=$data/bin/.alean-$id
+  if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$old/unpack/alean" ] && cmp -s "$f" "$old/unpack/alean"; then
+    rm -f "$f" 2>/dev/null || say "could not remove $f, left by a stopped installation; it stays"
+  elif [ -e "$f" ] || [ -h "$f" ]; then
+    say "$f could not be shown to be a copy left by a stopped installation; it stays"
   fi
-  # The new alean it put in bin, there or in today's bin: removed when it is the one it
-  # unpacked, as that is a copy.
-  for f in "$data/bin/.alean-$id" ${was:+"$was/.alean-$id"}; do
-    if [ -f "$f" ] && [ ! -h "$f" ] && [ -f "$old/unpack/alean" ] && cmp -s "$f" "$old/unpack/alean"; then
-      rm -f "$f"
-    elif [ -e "$f" ] || [ -h "$f" ]; then
-      say "$f is not the alean a stopped installation unpacked; it stays"
-    fi
-  done
-  # Its copy of the old alean is never removed here: a file of that name may be the only copy
-  # of another installation's old alean, as bin may point to another volume since.
-  if [ -n "$was" ] && [ ! -e "$old/new-alean" ] &&
-    { [ -e "$was/.alean-old-$id" ] || [ -h "$was/.alean-old-$id" ]; }; then
-    say "$was/.alean-old-$id may be the old alean that a stopped installation kept; it stays"
+  # The bin it wrote to, recorded with a trailing bar so that no trailing newline is lost. What
+  # is there is only named.
+  if [ -f "$old/bin" ] && was=$(cat "$old/bin" 2>/dev/null); then
+    was=${was%?|}
+    for f in "$was/.alean-$id" "$was/.alean-old-$id"; do
+      [ "$f" != "$data/bin/.alean-$id" ] || [ ! -e "$f" ] || continue
+      if [ -e "$f" ] || [ -h "$f" ]; then
+        say "$f may be a file a stopped installation left; it stays"
+      fi
+    done
   fi
   if [ -e "$old/placing" ]; then
     say "$old holds files of an installation that stopped halfway; remove it when you do not need them"
   else
-    rm -rf "$old"
+    rm -rf "$old" 2>/dev/null || say "could not remove all of $old, left by a stopped installation"
   fi
 done
 

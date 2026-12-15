@@ -255,7 +255,7 @@ cp "$data/.bundle-$dead/unpack/alean" "$data/bin/.alean-$dead"
 cp "$data/bin/alean" "$data/bin/.alean-old-$dead"
 if install_ "$work/dist/good3.tar.gz" && [ ! -e "$data/.bundle-$dead" ] &&
   [ ! -e "$data/bin/.alean-$dead" ] && [ -e "$data/bin/.alean-old-$dead" ] &&
-  grep -q "/.alean-old-$dead may be the old alean" "$work/out"; then
+  grep -q "/.alean-old-$dead may be a file" "$work/out"; then
   check "leftovers of a killed run" ok
 else check "leftovers of a killed run" no; fi
 rm -f "$data/bin/.alean-old-$dead"
@@ -273,8 +273,8 @@ else check "sweep keeps files it did not make" no; fi
 rm -f "$data/bin/.alean-$dead" "$data/bin/.alean-old-$dead"
 
 # A run that stopped halfway while bin pointed elsewhere: its copy of the old alean is named
-# where it is, and the file of that name in today's bin is left alone and not named. The new
-# alean it had put in that bin is a copy of the one it unpacked and goes.
+# where it is, and the file of that name in today's bin is left alone and not named. In that
+# bin the sweep only names what it finds, also the new alean it had put there.
 leftover
 : >"$data/.bundle-$dead/placing"
 mkdir -p "$work/bin-then"
@@ -282,7 +282,8 @@ mkdir -p "$work/bin-then"
 printf 'old alean bytes\n' >"$work/bin-then/.alean-old-$dead"
 printf 'unrelated\n' >"$data/bin/.alean-old-$dead"
 cp "$data/.bundle-$dead/unpack/alean" "$work/bin-then/.alean-$dead"
-if install_ "$work/dist/good3.tar.gz" && [ ! -e "$work/bin-then/.alean-$dead" ] &&
+if install_ "$work/dist/good3.tar.gz" && [ -e "$work/bin-then/.alean-$dead" ] &&
+  grep -q "bin-then/.alean-$dead may be" "$work/out" &&
   grep -q "$(cd -P "$work/bin-then" && pwd -P)/.alean-old-$dead may be" "$work/out" &&
   ! grep -q "$data/bin/.alean-old-$dead" "$work/out" &&
   [ "$(cat "$work/bin-then/.alean-old-$dead")" = 'old alean bytes' ] &&
@@ -290,12 +291,38 @@ if install_ "$work/dist/good3.tar.gz" && [ ! -e "$work/bin-then/.alean-$dead" ] 
   check "halfway run with bin repointed since" ok
 else check "halfway run with bin repointed since" no; fi
 rm -rf "$data/.bundle-$dead"
-rm -f "$data/bin/.alean-old-$dead"
+rm -f "$data/bin/.alean-old-$dead" "$work/bin-then/.alean-$dead"
+
+# Nothing the sweep does may stop the installation: a removal there that fails is only named,
+# and the run installs under a fresh name. A run with this process id left a pending alean.
+cat >"$work/stopbin/rm" <<'EOS'
+#!/bin/sh
+for f do :; done
+case "$f" in */bin/.alean-*-*) ;; */bin/.alean-[0-9]*) echo "rm: read-only file system" >&2; exit 1 ;; esac
+exec /bin/rm "$@"
+EOS
+chmod 755 "$work/stopbin/rm"
+# shellcheck disable=SC2016,SC2031 # expanded by the inner shell, whose $$ is the installer's
+sweep_fails() {
+  XDG_DATA_HOME=$work/xdg D=$data I=$installer PATH=$work/stopbin:$PATH "$shell" -c '
+    mkdir -p "$D/.bundle-$$/unpack"
+    printf "unpacked\n" >"$D/.bundle-$$/unpack/alean"
+    cp "$D/.bundle-$$/unpack/alean" "$D/bin/.alean-$$"
+    echo "$$" >"$D/pid"
+    exec "$0" "$I" "$1"' "$shell" "$1" >"$work/out" 2>&1
+}
+if sweep_fails "$work/dist/good3.tar.gz" && grep -q 'build 3' "$data/bin/alean" &&
+  [ -e "$data/bin/.alean-$(cat "$data/pid")" ] && grep -q 'could not remove' "$work/out" &&
+  [ ! -e "$data/.bundle-$(cat "$data/pid")" ] && [ ! -e "$data/.bundle-$(cat "$data/pid")-1" ]; then
+  check "a removal that fails in the sweep stops nothing" ok
+else check "a removal that fails in the sweep stops nothing" no; fi
+rm "$work/stopbin/rm"
+rm -f "$data/bin/.alean-$(cat "$data/pid")" "$data/pid"
 
 # A retry with the process id of a run that was killed halfway, as PID 1 in a container: it
 # installs under a fresh name and names the kept copies.
 make_archive good4 4
-# shellcheck disable=SC2016 # expanded by the inner shell, whose $$ is the installer's
+# shellcheck disable=SC2016,SC2031 # expanded by the inner shell, whose $$ is the installer's
 retry_same_pid() {
   XDG_DATA_HOME=$work/xdg D=$data I=$installer "$shell" -c '
     mkdir -p "$D/.bundle-$$/old"
