@@ -133,14 +133,8 @@ if [ "${ALEAN_LAUNCHER_ACTIVE+x}" != x ]; then
   fi
 fi
 
-if [ -z "$binary" ]; then
-  if [ "${1:-}" = hook ]; then
-    if [ "${2:-}" = session-start ]; then
-      printf '%s\n' '{"systemMessage":"alean is not installed. Ask for `alean version` to be run; it prints the install command."}'
-    fi
-    exit 0
-  fi
-  # In single quotes, each one in the path as '\'', so that the command can be pasted.
+# The install command, pasted into a shell: the path in single quotes, each one in it as '\''.
+install_command() {
   quoted='' rest=$plugin_dir/install.sh
   while :; do
     case $rest in
@@ -148,13 +142,81 @@ if [ -z "$binary" ]; then
       *) break ;;
     esac
   done
-  printf "alean is not installed. Run: sh '%s'\n" "$quoted$rest" >&2
+  install_command="sh '$quoted$rest'"
+}
+
+# Sets $replaced: $1 with every $2 in it replaced by $3.
+replace_all() {
+  replaced='' rest=$1
+  while :; do
+    case $rest in
+      *"$2"*) replaced=$replaced${rest%%"$2"*}$3; rest=${rest#*"$2"} ;;
+      *) break ;;
+    esac
+  done
+  replaced=$replaced$rest
+}
+
+# Sets $notice to a JSON member "systemMessage" when the binary and this plugin differ in
+# version, else to nothing. One process: `alean version`. Nothing is fetched.
+version_notice() {
+  notice=
+  manifest=$plugin_dir/.claude-plugin/plugin.json
+  [ -f "$manifest" ] && [ -r "$manifest" ] || return 0
+  plugin_version=
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      *'"version"'*)
+        line=${line#*'"version"'}
+        line=${line#*'"'}
+        plugin_version=${line%%'"'*}
+        break
+        ;;
+    esac
+  done <"$manifest"
+  binary_version=$("$binary" version 2>/dev/null) || return 0
+  case $binary_version in
+    "alean "*) binary_version=${binary_version#alean } ;;
+    *) return 0 ;;
+  esac
+  [ -n "$plugin_version" ] && [ "$binary_version" != "$plugin_version" ] || return 0
+  install_command
+  text="alean $binary_version is installed, but the alean plugin is version $plugin_version. To install alean $plugin_version, run: $install_command"
+  # shellcheck disable=SC1003 # a backslash, not an escaped quote
+  replace_all "$text" '\' '\\'
+  replace_all "$replaced" '"' '\"'
+  replace_all "$replaced" '
+' '\n'
+  replace_all "$replaced" '	' '\t'
+  case $replaced in *[[:cntrl:]]*) return 0 ;; esac
+  notice="\"systemMessage\":\"$replaced\""
+}
+
+if [ -z "$binary" ]; then
+  if [ "${1:-}" = hook ]; then
+    if [ "${2:-}" = session-start ]; then
+      printf '%s\n' '{"systemMessage":"alean is not installed. Ask for `alean version` to be run; it prints the install command."}'
+    fi
+    exit 0
+  fi
+  install_command
+  printf 'alean is not installed. Run: %s\n' "$install_command" >&2
   exit 3
 fi
 
 export ALEAN_LAUNCHER_ACTIVE=1
 if [ "${1:-}" = hook ]; then
   if output=$("$binary" "$@" 2>/dev/null); then
+    # At session start only, a notice when the binary and this plugin differ in version,
+    # added to the one-line answer. Equal versions leave the answer as it is.
+    notice=
+    [ "${2:-}" != session-start ] || version_notice
+    if [ -n "$notice" ]; then
+      case $output in
+        '') output="{$notice}" ;;
+        '{'*'}') output="${output%?},$notice}" ;;
+      esac
+    fi
     [ -z "$output" ] || printf '%s\n' "$output"
   fi
   exit 0
