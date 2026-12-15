@@ -31,7 +31,7 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `root` | Always | Repository top directory, or starting directory before discovery |
 | `head` | Always | Full commit ID, or `null` if unborn or unresolved |
 | `engine` | Always | `"native <version>"` with the alean version |
-| `base` | `pr-context` once the change set is available | Full merge-base ID, retained on a late failure |
+| `base` | Always on known `pr-context` answers, optional on unknown ones | Full merge-base commit ID |
 | `symbols` | Known | Array of matching definitions or file scopes |
 | `symbols[].path` | Each row | Repository-relative path |
 | `symbols[].line` | Each row | First line, 1 for file scope |
@@ -64,6 +64,13 @@ lines since the merge base. The zero-context diff uses `-M100%`. Edited
 renames count as new files. Exact renames, mode-only changes, deletions and
 edits outside definitions contribute no rows. Nested spans can both match.
 There is no page or output limit for this query.
+
+Plain `pr-context` records `base` after listing the changed paths and keeps
+it if reading a source file then fails. With `--changed-lines`, the reader
+records `base` only after it finishes selecting definitions. A missing
+required blob, malformed diff or timeout during that work yields `unknown`
+without `base`, even if Git found the merge base. Both modes keep a recorded
+`base` if the final deadline check fails.
 
 The reader supports Rust, TypeScript, JavaScript, Python and Go. It skips
 non-regular files, invalid UTF-8 paths or content, files over 8 MiB and

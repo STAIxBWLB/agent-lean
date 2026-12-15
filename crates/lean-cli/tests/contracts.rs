@@ -114,6 +114,7 @@ fn json_contracts() {
             .output()
             .unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
     git(&["init", "-q"]);
     let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
@@ -145,19 +146,18 @@ fn json_contracts() {
     run(&["facts", "callers", "missing"], "unknown", 3);
     let callees = run(&["facts", "callees", "run", "--in", "main.rs"], "known", 0);
     assert_eq!(callees["omitted"][0]["name"], "shared");
-    run(&["facts", "pr-context", "HEAD^"], "known", 0);
-    run(
-        &[
-            "facts",
-            "pr-context",
-            "HEAD^",
-            "--rev",
-            "HEAD",
-            "--changed-lines",
-        ],
-        "known",
-        0,
-    );
+    let plain = ["facts", "pr-context", "HEAD^", "--rev", "HEAD"];
+    let scoped = [
+        "facts",
+        "pr-context",
+        "HEAD^",
+        "--rev",
+        "HEAD",
+        "--changed-lines",
+    ];
+    let base = git(&["rev-parse", "HEAD^"]);
+    assert_eq!(run(&plain, "known", 0)["base"], base);
+    assert_eq!(run(&scoped, "known", 0)["base"], base);
     run(&["delta", "HEAD^..HEAD", "--json"], "known", 0);
     run(&["delta", "HEAD^..HEAD", "--quality", "--json"], "known", 3);
     run(&["delta", "missing..HEAD", "--json"], "unknown", 3);
@@ -173,6 +173,21 @@ fn json_contracts() {
     let debt = run(&["debt", "--json", "--age"], "known", 0);
     assert!(debt["markers"][0]["age"].is_object());
     assert_eq!(debt["age_unknown"][0]["reason"], "uncommitted");
+
+    // The merge base and paths still resolve, but reading the changed source fails.
+    let blob = git(&["rev-parse", "HEAD:main.rs"]);
+    fs::remove_file(root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    assert_eq!(run(&plain, "unknown", 3)["base"], base);
+    let failed = run(&scoped, "unknown", 3);
+    assert_eq!(failed["query"]["scope"], "changed-lines");
+    assert_eq!(failed["head"], git(&["rev-parse", "HEAD"]));
+    assert!(
+        failed["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("git-failed:")
+    );
+    assert!(failed.get("base").is_none());
 
     for fixture in [
         include_str!("fixtures/debt.json"),
