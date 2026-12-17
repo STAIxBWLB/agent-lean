@@ -365,27 +365,34 @@ fn no_transport(c: &mut Command) -> &mut Command {
 const USER_CONFIG_ENV: [&str; 3] = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
 
 /// `safe.directory=<value>` for each entry of the system and global scopes, read once per process
-/// from the user's files. As in git's own ownership check, no repository is open during the read,
-/// so a conditional include (`includeIf "gitdir:..."`) for the current repository adds nothing,
-/// and a repository's own entries never count. A relative location of the user's files still
-/// names a file below the current directory. When the read fails, as with an unreadable include,
-/// or the current directory is unknown, there are none.
+/// from the user's files. As in git's own ownership check, no repository is open during the read:
+/// it runs at `/`, so a conditional include (`includeIf "gitdir:..."`) for the current repository
+/// adds nothing, and a repository's own entries never count. A relative `GIT_CONFIG_GLOBAL` or
+/// `GIT_CONFIG_SYSTEM` still names a file below the current directory. There are none when the
+/// read fails (an unreadable include), when the current directory is unknown, when `HOME` or
+/// `XDG_CONFIG_HOME` is relative (git would expand `~` in a value against another directory), or
+/// when `/` is itself in a repository.
 fn safe_directories() -> &'static [OsString] {
     static SAFE: OnceLock<Vec<OsString>> = OnceLock::new();
     SAFE.get_or_init(|| {
+        let relative =
+            |k: &str| std::env::var_os(k).filter(|v| !v.is_empty() && Path::new(v).is_relative());
+        let root_is_repository = ["/.git", "/HEAD"]
+            .iter()
+            .any(|p| Path::new(p).symlink_metadata().is_ok());
         let Ok(cwd) = std::env::current_dir() else {
             return Vec::new();
         };
+        if root_is_repository
+            || ["HOME", "XDG_CONFIG_HOME"]
+                .iter()
+                .any(|k| relative(k).is_some())
+        {
+            return Vec::new();
+        }
         let mut c = Command::new("git");
-        for k in [
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_SYSTEM",
-            "HOME",
-            "XDG_CONFIG_HOME",
-        ] {
-            let relative =
-                std::env::var_os(k).filter(|v| !v.is_empty() && Path::new(v).is_relative());
-            if let Some(v) = relative {
+        for k in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
+            if let Some(v) = relative(k) {
                 c.env(k, cwd.join(v));
             }
         }

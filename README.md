@@ -210,8 +210,8 @@ work tree nor the user's git configuration changes the result: the diff and the
 blob reads run in a scratch git directory that borrows only the repository's
 objects, so no configuration, gitattributes file, replace ref or promisor fetch
 applies. The `rev-parse` that resolves the range also runs without replace refs,
-a legacy graft file or lazy fetch. Like every git call of `debt`, `delta` and
-`facts`, it runs without the system and global git configuration and without
+a legacy graft file or lazy fetch. Like every git call alean makes itself in
+`debt`, `delta` and `facts`, it runs without the system and global git configuration and without
 configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`),
 so an unreadable file or include there changes nothing. Only the
 `safe.directory` entries of the system and global scopes pass on, read once per
@@ -219,7 +219,11 @@ run with `git config`, so a repository git opens for the user still opens; when
 that read fails there are none. They pass on as `-c safe.directory=...`, which
 git honors from 2.38. A git from 2.35.2 to 2.37, or one with the ownership check
 backported, ignores them, so a repository owned by another user fails that
-check; a git without the check opens it. Every call runs with an empty protocol allow
+check; a git without the check opens it. No entries pass on when `HOME` or `XDG_CONFIG_HOME`
+is relative or `/` is itself in a repository. Since `HOME` points away from the
+user's files, a repository setting that names a file under `~` (such as
+`blame.ignoreRevsFile` for `debt --age`) finds none. The engine that `--quality` runs on a
+cache miss starts git itself and still sees the user's configuration (#69). Every call runs with an empty protocol allow
 list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote. A manifest
 or code file that is a symlink or submodule on one side is listed as `unread`.
 An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form

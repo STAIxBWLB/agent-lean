@@ -224,6 +224,12 @@ fn only_the_safe_directory_entries_pass_on() {
         &range,
         &[OTHER, ("GIT_CONFIG_GLOBAL", ".git/alean-global")],
     );
+    // A relative HOME would make git expand `~` in a value against another directory: no entries.
+    let relative_home = [OTHER, ("GIT_CONFIG_GLOBAL", global), ("HOME", ".")];
+    for (code, _, v) in runs(&d.0, &range, &relative_home) {
+        assert_eq!(code, Some(3), "{v}");
+        assert_dubious(&v);
+    }
     // An entry of the repository's own configuration does not count, as in git.
     git(&d.0, &["config", "safe.directory", "*"]);
     for (code, _, v) in runs(&d.0, &range, &[OTHER]) {
