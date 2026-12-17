@@ -168,9 +168,17 @@ pub fn git_reason(stderr: &str) -> String {
         .to_string()
 }
 
-/// git's other lines, such as the remedy it suggests.
+/// What to do about a repository owned by another user.
+pub const OWNER_NOTE: &str = "alean reads no safe.directory exception (#70): run it as the \
+owner of the repository, or in a clone of your own";
+
+/// git's other lines, such as the remedy it suggests. For a repository owned by another user,
+/// git's remedy (a `safe.directory` exception) does not reach alean, so alean names its own.
 pub(crate) fn git_notes(stderr: &str) -> Vec<String> {
     let reason = git_reason(stderr);
+    if reason.contains("dubious ownership") || reason.contains("unsafe repository") {
+        return vec![OWNER_NOTE.to_string()];
+    }
     stderr
         .lines()
         .map(str::trim)

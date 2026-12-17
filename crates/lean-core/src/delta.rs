@@ -1028,6 +1028,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn git_before_2_32_finds_no_global_file() {
+        let c = local_git(Path::new("."));
+        let env: BTreeMap<_, _> = c.get_envs().collect();
+        for k in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+        ] {
+            let v = env.get(std::ffi::OsStr::new(k)).copied().flatten();
+            assert_eq!(v, Some(std::ffi::OsStr::new(NULL_DEVICE)), "{k}");
+        }
+    }
+
+    #[test]
     fn ranges() {
         assert_eq!(
             parse_range("a..b").unwrap(),

@@ -106,9 +106,12 @@ fn assert_known(dir: &Path, range: &str, env: &[(&str, &str)]) {
     }
 }
 
+/// Refused for its owner: git 2.36 and later say "dubious ownership", 2.35.2 to 2.35.x
+/// "unsafe repository".
 fn assert_dubious(v: &Value) {
+    let reason = v["reason"].as_str().unwrap();
     assert!(
-        v["reason"].as_str().unwrap().contains("dubious ownership"),
+        reason.contains("dubious ownership") || reason.contains("unsafe repository"),
         "{v}"
     );
 }
@@ -226,6 +229,13 @@ fn no_entry_of_the_users_configuration_trusts_another_owner() {
             assert_eq!(code, Some(3), "{env:?}: {v}");
             assert_dubious(&v);
         }
+    }
+    // git's remedy, a global exception, does not reach alean; its own note says what does.
+    for args in [&["delta", range.as_str()][..], &["debt"]] {
+        let out = alean(&d.0, args, &[OTHER, ("GIT_CONFIG_GLOBAL", global)]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(lean_core::OWNER_NOTE), "{args:?}: {err}");
+        assert!(!err.contains("--global"), "{args:?}: {err}");
     }
 }
 

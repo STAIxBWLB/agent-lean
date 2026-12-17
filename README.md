@@ -214,10 +214,12 @@ a legacy graft file or lazy fetch. Like every git call alean makes itself in
 `debt`, `delta` and `facts`, it runs without the system and global git configuration and without
 configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`),
 so an unreadable file or include there changes nothing. None of its
-`safe.directory` entries pass on, so a repository owned by another user fails
-git's ownership check and the command reports `unknown` (#70). A bare repository
-is used only when named (`safe.bareRepository=explicit`, git 2.38 and later), so
-discovery never opens one found inside a work tree. Since `HOME` points away from the
+`safe.directory` entries pass on (#70): on a git with the ownership check (2.35.2
+and later, or one with it backported) a repository owned by another user that git
+finds by discovery fails the check, and the command reports `unknown`; a git
+without the check, or a repository named through `GIT_DIR`, skips it. From git
+2.38 a bare repository is used only when named (`safe.bareRepository=explicit`),
+so discovery never opens one found inside a work tree. Since `HOME` points away from the
 user's files, a repository setting that names a file under `~` (such as
 `blame.ignoreRevsFile` for `debt --age`) finds none. The engine that `--quality` runs on a
 cache miss starts git itself and still sees the user's configuration (#69). Every call runs with an empty protocol allow
