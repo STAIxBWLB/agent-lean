@@ -19,7 +19,8 @@ impl Dir {
     fn new(name: &str) -> Self {
         let p = std::env::temp_dir().join(format!("alean-config-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        // A fresh directory only: never adopt one, or a link, that is already there.
+        fs::create_dir(&p).unwrap();
         Dir(p.canonicalize().unwrap())
     }
 }
@@ -230,6 +231,27 @@ fn only_the_safe_directory_entries_pass_on() {
         assert_eq!(code, Some(3), "{v}");
         assert_dubious(&v);
     }
+    // Nor does a system entry come back through git's own ownership check when none pass on.
+    let system = home.0.join("system");
+    fs::write(&system, "[safe]\n\tdirectory = *\n").unwrap();
+    let system = system.to_str().unwrap();
+    // The test environment sets GIT_CONFIG_NOSYSTEM; the user's would not.
+    let with_system = [
+        OTHER,
+        ("GIT_CONFIG_NOSYSTEM", "0"),
+        ("GIT_CONFIG_SYSTEM", system),
+    ];
+    let dropped = [
+        with_system[0],
+        with_system[1],
+        with_system[2],
+        ("HOME", "."),
+    ];
+    for (code, _, v) in runs(&d.0, &range, &dropped) {
+        assert_eq!(code, Some(3), "{v}");
+        assert_dubious(&v);
+    }
+    assert_known(&d.0, &range, &with_system);
     // An entry of the repository's own configuration does not count, as in git.
     git(&d.0, &["config", "safe.directory", "*"]);
     for (code, _, v) in runs(&d.0, &range, &[OTHER]) {

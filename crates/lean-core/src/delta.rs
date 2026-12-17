@@ -341,6 +341,8 @@ pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
         c.env_remove(k);
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1")
+        // git 2.38 reads the system file for its ownership check despite GIT_CONFIG_NOSYSTEM.
+        .env("GIT_CONFIG_SYSTEM", NULL_DEVICE)
         .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
         // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
         // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
@@ -371,15 +373,15 @@ const USER_CONFIG_ENV: [&str; 3] = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_
 /// `GIT_CONFIG_SYSTEM` still names a file below the current directory. There are none when the
 /// read fails (an unreadable include), when the current directory is unknown, when `HOME` or
 /// `XDG_CONFIG_HOME` is relative (git would expand `~` in a value against another directory), or
-/// when `/` is itself in a repository.
+/// when `/` may itself be a repository (`/.git`, or `/HEAD`, `/objects` and `/refs`).
 fn safe_directories() -> &'static [OsString] {
     static SAFE: OnceLock<Vec<OsString>> = OnceLock::new();
     SAFE.get_or_init(|| {
         let relative =
             |k: &str| std::env::var_os(k).filter(|v| !v.is_empty() && Path::new(v).is_relative());
-        let root_is_repository = ["/.git", "/HEAD"]
-            .iter()
-            .any(|p| Path::new(p).symlink_metadata().is_ok());
+        let exists = |p: &str| Path::new(p).symlink_metadata().is_ok();
+        let root_is_repository =
+            exists("/.git") || ["/HEAD", "/objects", "/refs"].iter().all(|p| exists(p));
         let Ok(cwd) = std::env::current_dir() else {
             return Vec::new();
         };

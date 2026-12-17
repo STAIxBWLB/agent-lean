@@ -219,8 +219,10 @@ run with `git config`, so a repository git opens for the user still opens; when
 that read fails there are none. They pass on as `-c safe.directory=...`, which
 git honors from 2.38. A git from 2.35.2 to 2.37, or one with the ownership check
 backported, ignores them, so a repository owned by another user fails that
-check; a git without the check opens it. No entries pass on when `HOME` or `XDG_CONFIG_HOME`
-is relative or `/` is itself in a repository. Since `HOME` points away from the
+check; a git without the check opens it. git 2.38 reads no includes for its own check, so
+there an entry or reset from an include can differ from what alean passes on. No
+entries pass on when `HOME` or `XDG_CONFIG_HOME` is relative or `/` may itself be
+a repository (`/.git`, or `/HEAD`, `/objects` and `/refs`). Since `HOME` points away from the
 user's files, a repository setting that names a file under `~` (such as
 `blame.ignoreRevsFile` for `debt --age`) finds none. The engine that `--quality` runs on a
 cache miss starts git itself and still sees the user's configuration (#69). Every call runs with an empty protocol allow
