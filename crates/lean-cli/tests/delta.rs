@@ -303,6 +303,41 @@ fn a_missed_search_that_quotes_a_failure_is_an_unknown_revision() {
 }
 
 #[test]
+fn a_miss_keeps_git_s_cause_and_a_path_keeps_its_bytes() {
+    let (d, _, _) = fixture("odd-paths");
+    // A detached HEAD has no upstream: git's line says why.
+    git(&d.0, &["checkout", "-q", "--detach"]);
+    let out = alean(&d.0, &["delta", "@{upstream}..HEAD", "--json"]);
+    assert_eq!(json(&out)["reason"], "unknown-revision: @{upstream}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("branch"), "{err}");
+    // Linked work trees with a newline in the path, and one that ends in a carriage return
+    // next to one that does not.
+    let wts = Dir::new("odd-paths-wt");
+    fs::create_dir(wts.0.join("c")).unwrap();
+    for leaf in ["a\nb", "c\r"] {
+        let wt = wts.0.join(leaf);
+        git(
+            &d.0,
+            &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+        );
+        for (range, side) in [("HEAD..missing-ref", "missing-ref"), ("nope..HEAD", "nope")] {
+            let out = alean(&wt, &["delta", range, "--json"]);
+            assert_eq!(
+                json(&out)["reason"],
+                format!("unknown-revision: {side}"),
+                "{leaf:?}"
+            );
+        }
+    }
+    let wt = wts.0.join("c\r");
+    let out = alean(&wt, &["delta", "HEAD~1..HEAD", "--json"]);
+    let v = json(&out);
+    assert_eq!(v["status"], "known", "{out:?}");
+    assert_eq!(v["root"], wt.to_str().unwrap(), "{out:?}");
+}
+
+#[test]
 fn an_empty_side_is_head() {
     let (d, base, head) = fixture("empty-side");
     let full = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);

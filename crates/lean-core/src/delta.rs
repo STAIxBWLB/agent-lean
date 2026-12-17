@@ -811,23 +811,34 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         Ok(r) => r,
     };
     let text = String::from_utf8_lossy(&parsed);
-    let lines: Vec<&str> = text.lines().collect();
+    // Records end at LF alone: a path may hold a carriage return, which `lines` would drop.
+    let lines: Vec<&str> = match text.strip_suffix('\n') {
+        Some(t) => t.split('\n').collect(),
+        None if text.is_empty() => Vec::new(),
+        None => text.split('\n').collect(),
+    };
     // git prints the repository's three lines and `--end-of-options` before it reads a revision,
-    // so a failure after them is a revision's, named by how many revisions it printed. git's
-    // message is not read for it: git may change or cut the quoted revision, and a search can
-    // quote any message (#71).
-    let found = lines.get(3) == Some(&"--end-of-options");
+    // so a failure after them is a revision's, named by how many revisions it printed after the
+    // marker, counted from the end since a path may hold a newline. git's message is not read
+    // for it: git may change or cut the quoted revision, and a search can quote any message
+    // (#71).
+    let marker = lines.iter().rposition(|l| *l == "--end-of-options");
     if !ok {
-        if found && (lines.len() == 4 || lines.len() == 5) {
-            let which = if lines.len() == 4 {
+        if let Some(m) = marker.filter(|m| *m >= 3 && lines.len() - m <= 2) {
+            let which = if lines.len() - m == 1 {
                 &range.base
             } else {
                 &range.head
             };
-            // git's other lines name the cause, such as an ambiguous short id and its
-            // candidates.
+            // git's lines name the cause, such as an ambiguous short id and its candidates, or
+            // a HEAD that is on no branch.
             let mut u = empty.unknown(format!("unknown-revision: {which}"));
-            u.notes = git_notes(&e);
+            u.notes = e
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
             return u;
         }
         if lines.is_empty() && crate::not_a_work_tree(&e) {
