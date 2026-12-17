@@ -298,8 +298,6 @@ impl Isolated {
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             .env("GIT_GRAFT_FILE", NULL_DEVICE)
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
             .current_dir(&self.root)
             .args(GIT_CONFIG)
             .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
@@ -336,9 +334,10 @@ const NULL_DEVICE: &str = "/dev/null";
 /// from the environment, so neither a setting nor an unreadable file or include there changes an
 /// answer. The repository's own configuration still applies. Only the `safe.directory` entries of
 /// the system and global scopes pass on, in their order, so a repository git opens for the user
-/// still opens.
+/// still opens. A transport policy of the user's configuration goes too, so no git transport is
+/// allowed: a lazy fetch from a promisor remote cannot reach it.
 pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
-    for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
+    for k in USER_CONFIG_ENV {
         c.env_remove(k);
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1")
@@ -346,20 +345,37 @@ pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
         // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
         // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
         .env("HOME", NULL_DEVICE)
-        .env("XDG_CONFIG_HOME", NULL_DEVICE);
+        .env("XDG_CONFIG_HOME", NULL_DEVICE)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
+        // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
+        .env("GIT_ALLOW_PROTOCOL", "");
     for dir in safe_directories() {
         c.arg("-c").arg(dir);
     }
     c
 }
 
+/// Configuration from the environment.
+const USER_CONFIG_ENV: [&str; 3] = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
+
 /// `safe.directory=<value>` for each entry of the system and global scopes, read once per process
-/// with the user's own configuration. A repository's own entries never count (git ignores them
-/// too). When the read fails, as with an unreadable include, there are none.
+/// from the user's files. As in git's own ownership check, no repository is open during the read,
+/// so a conditional include (`includeIf "gitdir:..."`) for the current repository adds nothing,
+/// and a repository's own entries never count. When the read fails, as with an unreadable
+/// include, there are none.
 fn safe_directories() -> &'static [OsString] {
     static SAFE: OnceLock<Vec<OsString>> = OnceLock::new();
     SAFE.get_or_init(|| {
-        let out = Command::new("git")
+        let mut c = Command::new("git");
+        for k in USER_CONFIG_ENV
+            .iter()
+            .chain(&["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"])
+        {
+            c.env_remove(k);
+        }
+        let out = c
+            .current_dir("/")
             .env("LC_ALL", "C")
             .args(["config", "--show-scope", "--includes", "--type=path"])
             .args(["--get-all", "-z", "safe.directory"])
@@ -399,16 +415,12 @@ pub fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// git in the user's repository: no lazy fetch from a promisor remote, no replace refs and no
-/// user configuration, so it answers from the local, committed history only.
+/// git in the user's repository: no replace refs and no user configuration (and so no lazy fetch
+/// from a promisor remote), so it answers from the local, committed history only.
 pub fn local_git(dir: &Path) -> Command {
     let mut c = Command::new("git");
     without_user_config(&mut c)
         .env("LC_ALL", "C")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
-        // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
-        .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_GRAFT_FILE", NULL_DEVICE)
         .env_remove("GIT_REPLACE_REF_BASE")

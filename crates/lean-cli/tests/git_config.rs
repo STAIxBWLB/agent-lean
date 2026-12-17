@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use serde_json::Value;
+
 mod common;
 use common::{command, git_only_path};
 
@@ -69,8 +71,8 @@ fn alean(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     c.output().unwrap()
 }
 
-/// Each command with `env`: its exit code and its JSON.
-fn runs(dir: &Path, range: &str, env: &[(&str, &str)]) -> Vec<(Option<i32>, serde_json::Value)> {
+/// Each command with `env`: its exit code, its output and its JSON.
+fn runs(dir: &Path, range: &str, env: &[(&str, &str)]) -> Vec<(Option<i32>, Vec<u8>, Value)> {
     let commands: [&[&str]; 3] = [
         &["delta", range, "--json"],
         &["debt", "--json"],
@@ -82,16 +84,38 @@ fn runs(dir: &Path, range: &str, env: &[(&str, &str)]) -> Vec<(Option<i32>, serd
             let out = alean(dir, args, env);
             let v =
                 serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{args:?}: {out:?}"));
-            (out.status.code(), v)
+            (out.status.code(), out.stdout, v)
         })
         .collect()
 }
 
 fn assert_known(dir: &Path, range: &str, env: &[(&str, &str)]) {
-    for (code, v) in runs(dir, range, env) {
+    for (code, _, v) in runs(dir, range, env) {
         assert_eq!(code, Some(0), "{v}");
         assert_eq!(v["status"], "known", "{v}");
     }
+}
+
+fn assert_dubious(v: &Value) {
+    assert!(
+        v["reason"].as_str().unwrap().contains("dubious ownership"),
+        "{v}"
+    );
+}
+
+/// git's own test switch makes a repository count as another user's; a git before 2.36
+/// ignores it.
+const OTHER: (&str, &str) = ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+
+fn switch_works(dir: &Path) -> bool {
+    let out = command("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .env(OTHER.0, OTHER.1)
+        .output()
+        .unwrap();
+    !out.status.success()
 }
 
 /// A file nobody but root can read; `None` when this process reads it anyway.
@@ -146,45 +170,116 @@ fn a_global_setting_or_one_from_the_environment_changes_nothing() {
         vec![("GIT_CONFIG_PARAMETERS", "'core.abbrev'='bogus'")],
     ] {
         assert_known(&d.0, &range, &env);
-        assert_eq!(runs(&d.0, &range, &env), plain);
+        assert_eq!(runs(&d.0, &range, &env), plain, "output bytes differ");
     }
 }
 
 #[test]
 fn only_the_safe_directory_entries_pass_on() {
     let (d, range) = fixture("safe");
+    if !switch_works(&d.0) {
+        eprintln!("skipped: this git ignores {}", OTHER.0);
+        return;
+    }
     let home = Dir::new("safe-home");
     let global = home.0.join("global");
-    // git's own test switch: the repository counts as another user's.
-    let other = ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-    fs::write(&global, "[core]\n\tabbrev = bogus\n").unwrap();
-    for (code, v) in runs(
-        &d.0,
-        &range,
-        &[other, ("GIT_CONFIG_GLOBAL", global.to_str().unwrap())],
-    ) {
+    let global = global.to_str().unwrap();
+    fs::write(global, "[core]\n\tabbrev = bogus\n").unwrap();
+    for (code, _, v) in runs(&d.0, &range, &[OTHER, ("GIT_CONFIG_GLOBAL", global)]) {
         assert_eq!(code, Some(3), "{v}");
-        assert!(
-            v["reason"].as_str().unwrap().contains("dubious ownership"),
-            "{v}"
-        );
+        assert_dubious(&v);
     }
     fs::write(
-        &global,
+        global,
         format!(
             "[core]\n\tabbrev = bogus\n[safe]\n\tdirectory = {}\n",
             d.0.display()
         ),
     )
     .unwrap();
-    assert_known(
-        &d.0,
-        &range,
-        &[other, ("GIT_CONFIG_GLOBAL", global.to_str().unwrap())],
-    );
+    assert_known(&d.0, &range, &[OTHER, ("GIT_CONFIG_GLOBAL", global)]);
+    // GIT_CONFIG points `git config` alone at another file; the global entry still counts.
+    let redirected = [
+        OTHER,
+        ("GIT_CONFIG_GLOBAL", global),
+        ("GIT_CONFIG", "/dev/null"),
+    ];
+    assert_known(&d.0, &range, &redirected);
     // An entry of the repository's own configuration does not count, as in git.
     git(&d.0, &["config", "safe.directory", "*"]);
-    for (code, v) in runs(&d.0, &range, &[other]) {
+    for (code, _, v) in runs(&d.0, &range, &[OTHER]) {
         assert_eq!(code, Some(3), "{v}");
+        assert_dubious(&v);
     }
+}
+
+#[test]
+fn a_conditional_include_of_the_current_repository_trusts_no_other() {
+    let (a, _) = fixture("include-a");
+    let (b, _) = fixture("include-b");
+    if !switch_works(&b.0) {
+        eprintln!("skipped: this git ignores {}", OTHER.0);
+        return;
+    }
+    let home = Dir::new("include-home");
+    let inc = home.0.join("inc");
+    fs::write(&inc, "[safe]\n\tdirectory = *\n").unwrap();
+    let global = home.0.join("global");
+    fs::write(
+        &global,
+        format!(
+            "[includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
+            a.0.display(),
+            inc.display()
+        ),
+    )
+    .unwrap();
+    let b_root = b.0.to_str().unwrap();
+    let env = [OTHER, ("GIT_CONFIG_GLOBAL", global.to_str().unwrap())];
+    let out = alean(&a.0, &["facts", "--root", b_root, "at", "a.rs:2"], &env);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_dubious(&v);
+}
+
+#[test]
+fn debt_age_in_a_partial_clone_does_not_fetch() {
+    let (origin, _) = fixture("age-origin");
+    let old = git(&origin.0, &["rev-parse", "HEAD~1:a.rs"]);
+    git(&origin.0, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &origin.0,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let clone = Dir::new("age-clone");
+    let url = format!("file://{}", origin.0.display());
+    git(&clone.0, &["clone", "-q", "--filter=blob:none", &url, "c"]);
+    let c = clone.0.join("c");
+    // Even a repository that allows the file transport explicitly.
+    git(&c, &["config", "protocol.file.allow", "always"]);
+    let present = |id: &str| {
+        command("git")
+            .arg("-C")
+            .arg(&c)
+            .args(["cat-file", "-e", id])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(!present(&old), "the clone holds the old blob");
+    let out = alean(&c, &["debt", "--json", "--age"], &[]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    let unknown = v["age_unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{v}");
+    assert!(
+        unknown[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("blame-failed:"),
+        "{v}"
+    );
+    assert!(!present(&old), "the old blob was fetched");
 }
