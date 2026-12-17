@@ -332,10 +332,16 @@ const NULL_DEVICE: &str = "/dev/null";
 /// entries pass on (#70), so a repository owned by another user fails git's ownership check. A
 /// bare repository is used only when named (`GIT_DIR`), whatever the user set, and a transport
 /// policy of the user's configuration goes too, so no git transport is allowed: a lazy fetch from
-/// a promisor remote cannot reach it.
+/// a promisor remote cannot reach it. No `GIT_TRACE*` variable passes on either: a trace on stderr
+/// quotes the arguments among git's own messages, which alean reads (#71).
 pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
     for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
         c.env_remove(k);
+    }
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_TRACE") {
+            c.env_remove(k);
+        }
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1")
         // git 2.38 reads the system file for its ownership check despite GIT_CONFIG_NOSYSTEM.
@@ -379,13 +385,12 @@ pub fn local_git(dir: &Path) -> Command {
     c
 }
 
-fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
+/// The output of `git rev-parse`, stdout also when it failed: it prints each answer before it
+/// reads the next argument.
+fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<(bool, Vec<u8>, String)> {
     let out = local_git(dir).args(GIT_CONFIG).args(args).output()?;
-    Ok(if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    })
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Ok((out.status.success(), out.stdout, err))
 }
 
 /// One entry of `git diff --raw`.
@@ -785,8 +790,9 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
     let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone());
     let base_rev = format!("{}^{{commit}}", range.base);
     let head_rev = format!("{}^{{commit}}", range.head);
-    // `--end-of-options` keeps a revision that starts with `-` from reading as an option.
-    let parsed = match rev_parse(
+    // `--end-of-options` keeps a revision that starts with `-` from reading as an option, and
+    // the final `--` an unresolved one with a wildcard from reading as a path.
+    let (ok, parsed, e) = match rev_parse(
         cwd,
         &[
             "rev-parse",
@@ -798,33 +804,49 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             "--end-of-options",
             &base_rev,
             &head_rev,
+            "--",
         ],
     ) {
         Err(_) => return empty.unknown("git-not-found".into()),
-        Ok(Err(e))
-            if e.contains("not a git repository") || e.contains("must be run in a work tree") =>
-        {
-            return empty.unknown("not-a-git-work-tree".into());
-        }
-        Ok(Err(e)) if e.contains("unknown revision") || e.contains("bad revision") => {
-            // git quotes the argument it could not resolve.
-            let which = if e.contains(&format!("'{base_rev}'")) {
+        Ok(r) => r,
+    };
+    let text = String::from_utf8_lossy(&parsed);
+    // Records end at LF alone: a path may hold a carriage return, which `lines` would drop.
+    let lines: Vec<&str> = match text.strip_suffix('\n') {
+        Some(t) => t.split('\n').collect(),
+        None if text.is_empty() => Vec::new(),
+        None => text.split('\n').collect(),
+    };
+    // git prints the repository's three lines and `--end-of-options` before it reads a revision,
+    // so a failure after them is a revision's, named by how many revisions it printed after the
+    // marker, counted from the end since a path may hold a newline. git's message is not read
+    // for it: git may change or cut the quoted revision, and a search can quote any message
+    // (#71).
+    let marker = lines.iter().rposition(|l| *l == "--end-of-options");
+    if !ok {
+        if let Some(m) = marker.filter(|m| *m >= 3 && lines.len() - m <= 2) {
+            let which = if lines.len() - m == 1 {
                 &range.base
             } else {
                 &range.head
             };
-            // git's other lines name the cause, such as an ambiguous short id and its
-            // candidates.
+            // git's lines name the cause, such as an ambiguous short id and its candidates, or
+            // a HEAD that is on no branch.
             let mut u = empty.unknown(format!("unknown-revision: {which}"));
-            u.notes = git_notes(&e);
+            u.notes = e
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
             return u;
         }
-        Ok(Err(e)) => return empty.git_failed(&e),
-        Ok(Ok(out)) => out,
-    };
-    let text = String::from_utf8_lossy(&parsed);
-    let lines: Vec<&str> = text.lines().filter(|l| *l != "--end-of-options").collect();
-    let [root, objects, format, base, head] = lines[..] else {
+        if lines.is_empty() && crate::not_a_work_tree(&e) {
+            return empty.unknown("not-a-git-work-tree".into());
+        }
+        return empty.git_failed(&e);
+    }
+    let [root, objects, format, "--end-of-options", base, head, "--"] = lines[..] else {
         return empty.unknown("git-failed: rev-parse returned unexpected output".into());
     };
     // A negated side (`^X`) resolves to `^<id>`, which `git diff` would read as a reversed range.

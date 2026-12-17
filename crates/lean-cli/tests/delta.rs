@@ -230,6 +230,114 @@ fn a_negated_side_or_a_suffix_name_is_reported_correctly() {
 }
 
 #[test]
+fn a_missed_search_that_quotes_a_failure_is_an_unknown_revision() {
+    let (d, _, _) = fixture("quoted-failure");
+    // git quotes the search in its error; only the start of its fatal line names the failure.
+    for (range, side) in [
+        (
+            "HEAD^{/not a git repository}..HEAD",
+            "HEAD^{/not a git repository}",
+        ),
+        (
+            "HEAD..HEAD^{/this operation must be run in a work tree}",
+            "HEAD^{/this operation must be run in a work tree}",
+        ),
+    ] {
+        let out = alean(&d.0, &["delta", range, "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{range}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["status"], "unknown", "{range}");
+        assert_eq!(v["reason"], format!("unknown-revision: {side}"));
+    }
+    // A search over lines, a wildcard that could read as a path, and git's trace, which quotes
+    // both sides: still the side that missed.
+    let multiline = "HEAD^{/fix\n\nfatal: not a git repository}";
+    let wildcard = "HEAD^{/not a git repository.*}";
+    let mut cases = vec![(format!("{multiline}..HEAD"), multiline, None)];
+    for side in [
+        wildcard,
+        multiline,
+        "HEAD^{/this operation must be run in a work tree}",
+    ] {
+        cases.push((format!("{side}..HEAD"), side, None));
+        cases.push((format!("HEAD..{side}"), side, Some(Path::new("1"))));
+    }
+    for (range, side, trace) in cases {
+        let env: Vec<(&str, &Path)> = trace.map(|t| ("GIT_TRACE", t)).into_iter().collect();
+        let out = alean_env(&d.0, &["delta", &range, "--json"], &env);
+        assert_eq!(out.status.code(), Some(3), "{range}: {out:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["reason"], format!("unknown-revision: {side}"), "{range}");
+    }
+    // A search that git prints changed (a carriage return as `?`), and one that quotes the
+    // other side's whole message: still the side that missed.
+    let crlf = "HEAD^{/fix\r\n\r\nfatal: not a git repository}";
+    let quoting = "HEAD^{/x\nfatal: bad revision 'HEAD^{commit}'\nend}";
+    for side in [crlf, quoting] {
+        for (range, missed) in [
+            (format!("{side}..HEAD"), side),
+            (format!("HEAD..{side}"), side),
+        ] {
+            let out = alean(&d.0, &["delta", &range, "--json"]);
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                v["reason"],
+                format!("unknown-revision: {missed}"),
+                "{range}"
+            );
+        }
+    }
+    // Outside a repository, git's trace of a search that quotes the failure changes nothing.
+    let outside = Dir::new("quoted-failure-outside");
+    let range = "HEAD..HEAD^{/fix\n\nfatal: this operation must be run in a work tree}";
+    let out = alean_env(
+        &outside.0,
+        &["delta", range, "--json"],
+        &[("GIT_TRACE", Path::new("1"))],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], "not-a-git-work-tree", "{out:?}");
+    // The final `--` of the rev-parse is no side of a range that resolves.
+    let out = alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+#[test]
+fn a_miss_keeps_git_s_cause_and_a_path_keeps_its_bytes() {
+    let (d, _, _) = fixture("odd-paths");
+    // A detached HEAD has no upstream: git's line says why.
+    git(&d.0, &["checkout", "-q", "--detach"]);
+    let out = alean(&d.0, &["delta", "@{upstream}..HEAD", "--json"]);
+    assert_eq!(json(&out)["reason"], "unknown-revision: @{upstream}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("branch"), "{err}");
+    // Linked work trees with a newline in the path, and one that ends in a carriage return
+    // next to one that does not.
+    let wts = Dir::new("odd-paths-wt");
+    fs::create_dir(wts.0.join("c")).unwrap();
+    for leaf in ["a\nb", "c\r"] {
+        let wt = wts.0.join(leaf);
+        git(
+            &d.0,
+            &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+        );
+        for (range, side) in [("HEAD..missing-ref", "missing-ref"), ("nope..HEAD", "nope")] {
+            let out = alean(&wt, &["delta", range, "--json"]);
+            assert_eq!(
+                json(&out)["reason"],
+                format!("unknown-revision: {side}"),
+                "{leaf:?}"
+            );
+        }
+    }
+    let wt = wts.0.join("c\r");
+    let out = alean(&wt, &["delta", "HEAD~1..HEAD", "--json"]);
+    let v = json(&out);
+    assert_eq!(v["status"], "known", "{out:?}");
+    assert_eq!(v["root"], wt.to_str().unwrap(), "{out:?}");
+}
+
+#[test]
 fn an_empty_side_is_head() {
     let (d, base, head) = fixture("empty-side");
     let full = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);

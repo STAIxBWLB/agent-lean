@@ -168,6 +168,15 @@ pub fn git_reason(stderr: &str) -> String {
         .to_string()
 }
 
+/// Whether git failed for want of a work tree, by the start of its first fatal line, so a quoted
+/// argument with the same words is not taken for it (#71). git checks for the repository before
+/// it reads an argument, so this is its first fatal line.
+pub fn not_a_work_tree(stderr: &str) -> bool {
+    git_reason(stderr).strip_prefix("fatal: ").is_some_and(|f| {
+        f.starts_with("not a git repository") || f == "this operation must be run in a work tree"
+    })
+}
+
 /// What to do about a repository owned by another user.
 pub const OWNER_NOTE: &str = "alean reads no safe.directory exception (#70): run it as the \
 owner of the repository, or in a clone of your own";
@@ -246,9 +255,7 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     let cwd_s = cwd.to_string_lossy().into_owned();
     let top = match git_full(cwd, &["rev-parse", "--show-toplevel"]) {
         Err(_) => return Ledger::unknown(cwd_s, word, "git-not-found"),
-        Ok(Err(e))
-            if e.contains("not a git repository") || e.contains("must be run in a work tree") =>
-        {
+        Ok(Err(e)) if not_a_work_tree(&e) => {
             return Ledger::unknown(cwd_s, word, "not-a-git-work-tree");
         }
         // Any other failure (dubious ownership, a broken config) is stated with git's message.
@@ -505,6 +512,21 @@ mod tests {
         // A revision that quotes the words is no refusal.
         let search = "fatal: ambiguous argument 'HEAD^{/fix dubious ownership}': unknown revision";
         assert_eq!(refusal_note(search), None);
+    }
+
+    #[test]
+    fn a_failure_is_named_by_the_start_of_the_fatal_line() {
+        assert!(not_a_work_tree(
+            "fatal: not a git repository (or any of the parent directories): .git"
+        ));
+        assert!(not_a_work_tree(
+            "fatal: this operation must be run in a work tree"
+        ));
+        // A quoted argument with the same words, on a later line.
+        let search = "fatal: bad revision 'HEAD^{/fix\n\nfatal: not a git repository}'";
+        assert!(!not_a_work_tree(search));
+        let owner = "fatal: detected dubious ownership in repository at '/r/not a git repository'";
+        assert!(!not_a_work_tree(owner));
     }
 
     #[test]
