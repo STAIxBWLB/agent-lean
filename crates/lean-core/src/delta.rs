@@ -271,10 +271,8 @@ impl Isolated {
 
     fn command(&self) -> Command {
         let mut c = Command::new("git");
+        without_user_config(&mut c);
         for k in [
-            "GIT_CONFIG",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_COUNT",
             "GIT_ATTR_SOURCE",
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
@@ -289,17 +287,13 @@ impl Isolated {
         c.env("LC_ALL", "C")
             .env("GIT_DIR", &self.dir)
             .env("GIT_OBJECT_DIRECTORY", &self.objects)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
-            // Before git 2.32 GIT_CONFIG_GLOBAL is ignored; the global config and the default
-            // attributes file are then looked up under HOME and XDG_CONFIG_HOME, both empty here.
+            // The default attributes file is looked up under HOME and XDG_CONFIG_HOME, both
+            // empty here.
             .env("HOME", &self.dir)
             .env("XDG_CONFIG_HOME", &self.dir)
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             .env("GIT_GRAFT_FILE", NULL_DEVICE)
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
             .current_dir(&self.root)
             .args(GIT_CONFIG)
             .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
@@ -332,6 +326,33 @@ const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
 
+/// Keeps the user's git configuration out of `c`: no system or global file and no configuration
+/// from the environment, so neither a setting nor an unreadable file or include there changes an
+/// answer. The repository's own configuration still applies. None of the user's `safe.directory`
+/// entries pass on (#70), so a repository owned by another user fails git's ownership check. A
+/// bare repository is used only when named (`GIT_DIR`), whatever the user set, and a transport
+/// policy of the user's configuration goes too, so no git transport is allowed: a lazy fetch from
+/// a promisor remote cannot reach it.
+pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
+    for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
+        c.env_remove(k);
+    }
+    c.env("GIT_CONFIG_NOSYSTEM", "1")
+        // git 2.38 reads the system file for its ownership check despite GIT_CONFIG_NOSYSTEM.
+        .env("GIT_CONFIG_SYSTEM", NULL_DEVICE)
+        .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+        // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
+        // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
+        .env("HOME", NULL_DEVICE)
+        .env("XDG_CONFIG_HOME", NULL_DEVICE)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
+        // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
+        .env("GIT_ALLOW_PROTOCOL", "")
+        // No bare repository found by discovery: its configuration (core.worktree) would apply.
+        .args(["-c", "safe.bareRepository=explicit"])
+}
+
 /// Whether the object store belongs to a partial clone: it holds promisor packs.
 fn is_partial_clone(objects: &Path) -> bool {
     std::fs::read_dir(objects.join("pack")).is_ok_and(|rd| {
@@ -344,15 +365,12 @@ pub fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// git in the user's repository: no lazy fetch from a promisor remote and no replace refs, so it
-/// answers from the local, committed history only.
+/// git in the user's repository: no replace refs and no user configuration (and so no lazy fetch
+/// from a promisor remote), so it answers from the local, committed history only.
 pub fn local_git(dir: &Path) -> Command {
     let mut c = Command::new("git");
-    c.env("LC_ALL", "C")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
-        // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
-        .env("GIT_ALLOW_PROTOCOL", "")
+    without_user_config(&mut c)
+        .env("LC_ALL", "C")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_GRAFT_FILE", NULL_DEVICE)
         .env_remove("GIT_REPLACE_REF_BASE")
@@ -1008,6 +1026,21 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_before_2_32_finds_no_global_file() {
+        let c = local_git(Path::new("."));
+        let env: BTreeMap<_, _> = c.get_envs().collect();
+        for k in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+        ] {
+            let v = env.get(std::ffi::OsStr::new(k)).copied().flatten();
+            assert_eq!(v, Some(std::ffi::OsStr::new(NULL_DEVICE)), "{k}");
+        }
+    }
 
     #[test]
     fn ranges() {

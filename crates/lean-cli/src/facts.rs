@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use lean_code::{Def, FILE_SCOPE, File, Lang, read};
 use lean_core::delta::{Isolated, is_blob_mode, is_object_id, local_git, read_blobs};
-use lean_core::{MAX_FILE_BYTES, git_reason};
+use lean_core::{MAX_FILE_BYTES, git_reason, refusal_note};
 use serde::Serialize;
 
 /// After this the answer is `truncated`.
@@ -379,6 +379,9 @@ const NOT_FOUND: &str = "symbol-not-found";
 
 fn git_failed(stderr: &str) -> String {
     let line = git_reason(stderr);
+    if let Some(note) = refusal_note(&line) {
+        eprintln!("alean: {note}");
+    }
     format!(
         "git-failed: {}",
         line.strip_prefix("fatal: ").unwrap_or(&line)
