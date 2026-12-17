@@ -265,7 +265,7 @@ pub fn run(args: ClonesArgs, xml: bool) -> ExitCode {
                         "root":args.dir.to_string_lossy()})
                 );
             }
-            eprintln!("alean: {reason}. Check the directory or narrow the scan.");
+            diag!("alean: {reason}. Check the directory or narrow the scan.");
             ExitCode::from(3)
         }
     }

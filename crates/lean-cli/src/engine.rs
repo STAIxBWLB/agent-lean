@@ -39,12 +39,12 @@ fn text(st: &EngineStatus) -> String {
 
 fn install() -> ExitCode {
     let Some(data) = lean_engine::data_dir() else {
-        eprintln!("alean: no data directory: set HOME or an absolute XDG_DATA_HOME");
+        diag!("alean: no data directory: set HOME or an absolute XDG_DATA_HOME");
         return ExitCode::from(1);
     };
     let platform = lean_engine::current_platform();
     let url = lean_engine::install::archive_url(&PIN, &platform);
-    eprintln!(
+    diag!(
         "alean: installing ripwire {} for {platform} from {url}",
         PIN.version
     );
@@ -58,12 +58,12 @@ fn install() -> ExitCode {
                 && e.kind() != std::io::ErrorKind::BrokenPipe
             {
                 // The install itself completed; only the report could not be written.
-                eprintln!("alean: writing the install result failed: {e}");
+                diag!("alean: writing the install result failed: {e}");
             }
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("alean: engine install failed: {e}");
+            diag!("alean: engine install failed: {e}");
             ExitCode::from(1)
         }
     }
@@ -87,7 +87,7 @@ pub fn run(args: EngineArgs) -> ExitCode {
                 .and_then(|()| stdout.flush())
             {
                 if e.kind() != std::io::ErrorKind::BrokenPipe {
-                    eprintln!("alean: writing the status failed: {e}");
+                    diag!("alean: writing the status failed: {e}");
                 }
                 return ExitCode::from(3);
             }

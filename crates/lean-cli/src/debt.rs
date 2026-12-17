@@ -78,9 +78,9 @@ pub fn run(args: DebtArgs) -> ExitCode {
         },
     );
     if let Some(reason) = &ledger.reason {
-        eprintln!("alean: {reason}");
+        diag!("alean: {reason}");
         for note in &ledger.notes {
-            eprintln!("alean: {note}");
+            diag!("alean: {note}");
         }
     }
     for a in ledger
@@ -88,7 +88,7 @@ pub fn run(args: DebtArgs) -> ExitCode {
         .iter()
         .filter(|a| a.reason.starts_with("blame-failed"))
     {
-        eprintln!("alean: no age for {}:{}: {}", a.path, a.line, a.reason);
+        diag!("alean: no age for {}:{}: {}", a.path, a.line, a.reason);
     }
     let out = if args.json {
         let mut s = serde_json::to_string_pretty(&ledger).expect("ledger serializes");
@@ -104,7 +104,7 @@ pub fn run(args: DebtArgs) -> ExitCode {
     {
         // The caller did not get the whole ledger: say so and do not report success.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            eprintln!("alean: writing the ledger failed: {e}");
+            diag!("alean: writing the ledger failed: {e}");
         }
         return ExitCode::from(3);
     }

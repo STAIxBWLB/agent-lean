@@ -5,6 +5,15 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+/// Write a diagnostic line to stderr, ignoring a failed write: a full or closed stderr must not
+/// change the answer on stdout or the exit code, as `eprintln!` would by panicking (#72).
+macro_rules! diag {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod clones;
 mod debt;
 mod delta;

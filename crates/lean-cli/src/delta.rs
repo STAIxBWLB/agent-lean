@@ -171,9 +171,9 @@ pub fn run(args: DeltaArgs) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let d = lean_core::delta::delta(&cwd, &args.range);
     if let Some(reason) = &d.reason {
-        eprintln!("alean: {reason}");
+        diag!("alean: {reason}");
         for note in &d.notes {
-            eprintln!("alean: {note}");
+            diag!("alean: {note}");
         }
     }
     let q = if d.status == Status::Known {
@@ -210,7 +210,7 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         .and_then(|()| stdout.flush())
     {
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            eprintln!("alean: writing the delta failed: {e}");
+            diag!("alean: writing the delta failed: {e}");
         }
         return ExitCode::from(3);
     }
@@ -218,7 +218,7 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         // An unknown quality part fails the command only when it was asked for.
         Status::Known if args.quality && !q.is_known() => {
             if let Quality::Unknown { reason, .. } = &q {
-                eprintln!("alean: quality: {reason}");
+                diag!("alean: quality: {reason}");
                 if reason == "engine-missing" {
                     let ctx = Context {
                         cwd: std::path::PathBuf::from(&d.root),
