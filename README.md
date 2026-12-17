@@ -12,6 +12,21 @@ the code map and the quality report; nothing else needs it.
 
 Platforms: macOS arm64, Linux x64 and Linux arm64, with glibc 2.17 or later.
 
+### Through agent-suite
+
+Where [agent-suite](https://github.com/STAIxBWLB/agent-suite) manages the other
+tools, install `alean` with it:
+
+```sh
+asuite install alean
+```
+
+`asuite update alean` and `asuite rollback alean` then switch its version. The
+plugin below finds the version Suite activates only after a one-time link of
+its data-directory path; the steps and their undo are in agent-suite's README,
+section "Install alean on request". Suite installs no engine and writes no
+instruction file.
+
 ### As a Claude Code plugin
 
 ```sh
@@ -30,6 +45,11 @@ are available:
 | `/alean:use` | Answers a question about the code with the right `alean` command. |
 | `/alean:review` | Reviews one diff for code that need not exist. Changes nothing. |
 | `/alean:audit` | The same for the whole repository. Changes nothing. |
+
+Enable one rules plugin per profile. The ponytail plugin gives each session
+rules of its own; with both enabled, every session and subagent gets two sets.
+Disable one of them in that profile, for example
+`claude plugin disable ponytail@ponytail --scope user`.
 
 ### Without the plugin
 
@@ -75,7 +95,7 @@ repository's release workflow:
 gh attestation verify alean-v0.5.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
 ```
 
-To remove everything, delete that directory and the cache in
+To remove a standalone installation, delete that directory and the cache in
 `$XDG_CACHE_HOME/alean` or `~/.cache/alean` (the cache can be deleted at any
 time). Remove the `## agent-lean rules` section from every instruction file you
 added it to. If you use the plugin, also run:
