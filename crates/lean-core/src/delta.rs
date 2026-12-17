@@ -412,12 +412,14 @@ fn with_config<'a>(c: &'a mut Command, extra: &[(&str, &str)]) -> &'a mut Comman
             .env(format!("GIT_CONFIG_VALUE_{n}"), v);
         n += 1;
     }
-    // The user's own trust, in the same scope; git honors it there from 2.38.
+    // The user's own trust, in the same scope; git honors it there from 2.38. The list itself
+    // stays out of the child: beside its entries it would take the room of the environment twice.
     for dir in trusted_directories(std::env::var_os("ALEAN_SAFE_DIRECTORY").as_deref()) {
         c.env(format!("GIT_CONFIG_KEY_{n}"), "safe.directory")
             .env(format!("GIT_CONFIG_VALUE_{n}"), dir);
         n += 1;
     }
+    c.env_remove("ALEAN_SAFE_DIRECTORY");
     c.env("GIT_CONFIG_COUNT", n.to_string())
 }
 
@@ -878,7 +880,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             "--",
         ],
     ) {
-        Err(_) => return empty.unknown("git-not-found".into()),
+        Err(e) => return empty.unknown(crate::spawn_failure(&e)),
         Ok(r) => r,
     };
     let text = String::from_utf8_lossy(&parsed);

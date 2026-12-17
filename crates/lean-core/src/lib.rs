@@ -250,12 +250,22 @@ fn scan_file(root: &Path, rel: &[u8], path: &str, word: &str) -> FileResult {
     FileResult::Hits(scan::scan_text(&bytes, word, scan::is_code_path(path)))
 }
 
+/// The reason for a git that could not be started: `git-not-found` when there is none, else
+/// the system's error, such as an environment too large for it (#70).
+pub(crate) fn spawn_failure(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "git-not-found".into()
+    } else {
+        format!("git-failed: cannot start git: {e}")
+    }
+}
+
 /// Build the ledger for the work tree containing `cwd`.
 pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     let word = opts.marker.as_str();
     let cwd_s = cwd.to_string_lossy().into_owned();
     let top = match git_full(cwd, &["rev-parse", "--show-toplevel"]) {
-        Err(_) => return Ledger::unknown(cwd_s, word, "git-not-found"),
+        Err(e) => return Ledger::unknown(cwd_s, word, &spawn_failure(&e)),
         Ok(Err(e)) if not_a_work_tree(&e) => {
             return Ledger::unknown(cwd_s, word, "not-a-git-work-tree");
         }
@@ -501,6 +511,16 @@ fn parse_blame(out: &str) -> Blame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_git_that_cannot_start_for_another_reason_is_not_missing() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(spawn_failure(&missing), "git-not-found");
+        // E2BIG: an environment too large for the system (#70).
+        let large = std::io::Error::from_raw_os_error(7);
+        let r = spawn_failure(&large);
+        assert!(r.starts_with("git-failed: cannot start git: "), "{r}");
+    }
 
     #[test]
     fn a_refusal_note_for_git_refusals_only() {

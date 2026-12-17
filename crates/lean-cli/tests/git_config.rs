@@ -276,7 +276,17 @@ fn a_repository_listed_in_alean_safe_directory_opens() {
     }
     let path = d.0.to_str().unwrap();
     let elsewhere = format!("/nonexistent:{path}");
-    for trusted in [path, "*", elsewhere.as_str()] {
+    // A path that holds the separator cannot be listed; the wildcard still trusts it.
+    let listable = !path.contains(':');
+    if !listable {
+        eprintln!("skipped the path entries: the fixture's path holds ':'");
+    }
+    let trusted: &[&str] = if listable {
+        &[path, "*", elsewhere.as_str()]
+    } else {
+        &["*"]
+    };
+    for trusted in trusted {
         assert_known(&d.0, &range, &[OTHER, ("ALEAN_SAFE_DIRECTORY", trusted)]);
     }
     // Neither another path nor a relative one trusts it.
