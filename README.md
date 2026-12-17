@@ -29,7 +29,11 @@ standalone copy it finds the link Suite made (`command -v alean` in your own
 terminal shows it), so that directory must be on the agent's `PATH`. A standalone copy already in the data directory takes
 precedence and keeps its own version; to hand that path to Suite, follow the
 migration and its undo in agent-suite's README, section "Install alean on
-request". Suite installs no engine and writes no instruction file.
+request". Suite installs no engine and writes no instruction file. The Suite
+launcher writes to Suite's store on every start, even for `alean version`, so a
+sandboxed agent shell that cannot write there cannot run it; run `alean
+version` in that shell to check, and use the standalone installer where the
+store stays read-only.
 
 ### As a Claude Code plugin
 
@@ -57,6 +61,9 @@ Disable one of them in that profile, for example
 `claude plugin disable ponytail@ponytail --scope user`.
 
 ### Without the plugin
+
+With agent-suite, skip the download below: it would add a second copy that the
+plugin prefers. Otherwise:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/STAIxBWLB/agent-lean/main/plugin/install.sh
