@@ -12,6 +12,29 @@ the code map and the quality report; nothing else needs it.
 
 Platforms: macOS arm64, Linux x64 and Linux arm64, with glibc 2.17 or later.
 
+### Through agent-suite
+
+Where [agent-suite](https://github.com/STAIxBWLB/agent-suite) manages the other
+tools, install `alean` with it (agent-suite 0.1.26 or later carries it in its
+catalog):
+
+```sh
+asuite install alean
+```
+
+`asuite update alean` then installs a newer release, and `asuite rollback alean`
+switches back after such an update. The
+plugin below looks in the data directory first, then on `PATH`. Without a
+standalone copy it finds the link Suite made (`command -v alean` in your own
+terminal shows it), so that directory must be on the agent's `PATH`. A standalone copy already in the data directory takes
+precedence and keeps its own version; to hand that path to Suite, follow the
+migration and its undo in agent-suite's README, section "Install alean on
+request". Suite installs no engine and writes no instruction file. The Suite
+launcher writes to Suite's store on every start, even for `alean version`, so a
+sandboxed agent shell that cannot write there cannot run it; run `alean
+version` in that shell to check, and use the standalone installer where the
+store stays read-only.
+
 ### As a Claude Code plugin
 
 ```sh
@@ -31,7 +54,16 @@ are available:
 | `/alean:review` | Reviews one diff for code that need not exist. Changes nothing. |
 | `/alean:audit` | The same for the whole repository. Changes nothing. |
 
+Enable one rules plugin per profile. The ponytail plugin gives each session
+rules of its own; with both enabled and active (their default), sessions and
+subagents get two sets.
+Disable one of them in that profile, for example
+`claude plugin disable ponytail@ponytail --scope user`.
+
 ### Without the plugin
+
+With agent-suite, skip the download below: it would add a second copy that the
+plugin prefers. Otherwise:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/STAIxBWLB/agent-lean/main/plugin/install.sh
@@ -75,7 +107,7 @@ repository's release workflow:
 gh attestation verify alean-v0.5.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
 ```
 
-To remove everything, delete that directory and the cache in
+To remove a standalone installation, delete that directory and the cache in
 `$XDG_CACHE_HOME/alean` or `~/.cache/alean` (the cache can be deleted at any
 time). Remove the `## agent-lean rules` section from every instruction file you
 added it to. If you use the plugin, also run:
