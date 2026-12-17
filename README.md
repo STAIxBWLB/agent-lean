@@ -15,13 +15,15 @@ Platforms: macOS arm64, Linux x64 and Linux arm64, with glibc 2.17 or later.
 ### Through agent-suite
 
 Where [agent-suite](https://github.com/STAIxBWLB/agent-suite) manages the other
-tools, install `alean` with it:
+tools, install `alean` with it (agent-suite 0.1.26 or later carries it in its
+catalog):
 
 ```sh
 asuite install alean
 ```
 
-`asuite update alean` and `asuite rollback alean` then switch its version. The
+`asuite update alean` then installs a newer release, and `asuite rollback alean`
+switches back after such an update. The
 plugin below looks in the data directory first, then on `PATH`. Without a
 standalone copy it finds the link Suite made (`command -v alean` in your own
 terminal shows it), so that directory must be on the agent's `PATH`. A standalone copy already in the data directory takes
