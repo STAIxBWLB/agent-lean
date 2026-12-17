@@ -785,7 +785,8 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
     let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone());
     let base_rev = format!("{}^{{commit}}", range.base);
     let head_rev = format!("{}^{{commit}}", range.head);
-    // `--end-of-options` keeps a revision that starts with `-` from reading as an option.
+    // `--end-of-options` keeps a revision that starts with `-` from reading as an option, and
+    // the final `--` an unresolved one with a wildcard from reading as a path.
     let parsed = match rev_parse(
         cwd,
         &[
@@ -798,15 +799,16 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             "--end-of-options",
             &base_rev,
             &head_rev,
+            "--",
         ],
     ) {
         Err(_) => return empty.unknown("git-not-found".into()),
-        Ok(Err(e)) if crate::not_a_work_tree(&e) => {
-            return empty.unknown("not-a-git-work-tree".into());
-        }
-        Ok(Err(e)) if crate::unknown_revision(&e) => {
+        // First: git's trace quotes a search over lines, whose lines can read like a fatal one.
+        Ok(Err(e))
+            if crate::unknown_revision(&e, &base_rev) || crate::unknown_revision(&e, &head_rev) =>
+        {
             // git quotes the argument it could not resolve.
-            let which = if e.contains(&format!("'{base_rev}'")) {
+            let which = if crate::unknown_revision(&e, &base_rev) {
                 &range.base
             } else {
                 &range.head
@@ -817,11 +819,17 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             u.notes = git_notes(&e);
             return u;
         }
+        Ok(Err(e)) if crate::not_a_work_tree(&e) => {
+            return empty.unknown("not-a-git-work-tree".into());
+        }
         Ok(Err(e)) => return empty.git_failed(&e),
         Ok(Ok(out)) => out,
     };
     let text = String::from_utf8_lossy(&parsed);
-    let lines: Vec<&str> = text.lines().filter(|l| *l != "--end-of-options").collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| *l != "--end-of-options" && *l != "--")
+        .collect();
     let [root, objects, format, base, head] = lines[..] else {
         return empty.unknown("git-failed: rev-parse returned unexpected output".into());
     };

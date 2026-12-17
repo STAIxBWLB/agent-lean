@@ -168,28 +168,32 @@ pub fn git_reason(stderr: &str) -> String {
         .to_string()
 }
 
-/// The text after `fatal: ` of each of git's fatal lines, where git names what failed before it
-/// quotes an argument. A blocked lazy fetch fails first, before the line of the revision.
-fn fatal_texts(stderr: &str) -> impl Iterator<Item = &str> {
-    stderr
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("fatal: "))
-}
-
-/// Whether git failed for want of a work tree, by the start of a fatal line, so a quoted
-/// revision with the same words is not taken for it (#71).
+/// Whether git failed for want of a work tree, by the start of its first fatal line, so a quoted
+/// argument with the same words is not taken for it (#71). git checks for the repository before
+/// it reads an argument, so this is its first fatal line.
 pub fn not_a_work_tree(stderr: &str) -> bool {
-    fatal_texts(stderr).any(|f| {
+    git_reason(stderr).strip_prefix("fatal: ").is_some_and(|f| {
         f.starts_with("not a git repository") || f == "this operation must be run in a work tree"
     })
 }
 
-/// Whether git could not resolve a revision it quotes, by the start of a fatal line (#71).
-pub fn unknown_revision(stderr: &str) -> bool {
-    fatal_texts(stderr).any(|f| {
-        f.starts_with("bad revision ")
-            || (f.starts_with("ambiguous argument ")
-                && f.ends_with(": unknown revision or path not in the working tree."))
+/// Whether git could not resolve `rev`: a line of stderr starts with git's whole message for it,
+/// so a quoted search that spans lines or holds such words is still `rev`, and a fatal line before
+/// it (a blocked lazy fetch) changes nothing (#71).
+pub fn unknown_revision(stderr: &str, rev: &str) -> bool {
+    [
+        format!("fatal: bad revision '{rev}'"),
+        format!(
+            "fatal: ambiguous argument '{rev}': unknown revision or path not in the working tree."
+        ),
+    ]
+    .iter()
+    .any(|m| {
+        stderr.match_indices(m.as_str()).any(|(at, _)| {
+            let end = at + m.len();
+            (at == 0 || stderr[..at].ends_with('\n'))
+                && (end == stderr.len() || stderr[end..].starts_with('\n'))
+        })
     })
 }
 
@@ -538,18 +542,27 @@ mod tests {
         assert!(not_a_work_tree(
             "fatal: this operation must be run in a work tree"
         ));
-        let search = "fatal: ambiguous argument 'HEAD^{/not a git repository}': unknown revision \
-                      or path not in the working tree.\nUse '--' to separate paths";
-        assert!(!not_a_work_tree(search));
-        assert!(unknown_revision(search));
-        assert!(unknown_revision("fatal: bad revision 'x'"));
+        let rev = "HEAD^{/not a git repository}";
+        let search = format!("fatal: bad revision '{rev}'");
+        assert!(!not_a_work_tree(&search));
+        assert!(unknown_revision(&search, rev));
+        assert!(!unknown_revision(&search, "HEAD"));
+        // A search over lines, one of which reads like a fatal line.
+        let rev = "HEAD^{/fix\n\nfatal: not a git repository}";
+        let search = format!("fatal: bad revision '{rev}'");
+        assert!(!not_a_work_tree(&search));
+        assert!(unknown_revision(&search, rev));
+        let ambiguous = "fatal: ambiguous argument 'x': unknown revision or path not in the \
+                         working tree.\nUse '--' to separate paths";
+        assert!(unknown_revision(ambiguous, "x"));
         // A blocked lazy fetch fails first.
-        let fetch = format!("fatal: transport 'file' not allowed\n{search}");
-        assert!(unknown_revision(&fetch));
-        let owner = "fatal: detected dubious ownership in repository at '/r/bad revision \
-                     /not a git repository'";
+        let fetch = "fatal: transport 'file' not allowed\nfatal: bad revision 'x'";
+        assert!(unknown_revision(fetch, "x"));
+        // Only the whole message on a line of its own.
+        assert!(!unknown_revision("fatal: bad revision 'xy'", "x"));
+        assert!(!unknown_revision("trace: fatal: bad revision 'x'", "x"));
+        let owner = "fatal: detected dubious ownership in repository at '/r/not a git repository'";
         assert!(!not_a_work_tree(owner));
-        assert!(!unknown_revision(owner));
     }
 
     #[test]

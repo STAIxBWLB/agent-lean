@@ -249,6 +249,29 @@ fn a_missed_search_that_quotes_a_failure_is_an_unknown_revision() {
         assert_eq!(v["status"], "unknown", "{range}");
         assert_eq!(v["reason"], format!("unknown-revision: {side}"));
     }
+    // A search over lines, a wildcard that could read as a path, and git's trace, which quotes
+    // both sides: still the side that missed.
+    let multiline = "HEAD^{/fix\n\nfatal: not a git repository}";
+    let wildcard = "HEAD^{/not a git repository.*}";
+    let mut cases = vec![(format!("{multiline}..HEAD"), multiline, None)];
+    for side in [
+        wildcard,
+        multiline,
+        "HEAD^{/this operation must be run in a work tree}",
+    ] {
+        cases.push((format!("{side}..HEAD"), side, None));
+        cases.push((format!("HEAD..{side}"), side, Some(Path::new("1"))));
+    }
+    for (range, side, trace) in cases {
+        let env: Vec<(&str, &Path)> = trace.map(|t| ("GIT_TRACE", t)).into_iter().collect();
+        let out = alean_env(&d.0, &["delta", &range, "--json"], &env);
+        assert_eq!(out.status.code(), Some(3), "{range}: {out:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["reason"], format!("unknown-revision: {side}"), "{range}");
+    }
+    // The final `--` of the rev-parse is no side of a range that resolves.
+    let out = alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
 
 #[test]
