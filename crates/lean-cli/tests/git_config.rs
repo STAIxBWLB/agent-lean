@@ -140,6 +140,12 @@ fn ownership_testable(dir: &Path, global: &str) -> bool {
     ok
 }
 
+/// `p` as a quoted git configuration value, so `#` or `;` in it starts no comment.
+fn quoted(p: &Path) -> String {
+    let s = p.to_str().unwrap();
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 /// A file nobody but root can read; `None` when this process reads it anyway.
 fn unreadable(dir: &Path, name: &str) -> Option<PathBuf> {
     let p = dir.join(name);
@@ -158,11 +164,7 @@ fn an_unreadable_global_file_or_include_changes_nothing() {
     };
     let include = home.0.join("include");
     let path = unreadable(&home.0, "target").unwrap();
-    fs::write(
-        &include,
-        format!("[include]\n\tpath = {}\n", path.display()),
-    )
-    .unwrap();
+    fs::write(&include, format!("[include]\n\tpath = {}\n", quoted(&path))).unwrap();
     // On the git of the original report each file fails a plain git call (#65); the
     // versions differ in whether an unreadable global file is fatal.
     for global in [&file, &include] {
@@ -201,11 +203,7 @@ fn no_entry_of_the_users_configuration_trusts_another_owner() {
     let (d, range) = fixture("safe");
     let home = Dir::new("safe-home");
     let global = home.0.join("global");
-    fs::write(
-        &global,
-        format!("[safe]\n\tdirectory = {}\n", d.0.display()),
-    )
-    .unwrap();
+    fs::write(&global, format!("[safe]\n\tdirectory = {}\n", quoted(&d.0))).unwrap();
     let global = global.to_str().unwrap();
     if !ownership_testable(&d.0, global) {
         return;
