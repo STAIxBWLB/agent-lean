@@ -329,7 +329,8 @@ const NULL_DEVICE: &str = "/dev/null";
 /// Keeps the user's git configuration out of `c`: no system or global file and no configuration
 /// from the environment, so neither a setting nor an unreadable file or include there changes an
 /// answer. The repository's own configuration still applies. None of the user's `safe.directory`
-/// entries pass on (#70), so a repository owned by another user fails git's ownership check. A
+/// entries pass on: a repository owned by another user fails git's ownership check unless
+/// `ALEAN_SAFE_DIRECTORY` lists it (#70, [`trusted_directories`]). A
 /// bare repository is used only when named (`GIT_DIR`), whatever the user set, and a transport
 /// policy of the user's configuration goes too, so no git transport is allowed: a lazy fetch from
 /// a promisor remote cannot reach it. No `GIT_TRACE*` variable passes on either: a trace on stderr
@@ -411,7 +412,23 @@ fn with_config<'a>(c: &'a mut Command, extra: &[(&str, &str)]) -> &'a mut Comman
             .env(format!("GIT_CONFIG_VALUE_{n}"), v);
         n += 1;
     }
+    // The user's own trust, in the same scope; git honors it there from 2.38.
+    for dir in trusted_directories(std::env::var_os("ALEAN_SAFE_DIRECTORY").as_deref()) {
+        c.env(format!("GIT_CONFIG_KEY_{n}"), "safe.directory")
+            .env(format!("GIT_CONFIG_VALUE_{n}"), dir);
+        n += 1;
+    }
     c.env("GIT_CONFIG_COUNT", n.to_string())
+}
+
+/// The `safe.directory` entries of `ALEAN_SAFE_DIRECTORY` (#70), separated like `PATH`: each
+/// absolute path, and `*` for every repository. A relative or empty entry is left out, since git
+/// would resolve it against no fixed directory.
+pub fn trusted_directories(var: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let Some(var) = var else { return Vec::new() };
+    std::env::split_paths(var)
+        .filter(|p| p.is_absolute() || p.as_os_str() == "*")
+        .collect()
 }
 
 /// Whether the object store belongs to a partial clone: it holds promisor packs.
@@ -1102,6 +1119,15 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_absolute_entries_and_the_wildcard_are_trusted() {
+        let got = trusted_directories(Some("/srv/a:rel::*:/srv/b/*:~/c".as_ref()));
+        let want: Vec<PathBuf> = ["/srv/a", "*", "/srv/b/*"].map(PathBuf::from).into();
+        assert_eq!(got, want);
+        assert!(trusted_directories(None).is_empty());
+    }
 
     #[test]
     fn git_before_2_32_finds_no_global_file() {

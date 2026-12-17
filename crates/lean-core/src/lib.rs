@@ -178,8 +178,9 @@ pub fn not_a_work_tree(stderr: &str) -> bool {
 }
 
 /// What to do about a repository owned by another user.
-pub const OWNER_NOTE: &str = "alean reads no safe.directory exception (#70): run it as the \
-owner of the repository, or in a clone of your own";
+pub const OWNER_NOTE: &str = "alean reads no safe.directory entry of git's configuration: list \
+the repository in ALEAN_SAFE_DIRECTORY (git 2.38 or later), run alean as its owner, or use a \
+clone of your own";
 
 /// What to do about a bare repository found by discovery.
 pub const BARE_NOTE: &str = "alean opens a bare repository only when named, whatever \

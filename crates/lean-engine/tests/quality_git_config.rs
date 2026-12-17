@@ -37,6 +37,8 @@ fn clean(program: impl AsRef<std::ffi::OsStr>, tmp: &Path) -> Command {
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env_remove("TAR_OPTIONS")
         .env_remove("TAR_READER_OPTIONS")
+        // Each entry would be one more of the count the fake engine checks.
+        .env_remove("ALEAN_SAFE_DIRECTORY")
         .env("TMPDIR", tmp.join("tmp"));
     c
 }

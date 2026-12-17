@@ -1,6 +1,6 @@
 //! `delta`, `debt` and `facts` run without the user's git configuration (#65): an unreadable
-//! global file or include changes nothing, no `safe.directory` entry of it passes on (#70), and a
-//! bare repository is used only when named.
+//! global file or include changes nothing, no `safe.directory` entry of it passes on, only those of
+//! `ALEAN_SAFE_DIRECTORY` (#70), and a bare repository is used only when named.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -247,6 +247,53 @@ fn a_refusal_that_quotes_a_path_with_the_words_is_no_missing_work_tree() {
         return;
     }
     for (code, _, v) in runs(&d.0, &range, &[OTHER]) {
+        assert_eq!(code, Some(3), "{v}");
+        assert_dubious(&v);
+    }
+}
+
+#[test]
+fn a_repository_listed_in_alean_safe_directory_opens() {
+    let (d, range) = fixture("trusted");
+    let home = Dir::new("trusted-home");
+    let global = home.0.join("global");
+    fs::write(&global, format!("[safe]\n\tdirectory = {}\n", quoted(&d.0))).unwrap();
+    if !ownership_testable(&d.0, global.to_str().unwrap()) {
+        return;
+    }
+    // git honors a command-line safe.directory from 2.38.
+    let entry = format!("safe.directory={}", d.0.display());
+    let honored = command("git")
+        .args(["-c", &entry, "-C"])
+        .arg(&d.0)
+        .args(["rev-parse", "HEAD"])
+        .env(OTHER.0, OTHER.1)
+        .output()
+        .unwrap();
+    if !honored.status.success() {
+        eprintln!("skipped: this git ignores a command-line safe.directory");
+        return;
+    }
+    let path = d.0.to_str().unwrap();
+    let elsewhere = format!("/nonexistent:{path}");
+    for trusted in [path, "*", elsewhere.as_str()] {
+        assert_known(&d.0, &range, &[OTHER, ("ALEAN_SAFE_DIRECTORY", trusted)]);
+    }
+    // Neither another path nor a relative one trusts it.
+    let other = home.0.to_str().unwrap();
+    for untrusted in [other, ".", ""] {
+        for (code, _, v) in runs(&d.0, &range, &[OTHER, ("ALEAN_SAFE_DIRECTORY", untrusted)]) {
+            assert_eq!(code, Some(3), "{untrusted}: {v}");
+            assert_dubious(&v);
+        }
+    }
+    // An entry of the user's configuration stays out beside the variable's.
+    let env = [
+        OTHER,
+        ("ALEAN_SAFE_DIRECTORY", other),
+        ("GIT_CONFIG_GLOBAL", global.to_str().unwrap()),
+    ];
+    for (code, _, v) in runs(&d.0, &range, &env) {
         assert_eq!(code, Some(3), "{v}");
         assert_dubious(&v);
     }

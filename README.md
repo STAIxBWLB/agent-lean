@@ -214,11 +214,15 @@ a legacy graft file or lazy fetch. Like every git call alean makes itself in
 `debt`, `delta` and `facts`, it runs without the system and global git configuration and without
 configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`),
 so an unreadable file or include there changes nothing. None of its
-`safe.directory` entries pass on (#70): on a git with the ownership check (2.35.2
+`safe.directory` entries pass on: on a git with the ownership check (2.35.2
 and later, or one with it backported) a repository owned by another user that git
 finds by discovery fails the check, and the command reports `unknown`, unless git
 accepts it on its own (as root under `sudo`, the owner `SUDO_UID` names); a git
-without the check, or a repository named through `GIT_DIR`, skips it. From git
+without the check, or a repository named through `GIT_DIR`, skips it. To trust
+such a repository, list it in `ALEAN_SAFE_DIRECTORY` (#70), separated like `PATH`:
+each absolute path, or `*` for every repository, becomes a `safe.directory` entry
+of git's command-line configuration (a relative or empty entry is left out). git
+honors that from 2.38; on 2.35.2 to 2.37 the repository stays refused. From git
 2.38 a bare repository is used only when named (`safe.bareRepository=explicit`),
 so discovery never opens one found inside a work tree: run in the work tree, or
 give that to `facts --root`. Since `HOME` points away from the
