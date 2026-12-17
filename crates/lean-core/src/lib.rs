@@ -137,13 +137,14 @@ impl Ledger {
     }
 }
 
-/// Run git; `Err(stderr)` when it exits non-zero.
+/// Run git without the user's configuration; `Err(stderr)` when it exits non-zero.
 pub(crate) fn git_full<S: AsRef<OsStr>>(
     dir: &Path,
     args: &[S],
 ) -> std::io::Result<Result<Vec<u8>, String>> {
     // Untranslated messages, so the not-a-repository check does not depend on the locale.
-    let out = Command::new("git")
+    let mut c = Command::new("git");
+    let out = delta::without_user_config(&mut c)
         .env("LC_ALL", "C")
         .arg("-C")
         .arg(dir)

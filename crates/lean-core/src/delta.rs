@@ -1,14 +1,18 @@
 //! `lean.delta/v1`: facts about a committed range, read from the two trees only.
 //!
-//! Three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
-//! `cat-file --batch`. The work tree and the user's git configuration do not change the result:
-//! the diff and the blob reads run against a scratch git directory that borrows only the
-//! repository's object store (see [`Isolated`]).
+//! Three git calls read the trees: one `rev-parse`, one `diff --raw --numstat -z -M` and one
+//! `cat-file --batch`. Before them, once per process, `git config` reads the user's
+//! `safe.directory` entries (see [`without_user_config`]). The work tree and the user's git
+//! configuration do not change the result: the diff and the blob reads run against a scratch git
+//! directory that borrows only the repository's object store (see [`Isolated`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde::Serialize;
@@ -271,10 +275,8 @@ impl Isolated {
 
     fn command(&self) -> Command {
         let mut c = Command::new("git");
+        without_user_config(&mut c);
         for k in [
-            "GIT_CONFIG",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_COUNT",
             "GIT_ATTR_SOURCE",
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
@@ -289,10 +291,8 @@ impl Isolated {
         c.env("LC_ALL", "C")
             .env("GIT_DIR", &self.dir)
             .env("GIT_OBJECT_DIRECTORY", &self.objects)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
-            // Before git 2.32 GIT_CONFIG_GLOBAL is ignored; the global config and the default
-            // attributes file are then looked up under HOME and XDG_CONFIG_HOME, both empty here.
+            // The default attributes file is looked up under HOME and XDG_CONFIG_HOME, both
+            // empty here.
             .env("HOME", &self.dir)
             .env("XDG_CONFIG_HOME", &self.dir)
             .env("GIT_ATTR_NOSYSTEM", "1")
@@ -332,6 +332,61 @@ const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
 
+/// Keeps the user's git configuration out of `c`: no system or global file and no configuration
+/// from the environment, so neither a setting nor an unreadable file or include there changes an
+/// answer. The repository's own configuration still applies. Only the `safe.directory` entries of
+/// the system and global scopes pass on, in their order, so a repository git opens for the user
+/// still opens.
+pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
+    for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
+        c.env_remove(k);
+    }
+    c.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+        // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
+        // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
+        .env("HOME", NULL_DEVICE)
+        .env("XDG_CONFIG_HOME", NULL_DEVICE);
+    for dir in safe_directories() {
+        c.arg("-c").arg(dir);
+    }
+    c
+}
+
+/// `safe.directory=<value>` for each entry of the system and global scopes, read once per process
+/// with the user's own configuration. A repository's own entries never count (git ignores them
+/// too). When the read fails, as with an unreadable include, there are none.
+fn safe_directories() -> &'static [OsString] {
+    static SAFE: OnceLock<Vec<OsString>> = OnceLock::new();
+    SAFE.get_or_init(|| {
+        let out = Command::new("git")
+            .env("LC_ALL", "C")
+            .args(["config", "--show-scope", "--includes", "--type=path"])
+            .args(["--get-all", "-z", "safe.directory"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        match out {
+            Ok(o) if o.status.success() => parse_safe_directories(&o.stdout),
+            _ => Vec::new(),
+        }
+    })
+}
+
+/// Pairs of scope and value, each ended by NUL; values of other scopes are dropped.
+fn parse_safe_directories(out: &[u8]) -> Vec<OsString> {
+    let mut fields = out.split(|&b| b == 0);
+    let mut dirs = Vec::new();
+    while let (Some(scope), Some(value)) = (fields.next(), fields.next()) {
+        if scope == b"system" || scope == b"global" {
+            let mut arg = OsString::from("safe.directory=");
+            arg.push(std::ffi::OsStr::from_bytes(value));
+            dirs.push(arg);
+        }
+    }
+    dirs
+}
+
 /// Whether the object store belongs to a partial clone: it holds promisor packs.
 fn is_partial_clone(objects: &Path) -> bool {
     std::fs::read_dir(objects.join("pack")).is_ok_and(|rd| {
@@ -344,11 +399,12 @@ pub fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// git in the user's repository: no lazy fetch from a promisor remote and no replace refs, so it
-/// answers from the local, committed history only.
+/// git in the user's repository: no lazy fetch from a promisor remote, no replace refs and no
+/// user configuration, so it answers from the local, committed history only.
 pub fn local_git(dir: &Path) -> Command {
     let mut c = Command::new("git");
-    c.env("LC_ALL", "C")
+    without_user_config(&mut c)
+        .env("LC_ALL", "C")
         .env("GIT_NO_LAZY_FETCH", "1")
         // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
         // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
@@ -1008,6 +1064,14 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_directories_of_the_protected_scopes_only() {
+        let out = b"global\0/a\0local\0/b\0system\0*\0worktree\0/c\0command\0/d\0global\0\0";
+        let got: Vec<_> = parse_safe_directories(out);
+        let want = ["safe.directory=/a", "safe.directory=*", "safe.directory="];
+        assert_eq!(got, want.map(OsString::from));
+    }
 
     #[test]
     fn ranges() {
