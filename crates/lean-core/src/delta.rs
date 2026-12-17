@@ -335,11 +335,62 @@ const NULL_DEVICE: &str = "/dev/null";
 /// a promisor remote cannot reach it. No `GIT_TRACE*` variable passes on either: a trace on stderr
 /// quotes the arguments among git's own messages, which alean reads (#71).
 pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
-    for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
+    // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
+    // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
+    git_env_without_user_config(c)
+        .env("HOME", NULL_DEVICE)
+        .env("XDG_CONFIG_HOME", NULL_DEVICE)
+}
+
+/// [`without_user_config`] through the environment only, for a child that starts git itself
+/// (the quality engine, #69). `HOME` and `XDG_CONFIG_HOME` stay, so git before 2.32, which
+/// ignores `GIT_CONFIG_GLOBAL`, still reads the global file there.
+pub fn git_env_without_user_config(c: &mut Command) -> &mut Command {
+    with_config(c, &[])
+}
+
+/// The environment of the engine that `--quality` starts (#69): [`git_env_without_user_config`],
+/// and the trees as alean's own reads see them: no replace refs or graft file, and no attributes
+/// but the repository's own, since its `git archive` reads them and it keeps `HOME`.
+pub fn engine_git_env(c: &mut Command) -> &mut Command {
+    // A repository's `tar.umask` could make the trees the engine extracts read-only, and so
+    // not removable after the run.
+    let extra = [
+        NO_REPLACE_REFS,
+        ("core.attributesFile", NULL_DEVICE),
+        ("tar.umask", "0022"),
+    ];
+    without_replacements(with_config(c, &extra))
+        .env_remove("GIT_ATTR_SOURCE")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+}
+
+/// On some older git (reported for 2.39; 2.47 and later keep the variable) a repository's
+/// `core.useReplaceRefs=true`, read after the environment, turns replace refs back on despite
+/// `GIT_NO_REPLACE_OBJECTS`; a command-line entry wins over the repository's.
+const NO_REPLACE_REFS: (&str, &str) = ("core.useReplaceRefs", "false");
+
+/// No replace refs and no legacy graft file: the objects as committed. Pair it with
+/// [`NO_REPLACE_REFS`].
+fn without_replacements(c: &mut Command) -> &mut Command {
+    c.env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", NULL_DEVICE)
+        .env_remove("GIT_REPLACE_REF_BASE")
+}
+
+/// [`git_env_without_user_config`] with `extra` configuration entries after its own.
+fn with_config<'a>(c: &'a mut Command, extra: &[(&str, &str)]) -> &'a mut Command {
+    for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS"] {
         c.env_remove(k);
     }
+    // The count below already hides the user's entries from git; a child that is not git gets
+    // none either.
     for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().starts_with("GIT_TRACE") {
+        let b = k.as_encoded_bytes();
+        if b.starts_with(b"GIT_TRACE")
+            || b.starts_with(b"GIT_CONFIG_KEY_")
+            || b.starts_with(b"GIT_CONFIG_VALUE_")
+        {
             c.env_remove(k);
         }
     }
@@ -347,16 +398,20 @@ pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
         // git 2.38 reads the system file for its ownership check despite GIT_CONFIG_NOSYSTEM.
         .env("GIT_CONFIG_SYSTEM", NULL_DEVICE)
         .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
-        // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
-        // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
-        .env("HOME", NULL_DEVICE)
-        .env("XDG_CONFIG_HOME", NULL_DEVICE)
         .env("GIT_NO_LAZY_FETCH", "1")
         // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
         // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
-        .env("GIT_ALLOW_PROTOCOL", "")
-        // No bare repository found by discovery: its configuration (core.worktree) would apply.
-        .args(["-c", "safe.bareRepository=explicit"])
+        .env("GIT_ALLOW_PROTOCOL", "");
+    // No bare repository found by discovery: its configuration (core.worktree) would apply.
+    // Command-line scope like `-c`, and the count replaces any of the user's entries.
+    let entries = [("safe.bareRepository", "explicit")];
+    let mut n = 0;
+    for (k, v) in entries.iter().chain(extra) {
+        c.env(format!("GIT_CONFIG_KEY_{n}"), k)
+            .env(format!("GIT_CONFIG_VALUE_{n}"), v);
+        n += 1;
+    }
+    c.env("GIT_CONFIG_COUNT", n.to_string())
 }
 
 /// Whether the object store belongs to a partial clone: it holds promisor packs.
@@ -375,11 +430,10 @@ pub fn is_object_id(s: &str) -> bool {
 /// from a promisor remote), so it answers from the local, committed history only.
 pub fn local_git(dir: &Path) -> Command {
     let mut c = Command::new("git");
-    without_user_config(&mut c)
+    let (k, v) = NO_REPLACE_REFS;
+    without_replacements(without_user_config(&mut c))
         .env("LC_ALL", "C")
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_GRAFT_FILE", NULL_DEVICE)
-        .env_remove("GIT_REPLACE_REF_BASE")
+        .args(["-c", &format!("{k}={v}")])
         .arg("-C")
         .arg(dir);
     c

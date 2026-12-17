@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,9 @@ use sha2::{Digest, Sha256};
 use crate::capture::{Limits, Outcome, capture};
 use crate::{Context, PinTable, Status as EngineState, engine_command, resolve};
 
-/// The version of the cached quality part; part of the cache key.
-pub const CONTRACT: &str = "lean.delta.quality/v1";
+/// The version of the cached quality part; part of the cache key. v2: reports computed with
+/// the engine's git and scratch directory kept apart from the user's (#69).
+pub const CONTRACT: &str = "lean.delta.quality/v2";
 /// The file the engine applies to its report; its content is part of the cache key.
 pub const ACKS_FILE: &str = ".ripwire_quality_acks";
 /// Most cache entries kept; the oldest are removed above it.
@@ -384,6 +385,23 @@ fn check_report(r: roxmltree::Node, base: &str, head: &str, engine: &str) -> Opt
     })
 }
 
+/// A new private directory under the system temporary directory, for one engine run. A name
+/// left by an earlier process with the same id is skipped. The path is absolute: the engine
+/// starts in the repository root, not where alean was started.
+fn scratch_dir() -> std::io::Result<PathBuf> {
+    static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut tries = 0;
+    loop {
+        let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("alean-quality-{}-{run}", std::process::id());
+        let dir = std::path::absolute(std::env::temp_dir())?.join(name);
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 64 => tries += 1,
+            r => return r.map(|()| dir),
+        }
+    }
+}
+
 /// The quality part for `base..head` (full hashes) in the repository at `root`: a checked
 /// cached report, or, with `opts.compute`, a new engine run that is then cached.
 pub fn quality(
@@ -441,8 +459,41 @@ pub fn quality(
     let Some(mut cmd) = engine_command(&st, &args) else {
         return Quality::unknown("engine-missing");
     };
+    // The engine starts git itself: the user's git configuration, replace refs and attributes
+    // stay out of it, as out of alean's own git calls (#69).
+    // The engine pipes `git archive` through tar: GNU tar's TAR_OPTIONS could drop files
+    // from a tree, and bsdtar's reader options could decode its names otherwise, in a report
+    // that would then be cached.
+    lean_core::delta::engine_git_env(&mut cmd);
+    for k in ["TAR_OPTIONS", "TAR_READER_OPTIONS", "TAR_WRITER_OPTIONS"] {
+        cmd.env_remove(k);
+    }
     cmd.current_dir(root);
-    let (code, stdout) = match capture(cmd, opts.limits) {
+    // The engine keeps its base snapshots under TMPDIR, where `alean rw` leaves its own, made
+    // with the user's git settings: each run gets a TMPDIR of its own, removed after it (#69).
+    // A closed stderr loses only the warning: the report is still written.
+    let warn = |what: std::fmt::Arguments| {
+        let _ = writeln!(std::io::stderr(), "alean: {what}");
+    };
+    let scratch = match scratch_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            warn(format_args!(
+                "cannot create a directory for the engine under {} ({e}): check the space and permissions there",
+                std::env::temp_dir().display()
+            ));
+            return Quality::unknown("engine-failed: not started");
+        }
+    };
+    cmd.env("TMPDIR", &scratch);
+    let outcome = capture(cmd, opts.limits);
+    if let Err(e) = fs::remove_dir_all(&scratch) {
+        warn(format_args!(
+            "cannot remove {} ({e}): it may hold source files; check its permissions and remove it",
+            scratch.display()
+        ));
+    }
+    let (code, stdout) = match outcome {
         // 0: nothing gates; 2: something gates. Both are a report. 6 is a narrowed answer.
         Outcome::Exited {
             code: Some(c @ (0 | 2 | 6)),

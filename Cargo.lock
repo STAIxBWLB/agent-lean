@@ -202,6 +202,7 @@ dependencies = [
 name = "lean-engine"
 version = "0.5.0"
 dependencies = [
+ "lean-core",
  "libc",
  "roxmltree",
  "serde",

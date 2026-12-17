@@ -420,6 +420,9 @@ fn a_replace_ref_does_not_move_the_range() {
     assert_eq!(plain["base"], second.as_str());
     // Graft HEAD onto the first commit: with replace refs, HEAD~1 would be `first`.
     git(&d.0, &["replace", "--graft", &third, &first]);
+    // On some older git the repository's setting, read after the environment, overrides
+    // GIT_NO_REPLACE_OBJECTS.
+    git(&d.0, &["config", "core.useReplaceRefs", "true"]);
     let grafted = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
     assert_eq!(grafted, plain);
     // The legacy graft file does the same and is ignored too.

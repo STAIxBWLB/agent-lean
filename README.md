@@ -224,9 +224,21 @@ so discovery never opens one found inside a work tree: run in the work tree, or
 give that to `facts --root`. Since `HOME` points away from the
 user's files, a repository setting that names a file under `~` (such as
 `blame.ignoreRevsFile` for `debt --age`) finds none. The engine that `--quality` runs on a
-cache miss starts git itself and still sees the user's configuration (#69). Every call runs with an empty protocol allow
-list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote, and without
-`GIT_TRACE*`, since alean reads git's messages. A miss names its side by what
+cache miss starts git itself and gets the same environment, but keeps `HOME` and
+`XDG_CONFIG_HOME`: on git before 2.32, which ignores `GIT_CONFIG_GLOBAL`, it still reads
+the global file there, and a report it cached then stays after a git upgrade: remove
+`~/.cache/alean/delta` (or `$XDG_CACHE_HOME/alean/delta`) to compute it again. It also reads the trees as `delta` does: without replace refs or a
+graft file, and with no attributes but the repository's own (no `core.attributesFile`,
+system file or `GIT_ATTR_SOURCE`): an `export-ignore` of the user's own drops no file
+from its `git archive`, and a repository's `tar.umask` leaves the extracted files
+writable (`0022`). Each run gets a `TMPDIR` of its own, removed after it, so the
+engine reuses no base snapshot that `alean rw` left there with the user's settings.
+A report cached by an alean that ran the engine with those settings carries an older
+contract version and is not read. The cache key leaves out the repository's own
+attributes (`.git/info/attributes`): after changing them, remove the cache as above. Every git call alean makes itself runs with an empty protocol
+allow list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote, and without
+`GIT_TRACE*`, since alean reads git's messages; the engine sets its own allow list,
+which admits no transport either. A miss names its side by what
 `rev-parse` resolved before it, not by git's message (#71). A manifest
 or code file that is a symlink or submodule on one side is listed as `unread`.
 An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
