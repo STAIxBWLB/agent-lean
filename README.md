@@ -216,7 +216,9 @@ configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`)
 so an unreadable file or include there changes nothing. Only the
 `safe.directory` entries of the system and global scopes pass on, read once per
 run with `git config`, so a repository git opens for the user still opens; when
-that read fails there are none. Every call runs with an empty protocol allow
+that read fails there are none. They pass on as `-c safe.directory=...`, which
+git honors from 2.38; with an older git a repository owned by another user
+fails with git's "dubious ownership" message. Every call runs with an empty protocol allow
 list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote. A manifest
 or code file that is a symlink or submodule on one side is listed as `unread`.
 An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
