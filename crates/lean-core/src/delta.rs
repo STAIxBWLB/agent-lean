@@ -1,18 +1,14 @@
 //! `lean.delta/v1`: facts about a committed range, read from the two trees only.
 //!
-//! Three git calls read the trees: one `rev-parse`, one `diff --raw --numstat -z -M` and one
-//! `cat-file --batch`. Before them, once per process, `git config` reads the user's
-//! `safe.directory` entries (see [`without_user_config`]). The work tree and the user's git
-//! configuration do not change the result: the diff and the blob reads run against a scratch git
-//! directory that borrows only the repository's object store (see [`Isolated`]).
+//! Three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
+//! `cat-file --batch`. The work tree and the user's git configuration do not change the result:
+//! the diff and the blob reads run against a scratch git directory that borrows only the
+//! repository's object store (see [`Isolated`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde::Serialize;
@@ -332,12 +328,13 @@ const NULL_DEVICE: &str = "/dev/null";
 
 /// Keeps the user's git configuration out of `c`: no system or global file and no configuration
 /// from the environment, so neither a setting nor an unreadable file or include there changes an
-/// answer. The repository's own configuration still applies. Only the `safe.directory` entries of
-/// the system and global scopes pass on, in their order, so a repository git opens for the user
-/// still opens. A transport policy of the user's configuration goes too, so no git transport is
-/// allowed: a lazy fetch from a promisor remote cannot reach it.
+/// answer. The repository's own configuration still applies. None of the user's `safe.directory`
+/// entries pass on (#70), so a repository owned by another user fails git's ownership check. A
+/// bare repository is used only when named (`GIT_DIR`), whatever the user set, and a transport
+/// policy of the user's configuration goes too, so no git transport is allowed: a lazy fetch from
+/// a promisor remote cannot reach it.
 pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
-    for k in USER_CONFIG_ENV {
+    for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
         c.env_remove(k);
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1")
@@ -347,90 +344,13 @@ pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
         // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
         // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
         .env("HOME", NULL_DEVICE)
-        .env("XDG_CONFIG_HOME", NULL_DEVICE);
-    no_transport(c);
-    for dir in safe_directories() {
-        c.arg("-c").arg(dir);
-    }
-    c
-}
-
-/// No lazy fetch from a promisor remote and no transport at all.
-fn no_transport(c: &mut Command) -> &mut Command {
-    c.env("GIT_NO_LAZY_FETCH", "1")
+        .env("XDG_CONFIG_HOME", NULL_DEVICE)
+        .env("GIT_NO_LAZY_FETCH", "1")
         // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
         // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
         .env("GIT_ALLOW_PROTOCOL", "")
-}
-
-/// Configuration from the environment.
-const USER_CONFIG_ENV: [&str; 3] = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
-
-/// `safe.directory=<value>` for each entry of the system and global scopes, read once per process
-/// from the user's files. As in git's own ownership check, no repository is open during the read:
-/// it runs at `/`, so a conditional include (`includeIf "gitdir:..."`) for the current repository
-/// adds nothing, and a repository's own entries never count. A relative `GIT_CONFIG_GLOBAL` or
-/// `GIT_CONFIG_SYSTEM` still names a file below the current directory. There are none when the
-/// read fails (an unreadable include), when the current directory is unknown, when `HOME` or
-/// `XDG_CONFIG_HOME` is relative (git would expand `~` in a value against another directory), or
-/// when `/` may itself be a repository (`/.git`, or `/HEAD`, `/objects` and `/refs`).
-fn safe_directories() -> &'static [OsString] {
-    static SAFE: OnceLock<Vec<OsString>> = OnceLock::new();
-    SAFE.get_or_init(|| {
-        let relative =
-            |k: &str| std::env::var_os(k).filter(|v| !v.is_empty() && Path::new(v).is_relative());
-        let exists = |p: &str| Path::new(p).symlink_metadata().is_ok();
-        let root_is_repository =
-            exists("/.git") || ["/HEAD", "/objects", "/refs"].iter().all(|p| exists(p));
-        let Ok(cwd) = std::env::current_dir() else {
-            return Vec::new();
-        };
-        if root_is_repository
-            || ["HOME", "XDG_CONFIG_HOME"]
-                .iter()
-                .any(|k| relative(k).is_some())
-        {
-            return Vec::new();
-        }
-        let mut c = Command::new("git");
-        for k in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
-            if let Some(v) = relative(k) {
-                c.env(k, cwd.join(v));
-            }
-        }
-        for k in USER_CONFIG_ENV
-            .iter()
-            .chain(&["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"])
-        {
-            c.env_remove(k);
-        }
-        let out = no_transport(&mut c)
-            .current_dir("/")
-            .env("LC_ALL", "C")
-            .args(["config", "--show-scope", "--includes", "--type=path"])
-            .args(["--get-all", "-z", "safe.directory"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        match out {
-            Ok(o) if o.status.success() => parse_safe_directories(&o.stdout),
-            _ => Vec::new(),
-        }
-    })
-}
-
-/// Pairs of scope and value, each ended by NUL; values of other scopes are dropped.
-fn parse_safe_directories(out: &[u8]) -> Vec<OsString> {
-    let mut fields = out.split(|&b| b == 0);
-    let mut dirs = Vec::new();
-    while let (Some(scope), Some(value)) = (fields.next(), fields.next()) {
-        if scope == b"system" || scope == b"global" {
-            let mut arg = OsString::from("safe.directory=");
-            arg.push(std::ffi::OsStr::from_bytes(value));
-            dirs.push(arg);
-        }
-    }
-    dirs
+        // No bare repository found by discovery: its configuration (core.worktree) would apply.
+        .args(["-c", "safe.bareRepository=explicit"])
 }
 
 /// Whether the object store belongs to a partial clone: it holds promisor packs.
@@ -1106,14 +1026,6 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn safe_directories_of_the_protected_scopes_only() {
-        let out = b"global\0/a\0local\0/b\0system\0*\0worktree\0/c\0command\0/d\0global\0\0";
-        let got: Vec<_> = parse_safe_directories(out);
-        let want = ["safe.directory=/a", "safe.directory=*", "safe.directory="];
-        assert_eq!(got, want.map(OsString::from));
-    }
 
     #[test]
     fn ranges() {

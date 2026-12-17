@@ -213,16 +213,11 @@ applies. The `rev-parse` that resolves the range also runs without replace refs,
 a legacy graft file or lazy fetch. Like every git call alean makes itself in
 `debt`, `delta` and `facts`, it runs without the system and global git configuration and without
 configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`),
-so an unreadable file or include there changes nothing. Only the
-`safe.directory` entries of the system and global scopes pass on, read once per
-run with `git config`, so a repository git opens for the user still opens; when
-that read fails there are none. They pass on as `-c safe.directory=...`, which
-git honors from 2.38. A git from 2.35.2 to 2.37, or one with the ownership check
-backported, ignores them, so a repository owned by another user fails that
-check; a git without the check opens it. git 2.38 reads no includes for its own check, so
-there an entry or reset from an include can differ from what alean passes on. No
-entries pass on when `HOME` or `XDG_CONFIG_HOME` is relative or `/` may itself be
-a repository (`/.git`, or `/HEAD`, `/objects` and `/refs`). Since `HOME` points away from the
+so an unreadable file or include there changes nothing. None of its
+`safe.directory` entries pass on, so a repository owned by another user fails
+git's ownership check and the command reports `unknown` (#70). A bare repository
+is used only when named (`safe.bareRepository=explicit`, git 2.38 and later), so
+discovery never opens one found inside a work tree. Since `HOME` points away from the
 user's files, a repository setting that names a file under `~` (such as
 `blame.ignoreRevsFile` for `debt --age`) finds none. The engine that `--quality` runs on a
 cache miss starts git itself and still sees the user's configuration (#69). Every call runs with an empty protocol allow

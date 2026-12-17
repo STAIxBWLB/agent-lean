@@ -1,10 +1,12 @@
 //! `delta`, `debt` and `facts` run without the user's git configuration (#65): an unreadable
-//! global file or include changes nothing, and only `safe.directory` passes on.
+//! global file or include changes nothing, no `safe.directory` entry of it passes on (#70), and a
+//! bare repository is used only when named.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
@@ -16,12 +18,19 @@ const BIN: &str = env!("CARGO_BIN_EXE_alean");
 struct Dir(PathBuf);
 
 impl Dir {
+    /// A fresh directory: never one, or a link, that is already there, which stays untouched.
     fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("alean-config-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        // A fresh directory only: never adopt one, or a link, that is already there.
-        fs::create_dir(&p).unwrap();
-        Dir(p.canonicalize().unwrap())
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let leaf = format!("alean-config-{}-{n}-{name}", std::process::id());
+            let p = std::env::temp_dir().join(leaf);
+            match fs::create_dir(&p) {
+                Ok(()) => return Dir(p.canonicalize().unwrap()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("{}: {e}", p.display()),
+            }
+        }
     }
 }
 
@@ -107,27 +116,24 @@ fn assert_dubious(v: &Value) {
 /// git's own test switch makes a repository count as another user's.
 const OTHER: (&str, &str) = ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
 
-/// Whether this git rejects `dir` under the test switch and honors a command-line
-/// `safe.directory` for it (git 2.38 and later). The ownership tests need both.
-fn ownership_testable(dir: &Path) -> bool {
-    let rev_parse = |extra: &[&str]| {
+/// Whether this git rejects `dir` under the test switch and opens it with a global
+/// `safe.directory` entry, so that the user's own git would open it. The ownership test needs both.
+fn ownership_testable(dir: &Path, global: &str) -> bool {
+    let rev_parse = |global: &str| {
         command("git")
-            .args(extra)
             .arg("-C")
             .arg(dir)
             .args(["rev-parse", "HEAD"])
             .env(OTHER.0, OTHER.1)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", global)
             .output()
             .unwrap()
             .status
             .success()
     };
-    let entry = format!("safe.directory={}", dir.display());
-    let ok = !rev_parse(&[]) && rev_parse(&["-c", &entry]);
+    let ok = !rev_parse("/dev/null") && rev_parse(global);
     if !ok {
-        eprintln!("skipped: this git cannot simulate another owner with a command-line exception");
+        eprintln!("skipped: this git cannot simulate another owner");
     }
     ok
 }
@@ -189,120 +195,69 @@ fn a_global_setting_or_one_from_the_environment_changes_nothing() {
 }
 
 #[test]
-fn only_the_safe_directory_entries_pass_on() {
+fn no_entry_of_the_users_configuration_trusts_another_owner() {
     let (d, range) = fixture("safe");
-    if !ownership_testable(&d.0) {
-        return;
-    }
     let home = Dir::new("safe-home");
     let global = home.0.join("global");
-    let global = global.to_str().unwrap();
-    fs::write(global, "[core]\n\tabbrev = bogus\n").unwrap();
-    for (code, _, v) in runs(&d.0, &range, &[OTHER, ("GIT_CONFIG_GLOBAL", global)]) {
-        assert_eq!(code, Some(3), "{v}");
-        assert_dubious(&v);
-    }
     fs::write(
-        global,
-        format!(
-            "[core]\n\tabbrev = bogus\n[safe]\n\tdirectory = {}\n",
-            d.0.display()
-        ),
+        &global,
+        format!("[safe]\n\tdirectory = {}\n", d.0.display()),
     )
     .unwrap();
-    assert_known(&d.0, &range, &[OTHER, ("GIT_CONFIG_GLOBAL", global)]);
-    // GIT_CONFIG points `git config` alone at another file; the global entry still counts.
-    let redirected = [
-        OTHER,
-        ("GIT_CONFIG_GLOBAL", global),
-        ("GIT_CONFIG", "/dev/null"),
-    ];
-    assert_known(&d.0, &range, &redirected);
-    // A relative GIT_CONFIG_GLOBAL names a file below the current directory.
-    fs::copy(global, d.0.join(".git/alean-global")).unwrap();
-    assert_known(
-        &d.0,
-        &range,
-        &[OTHER, ("GIT_CONFIG_GLOBAL", ".git/alean-global")],
-    );
-    // A relative HOME would make git expand `~` in a value against another directory: no entries.
-    let relative_home = [OTHER, ("GIT_CONFIG_GLOBAL", global), ("HOME", ".")];
-    for (code, _, v) in runs(&d.0, &range, &relative_home) {
-        assert_eq!(code, Some(3), "{v}");
-        assert_dubious(&v);
+    let global = global.to_str().unwrap();
+    if !ownership_testable(&d.0, global) {
+        return;
     }
-    // Nor does a system entry come back through git's own ownership check when none pass on.
     let system = home.0.join("system");
     fs::write(&system, "[safe]\n\tdirectory = *\n").unwrap();
     let system = system.to_str().unwrap();
-    // The test environment sets GIT_CONFIG_NOSYSTEM; the user's would not.
-    let with_system = [
-        OTHER,
-        ("GIT_CONFIG_NOSYSTEM", "0"),
-        ("GIT_CONFIG_SYSTEM", system),
-    ];
-    let dropped = [
-        with_system[0],
-        with_system[1],
-        with_system[2],
-        ("HOME", "."),
-    ];
-    for (code, _, v) in runs(&d.0, &range, &dropped) {
-        assert_eq!(code, Some(3), "{v}");
-        assert_dubious(&v);
-    }
-    assert_known(&d.0, &range, &with_system);
-    // An entry of the repository's own configuration does not count, as in git.
-    git(&d.0, &["config", "safe.directory", "*"]);
-    for (code, _, v) in runs(&d.0, &range, &[OTHER]) {
-        assert_eq!(code, Some(3), "{v}");
-        assert_dubious(&v);
+    let entry = format!("'safe.directory'='{}'", d.0.display());
+    for env in [
+        vec![OTHER, ("GIT_CONFIG_GLOBAL", global)],
+        // The test environment sets GIT_CONFIG_NOSYSTEM; the user's would not.
+        vec![
+            OTHER,
+            ("GIT_CONFIG_NOSYSTEM", "0"),
+            ("GIT_CONFIG_SYSTEM", system),
+        ],
+        vec![OTHER, ("GIT_CONFIG_PARAMETERS", &entry)],
+    ] {
+        for (code, _, v) in runs(&d.0, &range, &env) {
+            assert_eq!(code, Some(3), "{env:?}: {v}");
+            assert_dubious(&v);
+        }
     }
 }
 
 #[test]
-fn a_conditional_include_of_the_current_repository_trusts_no_other() {
-    let (a, _) = fixture("include-a");
-    let (b, _) = fixture("include-b");
-    if !ownership_testable(&b.0) {
-        return;
-    }
-    // A is trusted; an include for A alone would trust every repository.
-    let home = Dir::new("include-home");
-    let inc = home.0.join("inc");
-    fs::write(&inc, "[safe]\n\tdirectory = *\n").unwrap();
-    let global = home.0.join("global");
-    fs::write(
-        &global,
-        format!(
-            "[safe]\n\tdirectory = {a}\n[includeIf \"gitdir:{a}/\"]\n\tpath = {}\n",
-            inc.display(),
-            a = a.0.display(),
-        ),
-    )
-    .unwrap();
-    let global = global.to_str().unwrap();
-    let in_a = command("git")
-        .arg("-C")
-        .arg(&a.0)
-        .args(["config", "--includes", "--get-all", "safe.directory"])
-        .env(OTHER.0, OTHER.1)
-        .env("GIT_CONFIG_GLOBAL", global)
+fn a_bare_repository_is_used_only_when_named() {
+    let (d, range) = fixture("bare");
+    // A bare repository inside the work tree whose configuration names another work tree.
+    let bare = d.0.join("embedded");
+    git(&d.0, &["init", "-q", "--bare", "embedded"]);
+    let dir = format!("--git-dir={}", bare.display());
+    git(&d.0, &[&dir, "config", "core.bare", "false"]);
+    git(
+        &d.0,
+        &[&dir, "config", "core.worktree", d.0.to_str().unwrap()],
+    );
+    let refused = command("git")
+        .args(["-c", "safe.bareRepository=explicit", "-C"])
+        .arg(&bare)
+        .args(["rev-parse", "--git-dir"])
         .output()
         .unwrap();
-    let in_a = String::from_utf8(in_a.stdout).unwrap();
-    assert!(
-        in_a.lines().any(|l| l == "*"),
-        "the include applies in A: {in_a}"
-    );
-    let env = [OTHER, ("GIT_CONFIG_GLOBAL", global)];
-    let out = alean(&a.0, &["facts", "at", "a.rs:2"], &env);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    let b_root = b.0.to_str().unwrap();
-    let out = alean(&a.0, &["facts", "--root", b_root, "at", "a.rs:2"], &env);
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(out.status.code(), Some(3), "{v}");
-    assert_dubious(&v);
+    if refused.status.success() {
+        eprintln!("skipped: this git does not know safe.bareRepository");
+        return;
+    }
+    for (code, _, v) in runs(&bare, &range, &[]) {
+        assert_eq!(code, Some(3), "{v}");
+        let reason = v["reason"].as_str().unwrap();
+        assert!(reason.contains("safe.bareRepository"), "{v}");
+    }
+    // The scratch git directory of `delta` is named, so it still works.
+    assert_known(&d.0, &range, &[]);
 }
 
 #[test]
