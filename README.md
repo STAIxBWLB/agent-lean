@@ -22,10 +22,12 @@ asuite install alean
 ```
 
 `asuite update alean` and `asuite rollback alean` then switch its version. The
-plugin below finds the version Suite activates only after a one-time link of
-its data-directory path; the steps and their undo are in agent-suite's README,
-section "Install alean on request". Suite installs no engine and writes no
-instruction file.
+plugin below looks in the data directory first, then on `PATH`. Without a
+standalone copy it finds the link Suite made (`command -v alean` shows it), so
+that directory must be on the agent's `PATH`. A standalone copy already in the data directory takes
+precedence and keeps its own version; to hand that path to Suite, follow the
+migration and its undo in agent-suite's README, section "Install alean on
+request". Suite installs no engine and writes no instruction file.
 
 ### As a Claude Code plugin
 
@@ -47,7 +49,8 @@ are available:
 | `/alean:audit` | The same for the whole repository. Changes nothing. |
 
 Enable one rules plugin per profile. The ponytail plugin gives each session
-rules of its own; with both enabled, every session and subagent gets two sets.
+rules of its own; with both enabled and active (their default), every session
+and subagent gets two sets.
 Disable one of them in that profile, for example
 `claude plugin disable ponytail@ponytail --scope user`.
 
