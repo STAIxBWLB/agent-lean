@@ -177,26 +177,6 @@ pub fn not_a_work_tree(stderr: &str) -> bool {
     })
 }
 
-/// Whether git could not resolve `rev`: a line of stderr starts with git's whole message for it,
-/// so a quoted search that spans lines or holds such words is still `rev`, and a fatal line before
-/// it (a blocked lazy fetch) changes nothing (#71).
-pub fn unknown_revision(stderr: &str, rev: &str) -> bool {
-    [
-        format!("fatal: bad revision '{rev}'"),
-        format!(
-            "fatal: ambiguous argument '{rev}': unknown revision or path not in the working tree."
-        ),
-    ]
-    .iter()
-    .any(|m| {
-        stderr.match_indices(m.as_str()).any(|(at, _)| {
-            let end = at + m.len();
-            (at == 0 || stderr[..at].ends_with('\n'))
-                && (end == stderr.len() || stderr[end..].starts_with('\n'))
-        })
-    })
-}
-
 /// What to do about a repository owned by another user.
 pub const OWNER_NOTE: &str = "alean reads no safe.directory exception (#70): run it as the \
 owner of the repository, or in a clone of your own";
@@ -542,25 +522,9 @@ mod tests {
         assert!(not_a_work_tree(
             "fatal: this operation must be run in a work tree"
         ));
-        let rev = "HEAD^{/not a git repository}";
-        let search = format!("fatal: bad revision '{rev}'");
-        assert!(!not_a_work_tree(&search));
-        assert!(unknown_revision(&search, rev));
-        assert!(!unknown_revision(&search, "HEAD"));
-        // A search over lines, one of which reads like a fatal line.
-        let rev = "HEAD^{/fix\n\nfatal: not a git repository}";
-        let search = format!("fatal: bad revision '{rev}'");
-        assert!(!not_a_work_tree(&search));
-        assert!(unknown_revision(&search, rev));
-        let ambiguous = "fatal: ambiguous argument 'x': unknown revision or path not in the \
-                         working tree.\nUse '--' to separate paths";
-        assert!(unknown_revision(ambiguous, "x"));
-        // A blocked lazy fetch fails first.
-        let fetch = "fatal: transport 'file' not allowed\nfatal: bad revision 'x'";
-        assert!(unknown_revision(fetch, "x"));
-        // Only the whole message on a line of its own.
-        assert!(!unknown_revision("fatal: bad revision 'xy'", "x"));
-        assert!(!unknown_revision("trace: fatal: bad revision 'x'", "x"));
+        // A quoted argument with the same words, on a later line.
+        let search = "fatal: bad revision 'HEAD^{/fix\n\nfatal: not a git repository}'";
+        assert!(!not_a_work_tree(search));
         let owner = "fatal: detected dubious ownership in repository at '/r/not a git repository'";
         assert!(!not_a_work_tree(owner));
     }

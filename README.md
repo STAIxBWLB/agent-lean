@@ -225,7 +225,9 @@ give that to `facts --root`. Since `HOME` points away from the
 user's files, a repository setting that names a file under `~` (such as
 `blame.ignoreRevsFile` for `debt --age`) finds none. The engine that `--quality` runs on a
 cache miss starts git itself and still sees the user's configuration (#69). Every call runs with an empty protocol allow
-list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote. A manifest
+list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote, and without
+`GIT_TRACE*`, since alean reads git's messages. A miss names its side by what
+`rev-parse` resolved before it, not by git's message (#71). A manifest
 or code file that is a symlink or submodule on one side is listed as `unread`.
 An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
 (use `HEAD^{/text}`) are refused. Needs git 2.31 or later

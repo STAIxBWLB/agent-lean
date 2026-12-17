@@ -332,10 +332,16 @@ const NULL_DEVICE: &str = "/dev/null";
 /// entries pass on (#70), so a repository owned by another user fails git's ownership check. A
 /// bare repository is used only when named (`GIT_DIR`), whatever the user set, and a transport
 /// policy of the user's configuration goes too, so no git transport is allowed: a lazy fetch from
-/// a promisor remote cannot reach it.
+/// a promisor remote cannot reach it. No `GIT_TRACE*` variable passes on either: a trace on stderr
+/// quotes the arguments among git's own messages, which alean reads (#71).
 pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
     for k in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
         c.env_remove(k);
+    }
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_TRACE") {
+            c.env_remove(k);
+        }
     }
     c.env("GIT_CONFIG_NOSYSTEM", "1")
         // git 2.38 reads the system file for its ownership check despite GIT_CONFIG_NOSYSTEM.
@@ -379,13 +385,12 @@ pub fn local_git(dir: &Path) -> Command {
     c
 }
 
-fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<Result<Vec<u8>, String>> {
+/// The output of `git rev-parse`, stdout also when it failed: it prints each answer before it
+/// reads the next argument.
+fn rev_parse(dir: &Path, args: &[&str]) -> std::io::Result<(bool, Vec<u8>, String)> {
     let out = local_git(dir).args(GIT_CONFIG).args(args).output()?;
-    Ok(if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    })
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Ok((out.status.success(), out.stdout, err))
 }
 
 /// One entry of `git diff --raw`.
@@ -787,7 +792,7 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
     let head_rev = format!("{}^{{commit}}", range.head);
     // `--end-of-options` keeps a revision that starts with `-` from reading as an option, and
     // the final `--` an unresolved one with a wildcard from reading as a path.
-    let parsed = match rev_parse(
+    let (ok, parsed, e) = match rev_parse(
         cwd,
         &[
             "rev-parse",
@@ -803,12 +808,18 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         ],
     ) {
         Err(_) => return empty.unknown("git-not-found".into()),
-        // First: git's trace quotes a search over lines, whose lines can read like a fatal one.
-        Ok(Err(e))
-            if crate::unknown_revision(&e, &base_rev) || crate::unknown_revision(&e, &head_rev) =>
-        {
-            // git quotes the argument it could not resolve.
-            let which = if crate::unknown_revision(&e, &base_rev) {
+        Ok(r) => r,
+    };
+    let text = String::from_utf8_lossy(&parsed);
+    let lines: Vec<&str> = text.lines().collect();
+    // git prints the repository's three lines and `--end-of-options` before it reads a revision,
+    // so a failure after them is a revision's, named by how many revisions it printed. git's
+    // message is not read for it: git may change or cut the quoted revision, and a search can
+    // quote any message (#71).
+    let found = lines.get(3) == Some(&"--end-of-options");
+    if !ok {
+        if found && (lines.len() == 4 || lines.len() == 5) {
+            let which = if lines.len() == 4 {
                 &range.base
             } else {
                 &range.head
@@ -819,18 +830,12 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             u.notes = git_notes(&e);
             return u;
         }
-        Ok(Err(e)) if crate::not_a_work_tree(&e) => {
+        if lines.is_empty() && crate::not_a_work_tree(&e) {
             return empty.unknown("not-a-git-work-tree".into());
         }
-        Ok(Err(e)) => return empty.git_failed(&e),
-        Ok(Ok(out)) => out,
-    };
-    let text = String::from_utf8_lossy(&parsed);
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|l| *l != "--end-of-options" && *l != "--")
-        .collect();
-    let [root, objects, format, base, head] = lines[..] else {
+        return empty.git_failed(&e);
+    }
+    let [root, objects, format, "--end-of-options", base, head, "--"] = lines[..] else {
         return empty.unknown("git-failed: rev-parse returned unexpected output".into());
     };
     // A negated side (`^X`) resolves to `^<id>`, which `git diff` would read as a reversed range.

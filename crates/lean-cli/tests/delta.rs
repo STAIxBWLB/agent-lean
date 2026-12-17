@@ -269,6 +269,34 @@ fn a_missed_search_that_quotes_a_failure_is_an_unknown_revision() {
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["reason"], format!("unknown-revision: {side}"), "{range}");
     }
+    // A search that git prints changed (a carriage return as `?`), and one that quotes the
+    // other side's whole message: still the side that missed.
+    let crlf = "HEAD^{/fix\r\n\r\nfatal: not a git repository}";
+    let quoting = "HEAD^{/x\nfatal: bad revision 'HEAD^{commit}'\nend}";
+    for side in [crlf, quoting] {
+        for (range, missed) in [
+            (format!("{side}..HEAD"), side),
+            (format!("HEAD..{side}"), side),
+        ] {
+            let out = alean(&d.0, &["delta", &range, "--json"]);
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                v["reason"],
+                format!("unknown-revision: {missed}"),
+                "{range}"
+            );
+        }
+    }
+    // Outside a repository, git's trace of a search that quotes the failure changes nothing.
+    let outside = Dir::new("quoted-failure-outside");
+    let range = "HEAD..HEAD^{/fix\n\nfatal: this operation must be run in a work tree}";
+    let out = alean_env(
+        &outside.0,
+        &["delta", range, "--json"],
+        &[("GIT_TRACE", Path::new("1"))],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["reason"], "not-a-git-work-tree", "{out:?}");
     // The final `--` of the rev-parse is no side of a range that resolves.
     let out = alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
