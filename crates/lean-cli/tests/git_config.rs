@@ -106,8 +106,7 @@ fn assert_known(dir: &Path, range: &str, env: &[(&str, &str)]) {
     }
 }
 
-/// Refused for its owner: git 2.36 and later say "dubious ownership", 2.35.2 to 2.35.x
-/// "unsafe repository".
+/// Refused for its owner: by the git version, "dubious ownership" or "unsafe repository".
 fn assert_dubious(v: &Value) {
     let reason = v["reason"].as_str().unwrap();
     assert!(
@@ -265,6 +264,17 @@ fn a_bare_repository_is_used_only_when_named() {
         assert_eq!(code, Some(3), "{v}");
         let reason = v["reason"].as_str().unwrap();
         assert!(reason.contains("safe.bareRepository"), "{v}");
+    }
+    // git's remedy, a configuration change, does not reach alean; its own note says what does.
+    let root = bare.to_str().unwrap();
+    let calls: [(&Path, &[&str]); 3] = [
+        (&bare, &["delta", &range]),
+        (&bare, &["debt"]),
+        (&d.0, &["facts", "--root", root, "at", "a.rs:2"]),
+    ];
+    for (dir, args) in calls {
+        let err = String::from_utf8_lossy(&alean(dir, args, &[]).stderr).into_owned();
+        assert!(err.contains(lean_core::BARE_NOTE), "{args:?}: {err}");
     }
     // The scratch git directory of `delta` is named, so it still works.
     assert_known(&d.0, &range, &[]);

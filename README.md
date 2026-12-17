@@ -216,10 +216,12 @@ configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`)
 so an unreadable file or include there changes nothing. None of its
 `safe.directory` entries pass on (#70): on a git with the ownership check (2.35.2
 and later, or one with it backported) a repository owned by another user that git
-finds by discovery fails the check, and the command reports `unknown`; a git
+finds by discovery fails the check, and the command reports `unknown`, unless git
+accepts it on its own (as root under `sudo`, the owner `SUDO_UID` names); a git
 without the check, or a repository named through `GIT_DIR`, skips it. From git
 2.38 a bare repository is used only when named (`safe.bareRepository=explicit`),
-so discovery never opens one found inside a work tree. Since `HOME` points away from the
+so discovery never opens one found inside a work tree: run in the work tree, or
+give that to `facts --root`. Since `HOME` points away from the
 user's files, a repository setting that names a file under `~` (such as
 `blame.ignoreRevsFile` for `debt --age`) finds none. The engine that `--quality` runs on a
 cache miss starts git itself and still sees the user's configuration (#69). Every call runs with an empty protocol allow
@@ -227,7 +229,8 @@ list (`GIT_ALLOW_PROTOCOL`), so no git transport can reach a remote. A manifest
 or code file that is a symlink or submodule on one side is listed as `unread`.
 An empty side is `HEAD`; `A...B`, a negated side (`^X`) and the `:/text` form
 (use `HEAD^{/text}`) are refused. Needs git 2.31 or later
-(`rev-parse --path-format`); every guard above holds from that version on.
+(`rev-parse --path-format`); the ownership check and `safe.bareRepository` hold
+from the versions named above.
 
 It reports the changed files with their line counts (`null` for a binary file),
 dependencies added and removed per manifest (`Cargo.toml`, `package.json`,

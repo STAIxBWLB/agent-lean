@@ -172,12 +172,28 @@ pub fn git_reason(stderr: &str) -> String {
 pub const OWNER_NOTE: &str = "alean reads no safe.directory exception (#70): run it as the \
 owner of the repository, or in a clone of your own";
 
-/// git's other lines, such as the remedy it suggests. For a repository owned by another user,
-/// git's remedy (a `safe.directory` exception) does not reach alean, so alean names its own.
+/// What to do about a bare repository found by discovery.
+pub const BARE_NOTE: &str = "alean opens a bare repository only when named, whatever \
+safe.bareRepository says: run it in the work tree, or give that to facts --root";
+
+/// alean's own remedy for git's refusal in `reason`, where git's (a configuration change) does
+/// not reach alean.
+pub fn refusal_note(reason: &str) -> Option<&'static str> {
+    let fatal = reason.strip_prefix("fatal: ")?;
+    if fatal.starts_with("detected dubious ownership") || fatal.starts_with("unsafe repository") {
+        Some(OWNER_NOTE)
+    } else if fatal.starts_with("cannot use bare repository") {
+        Some(BARE_NOTE)
+    } else {
+        None
+    }
+}
+
+/// git's other lines, such as the remedy it suggests, or alean's own (see [`refusal_note`]).
 pub(crate) fn git_notes(stderr: &str) -> Vec<String> {
     let reason = git_reason(stderr);
-    if reason.contains("dubious ownership") || reason.contains("unsafe repository") {
-        return vec![OWNER_NOTE.to_string()];
+    if let Some(note) = refusal_note(&reason) {
+        return vec![note.to_string()];
     }
     stderr
         .lines()
@@ -477,6 +493,19 @@ fn parse_blame(out: &str) -> Blame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_note_for_git_refusals_only() {
+        let owner = "fatal: detected dubious ownership in repository at '/r'";
+        assert_eq!(refusal_note(owner), Some(OWNER_NOTE));
+        let old = "fatal: unsafe repository ('/r' is owned by someone else)";
+        assert_eq!(refusal_note(old), Some(OWNER_NOTE));
+        let bare = "fatal: cannot use bare repository '/r' (safe.bareRepository is 'explicit')";
+        assert_eq!(refusal_note(bare), Some(BARE_NOTE));
+        // A revision that quotes the words is no refusal.
+        let search = "fatal: ambiguous argument 'HEAD^{/fix dubious ownership}': unknown revision";
+        assert_eq!(refusal_note(search), None);
+    }
 
     #[test]
     fn git_reason_takes_the_fatal_line() {
