@@ -230,6 +230,28 @@ fn a_negated_side_or_a_suffix_name_is_reported_correctly() {
 }
 
 #[test]
+fn a_missed_search_that_quotes_a_failure_is_an_unknown_revision() {
+    let (d, _, _) = fixture("quoted-failure");
+    // git quotes the search in its error; only the start of its fatal line names the failure.
+    for (range, side) in [
+        (
+            "HEAD^{/not a git repository}..HEAD",
+            "HEAD^{/not a git repository}",
+        ),
+        (
+            "HEAD..HEAD^{/this operation must be run in a work tree}",
+            "HEAD^{/this operation must be run in a work tree}",
+        ),
+    ] {
+        let out = alean(&d.0, &["delta", range, "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{range}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["status"], "unknown", "{range}");
+        assert_eq!(v["reason"], format!("unknown-revision: {side}"));
+    }
+}
+
+#[test]
 fn an_empty_side_is_head() {
     let (d, base, head) = fixture("empty-side");
     let full = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);

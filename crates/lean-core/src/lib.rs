@@ -168,6 +168,31 @@ pub fn git_reason(stderr: &str) -> String {
         .to_string()
 }
 
+/// The text after `fatal: ` of each of git's fatal lines, where git names what failed before it
+/// quotes an argument. A blocked lazy fetch fails first, before the line of the revision.
+fn fatal_texts(stderr: &str) -> impl Iterator<Item = &str> {
+    stderr
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("fatal: "))
+}
+
+/// Whether git failed for want of a work tree, by the start of a fatal line, so a quoted
+/// revision with the same words is not taken for it (#71).
+pub fn not_a_work_tree(stderr: &str) -> bool {
+    fatal_texts(stderr).any(|f| {
+        f.starts_with("not a git repository") || f == "this operation must be run in a work tree"
+    })
+}
+
+/// Whether git could not resolve a revision it quotes, by the start of a fatal line (#71).
+pub fn unknown_revision(stderr: &str) -> bool {
+    fatal_texts(stderr).any(|f| {
+        f.starts_with("bad revision ")
+            || (f.starts_with("ambiguous argument ")
+                && f.ends_with(": unknown revision or path not in the working tree."))
+    })
+}
+
 /// What to do about a repository owned by another user.
 pub const OWNER_NOTE: &str = "alean reads no safe.directory exception (#70): run it as the \
 owner of the repository, or in a clone of your own";
@@ -246,9 +271,7 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     let cwd_s = cwd.to_string_lossy().into_owned();
     let top = match git_full(cwd, &["rev-parse", "--show-toplevel"]) {
         Err(_) => return Ledger::unknown(cwd_s, word, "git-not-found"),
-        Ok(Err(e))
-            if e.contains("not a git repository") || e.contains("must be run in a work tree") =>
-        {
+        Ok(Err(e)) if not_a_work_tree(&e) => {
             return Ledger::unknown(cwd_s, word, "not-a-git-work-tree");
         }
         // Any other failure (dubious ownership, a broken config) is stated with git's message.
@@ -505,6 +528,28 @@ mod tests {
         // A revision that quotes the words is no refusal.
         let search = "fatal: ambiguous argument 'HEAD^{/fix dubious ownership}': unknown revision";
         assert_eq!(refusal_note(search), None);
+    }
+
+    #[test]
+    fn a_failure_is_named_by_the_start_of_the_fatal_line() {
+        assert!(not_a_work_tree(
+            "fatal: not a git repository (or any of the parent directories): .git"
+        ));
+        assert!(not_a_work_tree(
+            "fatal: this operation must be run in a work tree"
+        ));
+        let search = "fatal: ambiguous argument 'HEAD^{/not a git repository}': unknown revision \
+                      or path not in the working tree.\nUse '--' to separate paths";
+        assert!(!not_a_work_tree(search));
+        assert!(unknown_revision(search));
+        assert!(unknown_revision("fatal: bad revision 'x'"));
+        // A blocked lazy fetch fails first.
+        let fetch = format!("fatal: transport 'file' not allowed\n{search}");
+        assert!(unknown_revision(&fetch));
+        let owner = "fatal: detected dubious ownership in repository at '/r/bad revision \
+                     /not a git repository'";
+        assert!(!not_a_work_tree(owner));
+        assert!(!unknown_revision(owner));
     }
 
     #[test]

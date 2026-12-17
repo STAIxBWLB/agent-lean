@@ -801,12 +801,10 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         ],
     ) {
         Err(_) => return empty.unknown("git-not-found".into()),
-        Ok(Err(e))
-            if e.contains("not a git repository") || e.contains("must be run in a work tree") =>
-        {
+        Ok(Err(e)) if crate::not_a_work_tree(&e) => {
             return empty.unknown("not-a-git-work-tree".into());
         }
-        Ok(Err(e)) if e.contains("unknown revision") || e.contains("bad revision") => {
+        Ok(Err(e)) if crate::unknown_revision(&e) => {
             // git quotes the argument it could not resolve.
             let which = if e.contains(&format!("'{base_rev}'")) {
                 &range.base

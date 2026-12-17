@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use lean_code::{Def, FILE_SCOPE, File, Lang, read};
 use lean_core::delta::{Isolated, is_blob_mode, is_object_id, local_git, read_blobs};
-use lean_core::{MAX_FILE_BYTES, git_reason, refusal_note};
+use lean_core::{MAX_FILE_BYTES, git_reason, not_a_work_tree, refusal_note};
 use serde::Serialize;
 
 /// After this the answer is `truncated`.
@@ -399,7 +399,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         return Ok(out.stdout);
     }
     let err = String::from_utf8_lossy(&out.stderr);
-    if err.contains("not a git repository") || err.contains("must be run in a work tree") {
+    if not_a_work_tree(&err) {
         return Err("not-a-git-work-tree".into());
     }
     Err(git_failed(&err))

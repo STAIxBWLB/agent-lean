@@ -237,6 +237,22 @@ fn no_entry_of_the_users_configuration_trusts_another_owner() {
 }
 
 #[test]
+fn a_refusal_that_quotes_a_path_with_the_words_is_no_missing_work_tree() {
+    // git quotes the repository's path in its refusal (#71).
+    let (d, range) = fixture("not a git repository");
+    let home = Dir::new("quoted-home");
+    let global = home.0.join("global");
+    fs::write(&global, format!("[safe]\n\tdirectory = {}\n", quoted(&d.0))).unwrap();
+    if !ownership_testable(&d.0, global.to_str().unwrap()) {
+        return;
+    }
+    for (code, _, v) in runs(&d.0, &range, &[OTHER]) {
+        assert_eq!(code, Some(3), "{v}");
+        assert_dubious(&v);
+    }
+}
+
+#[test]
 fn a_bare_repository_is_used_only_when_named() {
     let (d, range) = fixture("bare");
     // A bare repository inside the work tree whose configuration names another work tree.
