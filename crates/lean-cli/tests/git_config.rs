@@ -274,6 +274,30 @@ fn a_bare_repository_is_used_only_when_named() {
         let err = String::from_utf8_lossy(&alean(dir, args, &[]).stderr).into_owned();
         assert!(err.contains(lean_core::BARE_NOTE), "{args:?}: {err}");
     }
+    // A stderr that cannot be written changes neither the answer nor the exit code (#72).
+    #[cfg(target_os = "linux")]
+    for (dir, args) in calls {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut args = args.to_vec();
+        args.push("--json");
+        if args[0] == "facts" {
+            args.pop();
+        }
+        let out = command(BIN)
+            .args(&args)
+            .current_dir(dir)
+            .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
+            .env("PATH", git_only_path())
+            .stderr(full)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {out:?}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["status"], "unknown", "{args:?}: {v}");
+    }
     // The scratch git directory of `delta` is named, so it still works.
     assert_known(&d.0, &range, &[]);
 }

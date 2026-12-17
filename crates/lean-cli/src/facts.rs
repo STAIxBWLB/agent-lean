@@ -296,7 +296,7 @@ pub fn run(args: FactsArgs) -> ExitCode {
         } => {
             // Only after parsing does clap propagate a global --rev given before pr-context.
             if changed_lines && args.rev.is_none() {
-                eprintln!("alean: --changed-lines requires a pinned revision. Pass --rev COMMIT");
+                diag!("alean: --changed-lines requires a pinned revision. Pass --rev COMMIT");
                 return ExitCode::from(2);
             }
             Query::PrContext {
@@ -380,7 +380,7 @@ const NOT_FOUND: &str = "symbol-not-found";
 fn git_failed(stderr: &str) -> String {
     let line = git_reason(stderr);
     if let Some(note) = refusal_note(&line) {
-        eprintln!("alean: {note}");
+        diag!("alean: {note}");
     }
     format!(
         "git-failed: {}",

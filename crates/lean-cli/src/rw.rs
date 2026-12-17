@@ -51,20 +51,19 @@ fn missing_message(
 
 /// Say on stderr why `st` has no engine to run and what to do about it.
 pub fn explain_missing(st: &EngineStatus, ctx: &Context) {
-    eprint!(
-        "{}",
-        missing_message(
-            st,
-            lean_engine::installs_inside_repo(ctx),
-            ctx.data_dir.is_none(),
-        )
+    let msg = missing_message(
+        st,
+        lean_engine::installs_inside_repo(ctx),
+        ctx.data_dir.is_none(),
     );
+    // A failed write must not change the exit code (#72).
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), msg.as_bytes());
 }
 
 /// Run with `args` exactly as given after `rw`; `main` passes them without parsing.
 pub fn run(args: Vec<OsString>) -> ExitCode {
     if let Some(flag) = lean_engine::refused_server_mode(&args) {
-        eprintln!("alean: rw does not run ripwire's server modes ({flag})");
+        diag!("alean: rw does not run ripwire's server modes ({flag})");
         return ExitCode::from(2);
     }
     let ctx = Context::from_env();
@@ -75,7 +74,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     };
     // exec replaces this process: output, exit code and signals are the engine's own.
     let err = cmd.exec();
-    eprintln!("alean: could not run ripwire: {err}");
+    diag!("alean: could not run ripwire: {err}");
     ExitCode::from(3)
 }
 
