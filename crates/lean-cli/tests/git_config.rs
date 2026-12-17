@@ -103,19 +103,32 @@ fn assert_dubious(v: &Value) {
     );
 }
 
-/// git's own test switch makes a repository count as another user's; a git before 2.36
-/// ignores it.
+/// git's own test switch makes a repository count as another user's.
 const OTHER: (&str, &str) = ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
 
-fn switch_works(dir: &Path) -> bool {
-    let out = command("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "HEAD"])
-        .env(OTHER.0, OTHER.1)
-        .output()
-        .unwrap();
-    !out.status.success()
+/// Whether this git rejects `dir` under the test switch and honors a command-line
+/// `safe.directory` for it (git 2.38 and later). The ownership tests need both.
+fn ownership_testable(dir: &Path) -> bool {
+    let rev_parse = |extra: &[&str]| {
+        command("git")
+            .args(extra)
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "HEAD"])
+            .env(OTHER.0, OTHER.1)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let entry = format!("safe.directory={}", dir.display());
+    let ok = !rev_parse(&[]) && rev_parse(&["-c", &entry]);
+    if !ok {
+        eprintln!("skipped: this git cannot simulate another owner with a command-line exception");
+    }
+    ok
 }
 
 /// A file nobody but root can read; `None` when this process reads it anyway.
@@ -177,8 +190,7 @@ fn a_global_setting_or_one_from_the_environment_changes_nothing() {
 #[test]
 fn only_the_safe_directory_entries_pass_on() {
     let (d, range) = fixture("safe");
-    if !switch_works(&d.0) {
-        eprintln!("skipped: this git ignores {}", OTHER.0);
+    if !ownership_testable(&d.0) {
         return;
     }
     let home = Dir::new("safe-home");
@@ -205,6 +217,13 @@ fn only_the_safe_directory_entries_pass_on() {
         ("GIT_CONFIG", "/dev/null"),
     ];
     assert_known(&d.0, &range, &redirected);
+    // A relative GIT_CONFIG_GLOBAL names a file below the current directory.
+    fs::copy(global, d.0.join(".git/alean-global")).unwrap();
+    assert_known(
+        &d.0,
+        &range,
+        &[OTHER, ("GIT_CONFIG_GLOBAL", ".git/alean-global")],
+    );
     // An entry of the repository's own configuration does not count, as in git.
     git(&d.0, &["config", "safe.directory", "*"]);
     for (code, _, v) in runs(&d.0, &range, &[OTHER]) {
@@ -217,10 +236,10 @@ fn only_the_safe_directory_entries_pass_on() {
 fn a_conditional_include_of_the_current_repository_trusts_no_other() {
     let (a, _) = fixture("include-a");
     let (b, _) = fixture("include-b");
-    if !switch_works(&b.0) {
-        eprintln!("skipped: this git ignores {}", OTHER.0);
+    if !ownership_testable(&b.0) {
         return;
     }
+    // A is trusted; an include for A alone would trust every repository.
     let home = Dir::new("include-home");
     let inc = home.0.join("inc");
     fs::write(&inc, "[safe]\n\tdirectory = *\n").unwrap();
@@ -228,14 +247,30 @@ fn a_conditional_include_of_the_current_repository_trusts_no_other() {
     fs::write(
         &global,
         format!(
-            "[includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
-            a.0.display(),
-            inc.display()
+            "[safe]\n\tdirectory = {a}\n[includeIf \"gitdir:{a}/\"]\n\tpath = {}\n",
+            inc.display(),
+            a = a.0.display(),
         ),
     )
     .unwrap();
+    let global = global.to_str().unwrap();
+    let in_a = command("git")
+        .arg("-C")
+        .arg(&a.0)
+        .args(["config", "--includes", "--get-all", "safe.directory"])
+        .env(OTHER.0, OTHER.1)
+        .env("GIT_CONFIG_GLOBAL", global)
+        .output()
+        .unwrap();
+    let in_a = String::from_utf8(in_a.stdout).unwrap();
+    assert!(
+        in_a.lines().any(|l| l == "*"),
+        "the include applies in A: {in_a}"
+    );
+    let env = [OTHER, ("GIT_CONFIG_GLOBAL", global)];
+    let out = alean(&a.0, &["facts", "at", "a.rs:2"], &env);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
     let b_root = b.0.to_str().unwrap();
-    let env = [OTHER, ("GIT_CONFIG_GLOBAL", global.to_str().unwrap())];
     let out = alean(&a.0, &["facts", "--root", b_root, "at", "a.rs:2"], &env);
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(3), "{v}");

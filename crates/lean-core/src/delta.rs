@@ -345,15 +345,20 @@ pub(crate) fn without_user_config(c: &mut Command) -> &mut Command {
         // Before git 2.32 GIT_CONFIG_GLOBAL is ignored and the global file is looked up under
         // HOME and XDG_CONFIG_HOME; a path below the null device is no file.
         .env("HOME", NULL_DEVICE)
-        .env("XDG_CONFIG_HOME", NULL_DEVICE)
-        .env("GIT_NO_LAZY_FETCH", "1")
-        // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
-        // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
-        .env("GIT_ALLOW_PROTOCOL", "");
+        .env("XDG_CONFIG_HOME", NULL_DEVICE);
+    no_transport(c);
     for dir in safe_directories() {
         c.arg("-c").arg(dir);
     }
     c
+}
+
+/// No lazy fetch from a promisor remote and no transport at all.
+fn no_transport(c: &mut Command) -> &mut Command {
+    c.env("GIT_NO_LAZY_FETCH", "1")
+        // An empty allow list admits no transport, so a lazy fetch cannot reach a remote
+        // even on a git too old to know GIT_NO_LAZY_FETCH (added in git 2.45).
+        .env("GIT_ALLOW_PROTOCOL", "")
 }
 
 /// Configuration from the environment.
@@ -362,19 +367,35 @@ const USER_CONFIG_ENV: [&str; 3] = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_
 /// `safe.directory=<value>` for each entry of the system and global scopes, read once per process
 /// from the user's files. As in git's own ownership check, no repository is open during the read,
 /// so a conditional include (`includeIf "gitdir:..."`) for the current repository adds nothing,
-/// and a repository's own entries never count. When the read fails, as with an unreadable
-/// include, there are none.
+/// and a repository's own entries never count. A relative location of the user's files still
+/// names a file below the current directory. When the read fails, as with an unreadable include,
+/// or the current directory is unknown, there are none.
 fn safe_directories() -> &'static [OsString] {
     static SAFE: OnceLock<Vec<OsString>> = OnceLock::new();
     SAFE.get_or_init(|| {
+        let Ok(cwd) = std::env::current_dir() else {
+            return Vec::new();
+        };
         let mut c = Command::new("git");
+        for k in [
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            let relative =
+                std::env::var_os(k).filter(|v| !v.is_empty() && Path::new(v).is_relative());
+            if let Some(v) = relative {
+                c.env(k, cwd.join(v));
+            }
+        }
         for k in USER_CONFIG_ENV
             .iter()
             .chain(&["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"])
         {
             c.env_remove(k);
         }
-        let out = c
+        let out = no_transport(&mut c)
             .current_dir("/")
             .env("LC_ALL", "C")
             .args(["config", "--show-scope", "--includes", "--type=path"])
