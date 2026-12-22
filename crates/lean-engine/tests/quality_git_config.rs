@@ -111,8 +111,7 @@ const MODE: i32 = 8;
 /// with it and nothing kept out exits with. The fixture's replacement fails a run with none.
 fn cases(tmp: &Path) -> Vec<Case> {
     let pairs = |p: &[(&'static str, &str)]| p.iter().map(|(k, v)| (*k, v.into())).collect();
-    let repo = tmp.join("repo").to_str().unwrap().to_owned();
-    vec![
+    let mut cases = vec![
         ("no user configuration", Vec::new(), REPLACEMENT),
         (
             "GIT_CONFIG_GLOBAL",
@@ -162,9 +161,11 @@ fn cases(tmp: &Path) -> Vec<Case> {
             pairs(&[("GIT_ATTR_SOURCE", "refs/heads/none")]),
             ATTRIBUTE,
         ),
+    ];
+    if let Some(repo) = tmp.join("repo").to_str() {
         // A repository of another owner that the user trusts (#70): its entries follow alean's
         // own, and git refuses it without them.
-        (
+        cases.push((
             "ALEAN_SAFE_DIRECTORY",
             pairs(&[
                 ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"),
@@ -172,8 +173,11 @@ fn cases(tmp: &Path) -> Vec<Case> {
                 (TRUST, &format!("/nonexistent {repo}")),
             ]),
             SETTING,
-        ),
-    ]
+        ));
+    } else {
+        eprintln!("skipped ALEAN_SAFE_DIRECTORY: non-UTF-8 fixture path");
+    }
+    cases
 }
 
 #[test]
@@ -361,4 +365,35 @@ fn engine_run_of_a_case() {
         Quality::Known { cached, .. } => assert!(!cached),
         Quality::Unknown { reason, .. } => panic!("{reason}"),
     }
+}
+
+#[test]
+fn non_utf8_fixture_keeps_all_cases_except_trust() {
+    let tmp = PathBuf::from(OsString::from_vec(vec![255]));
+    let names = |p: &Path| cases(p).into_iter().map(|c| c.0).collect::<Vec<_>>();
+    let mut expected = names(Path::new("fixture"));
+    expected.retain(|name| *name != "ALEAN_SAFE_DIRECTORY");
+    assert_eq!(names(&tmp), expected);
+}
+
+// Linux permits a non-UTF-8 directory on disk. Exercise the child and fake engine too.
+#[cfg(target_os = "linux")]
+#[test]
+fn quality_runs_under_non_utf8_tmpdir() {
+    let parent = Dir::new();
+    let tmp = parent.0.join(OsString::from_vec(vec![255]));
+    fs::create_dir(&tmp).unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .env("TMPDIR", tmp)
+        .args([
+            "--exact",
+            "an_uncached_report_ignores_the_users_git_configuration",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{out:?}"
+    );
 }

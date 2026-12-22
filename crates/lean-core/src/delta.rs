@@ -218,6 +218,13 @@ impl Delta {
     }
 }
 
+/// Only failures after starting git may be interpreted as revision or object errors.
+#[derive(Debug)]
+pub enum GitError {
+    Spawn(std::io::Error),
+    Failed(String),
+}
+
 /// A scratch, bare git directory that shares the repository's objects and nothing else: no
 /// repository, global or system configuration, no attributes from the work tree,
 /// `info/attributes`, `core.attributesFile` or the system, no replace refs and no lazy
@@ -301,16 +308,18 @@ impl Isolated {
         c
     }
 
-    pub fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    pub fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
         let out = self
             .command()
             .args(args)
             .output()
-            .map_err(|e| e.to_string())?;
+            .map_err(GitError::Spawn)?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            Err(GitError::Failed(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ))
         }
     }
 }
@@ -567,7 +576,7 @@ pub fn read_blobs(
     git: &Isolated,
     ids: &BTreeSet<String>,
     until: Option<Instant>,
-) -> Result<Blobs, String> {
+) -> Result<Blobs, GitError> {
     let mut out = BTreeMap::new();
     if ids.is_empty() {
         return Ok(out);
@@ -579,7 +588,7 @@ pub fn read_blobs(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(GitError::Spawn)?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     let request: String = ids.iter().map(|id| format!("{id}\n")).collect();
     let writer = std::thread::spawn(move || {
@@ -641,13 +650,17 @@ pub fn read_blobs(
     // and a writer blocked on a full stdin returns.
     drop(reader);
     let _ = writer.join();
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| GitError::Failed(e.to_string()))?;
     let err = err_reader.join().unwrap_or_default();
     if let Some(f) = failure {
-        return Err(if err.trim().is_empty() { f } else { err });
+        return Err(GitError::Failed(if err.trim().is_empty() {
+            f
+        } else {
+            err
+        }));
     }
     if !status.success() {
-        return Err(err);
+        return Err(GitError::Failed(err));
     }
     Ok(out)
 }
@@ -951,7 +964,8 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         head,
         "--",
     ]) {
-        Err(e) => return partial_hint(d.git_failed(&e), objects, base, head),
+        Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+        Err(GitError::Failed(e)) => return partial_hint(d.git_failed(&e), objects, base, head),
         Ok(out) => out,
     };
     let (raws, nums) = match parse_diff(&diff) {
@@ -973,7 +987,8 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
     }
     let blobs = match read_blobs(&git, &ids, None) {
         Ok(b) => b,
-        Err(e) => return partial_hint(d.git_failed(&e), objects, base, head),
+        Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+        Err(GitError::Failed(e)) => return partial_hint(d.git_failed(&e), objects, base, head),
     };
     let side = |mode: &str, id: &str| -> Side {
         if zero(id) {

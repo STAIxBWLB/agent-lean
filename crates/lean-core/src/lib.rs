@@ -252,7 +252,7 @@ fn scan_file(root: &Path, rel: &[u8], path: &str, word: &str) -> FileResult {
 
 /// The reason for a git that could not be started: `git-not-found` when there is none, else
 /// the system's error, such as an environment too large for it (#70).
-pub(crate) fn spawn_failure(e: &std::io::Error) -> String {
+pub fn spawn_failure(e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
         "git-not-found".into()
     } else {
@@ -281,14 +281,17 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     ledger.head = match git_full(&root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
         Ok(Ok(h)) => Some(String::from_utf8_lossy(&trim_nl(h)).into_owned()),
         // Only an unborn branch has no commits; any other failure is stated, never guessed.
-        Ok(Err(_)) if unborn(&root) => None,
-        Ok(Err(e)) => return Ledger::git_failed(ledger.root, word, &e),
-        Err(e) => return Ledger::unknown(ledger.root, word, &format!("git-failed: {e}")),
+        Ok(Err(e)) => match unborn(&root) {
+            Ok(true) => None,
+            Ok(false) => return Ledger::git_failed(ledger.root, word, &e),
+            Err(io) => return Ledger::unknown(ledger.root, word, &spawn_failure(&io)),
+        },
+        Err(e) => return Ledger::unknown(ledger.root, word, &spawn_failure(&e)),
     };
     let list = match git_full(&root, &["ls-files", "-z"]) {
         Ok(Ok(list)) => list,
         Ok(Err(e)) => return Ledger::git_failed(ledger.root, word, &e),
-        Err(e) => return Ledger::unknown(ledger.root, word, &format!("git-failed: {e}")),
+        Err(e) => return Ledger::unknown(ledger.root, word, &spawn_failure(&e)),
     };
     let mut files: Vec<&[u8]> = list.split(|&b| b == 0).filter(|p| !p.is_empty()).collect();
     files.dedup(); // unmerged paths appear once per stage
@@ -368,17 +371,15 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
 }
 
 /// HEAD names a branch whose ref does not exist yet: a repository without commits.
-fn unborn(root: &Path) -> bool {
-    let Ok(Ok(name)) = git_full(root, &["symbolic-ref", "-q", "HEAD"]) else {
-        return false;
+fn unborn(root: &Path) -> std::io::Result<bool> {
+    let Ok(name) = git_full(root, &["symbolic-ref", "-q", "HEAD"])? else {
+        return Ok(false);
     };
     let name = String::from_utf8_lossy(&trim_nl(name)).into_owned();
     // for-each-ref matches by prefix (`refs/heads/a` also lists `refs/heads/a/b`), so look
     // for the exact name: the branch is unborn only when no line names it.
-    match git_full(root, &["for-each-ref", "--format=%(refname)", &name]) {
-        Ok(Ok(out)) => !String::from_utf8_lossy(&out).lines().any(|l| l == name),
-        _ => false,
-    }
+    let refs = git_full(root, &["for-each-ref", "--format=%(refname)", &name])?;
+    Ok(refs.is_ok_and(|out| !String::from_utf8_lossy(&out).lines().any(|l| l == name)))
 }
 
 /// Fill `age` from `git blame` and return the markers it could not date, with the reason.
@@ -393,10 +394,14 @@ fn add_age(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // blame marks a root commit as boundary too; only a shallow clone's boundary is a guess.
-    let shallow = match git_full(root, &["rev-parse", "--is-shallow-repository"]) {
-        Ok(Ok(o)) => Ok(o.starts_with(b"true")),
-        Ok(Err(e)) => Err(git_reason(&e)),
-        Err(e) => Err(e.to_string()),
+    let shallow = if !has_head || markers.is_empty() {
+        Ok(false)
+    } else {
+        match git_full(root, &["rev-parse", "--is-shallow-repository"]) {
+            Ok(Ok(o)) => Ok(o.starts_with(b"true")),
+            Ok(Err(e)) => Err(format!("git-failed: {}", git_reason(&e))),
+            Err(e) => Err(spawn_failure(&e)),
+        }
     };
     let mut unknown = Vec::new();
     let mut by_path: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -419,9 +424,7 @@ fn add_age(
         let shallow = match &shallow {
             Ok(s) => *s,
             Err(e) => {
-                lines_of
-                    .iter()
-                    .for_each(|&l| miss(l, format!("git-failed: {e}")));
+                lines_of.iter().for_each(|&l| miss(l, e.clone()));
                 continue;
             }
         };
@@ -441,13 +444,11 @@ fn add_age(
             Ok(Ok(out)) => out,
             failed => {
                 let e = match failed {
-                    Ok(Err(msg)) => git_reason(&msg),
-                    Err(io) => io.to_string(),
+                    Ok(Err(msg)) => format!("blame-failed: {}", git_reason(&msg)),
+                    Err(io) => spawn_failure(&io),
                     Ok(Ok(_)) => unreachable!(),
                 };
-                lines_of
-                    .iter()
-                    .for_each(|&l| miss(l, format!("blame-failed: {e}")));
+                lines_of.iter().for_each(|&l| miss(l, e.clone()));
                 continue;
             }
         };
