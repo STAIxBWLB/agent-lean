@@ -1,7 +1,7 @@
 //! `alean rw` refusals and the missing-engine path, against the compiled-in pin.
 
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -98,13 +98,29 @@ fn write_exec(path: &Path, bytes: &[u8], mode: &str) {
     );
 }
 
+/// A new directory only this user can enter. A path that exists, whoever made it, is neither
+/// used nor removed: the tests run a file from here, and the temporary directory may be shared.
+fn private_dir(name: &str) -> PathBuf {
+    for n in 0..64 {
+        let dir = std::env::temp_dir().join(format!("alean-rw-{name}-{}-{n}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("creating {}: {e}", dir.display()),
+        }
+    }
+    panic!(
+        "no free name for {name} in {}",
+        std::env::temp_dir().display()
+    );
+}
+
 /// A temporary `XDG_DATA_HOME` whose installed engine is `bytes`. The file is recorded as
 /// verified against the compiled-in pin, as `alean` records an engine it has hashed, so the
 /// whole binary reaches its exec without the real engine. `None` where no engine is pinned.
 fn data_home_with_engine(name: &str, bytes: &[u8], mode: &str) -> Option<PathBuf> {
     let pin = lean_engine::PIN.for_platform(&lean_engine::current_platform())?;
-    let home = std::env::temp_dir().join(format!("alean-rw-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = private_dir(name);
     let data = home.join("alean");
     let engine = lean_engine::installed_binary(&data);
     std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
