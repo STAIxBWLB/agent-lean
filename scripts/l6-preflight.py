@@ -8,44 +8,65 @@ EXPECTED = {"all-on": ["alean"], "lean-off": ["ponytail-full"], "all-off": []}
 SLOTS = ("HOME", "CLAUDE_CONFIG_DIR", "cache", "work")
 
 
-def isolated(data):
-    root = Path(data["root"])
-    if not root.is_absolute() or root.resolve(strict=True) != root:
-        return False
+def directory(value, field):
+    if not isinstance(value, str) or not value:
+        sys.exit(f"Missing or invalid {field}. Supply an absolute directory.")
+    p = Path(value)
+    try:
+        if p.is_absolute() and p.resolve(strict=True) == p and p.is_dir():
+            return p
+    except (OSError, ValueError, RuntimeError):
+        pass
+    sys.exit(f"Unavailable {field}. Supply an existing canonical directory.")
+
+
+def isolation_error(data):
+    root = directory(data.get("root"), "root")
+    production = data.get("production")
+    if not isinstance(production, dict):
+        sys.exit("Missing production map. Supply default and orca fixture directories.")
     for name in ("default", "orca"):
-        live = Path(data["production"][name])
-        if not live.is_absolute() or live.resolve(strict=True) != live:
-            return False
-        if root == live or live in root.parents or root in live.parents:
-            return False
-    profiles = data["profiles"]
-    if profiles.keys() != EXPECTED.keys():
-        return False
+        live = directory(production.get(name), f"production.{name}")
+        # Spelling alone misses case aliases and volume firmlinks.
+        if (root.samefile(live) or any(live.samefile(p) for p in root.parents)
+                or any(root.samefile(p) for p in live.parents)):
+            return f"production.{name} overlaps root. Separate the fixture trees."
+    profiles = data.get("profiles")
+    if not isinstance(profiles, dict) or profiles.keys() != EXPECTED.keys():
+        return "Invalid profiles. Supply exactly all-on, lean-off and all-off."
     # Closed layout: even an instruction importing another file is refused unread.
     names = {f"{arm}-{slot}" for arm in EXPECTED for slot in SLOTS}
     if {p.name for p in root.iterdir()} != names:
-        return False
+        return "Unexpected root layout. Create only the required arm directories."
     seen = set()
     for arm, profile in profiles.items():
-        if profile.keys() != set(SLOTS):
-            return False
+        if not isinstance(profile, dict) or profile.keys() != set(SLOTS):
+            return f"Invalid {arm} slots. Supply HOME, CLAUDE_CONFIG_DIR, cache and work."
         for slot, value in profile.items():
             p = root / f"{arm}-{slot}"
             if value != str(p) or p.is_symlink() or not p.is_dir() or p.is_mount():
-                return False
+                return f"Invalid {arm} {slot}. Use a separate empty directory at its assigned path."
             info = p.stat()
             identity = (info.st_dev, info.st_ino)
             if identity in seen or any(p.iterdir()):
-                return False
+                return f"Invalid {arm} {slot}. Use a separate empty directory at its assigned path."
             seen.add(identity)
-    return True
+    return None
 
 
 def preflight(data):
-    clean = isolated(data)
+    if not isinstance(data, dict):
+        sys.exit("Invalid fixture. Supply a JSON object.")
+    error = isolation_error(data)
+    clean = error is None
+    deliveries = data.get("delivery", {})
+    if not isinstance(deliveries, dict):
+        sys.exit("Invalid delivery. Supply an object keyed by arm.")
     records = []
     for arm, expected in EXPECTED.items():
-        delivery = data.get("delivery", {}).get(arm, {})
+        delivery = deliveries.get(arm, {})
+        if not isinstance(delivery, dict):
+            sys.exit(f"Invalid {arm} delivery. Supply parent and subagent arrays.")
         valid = delivery.keys() == {"parent", "subagent"}
         counts = {}
         for role in ("parent", "subagent"):
@@ -58,13 +79,18 @@ def preflight(data):
                 counts[role] = {"alean": lean, "ponytail-full": full,
                                 "unexpected": len(rules) - lean - full}
         records.append(dict(arm=arm, isolated=clean, counts=counts, valid=valid and clean))
-    return records
+        if not valid and not error:
+            error = f"Invalid {arm} delivery. Check parent and subagent counts against the protocol."
+    return records, error
 
 
 if __name__ == "__main__":
     try:
-        records = preflight(json.load(sys.stdin))
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError):
-        sys.exit("Invalid L6 fixture or unavailable directory")
+        records, error = preflight(json.load(sys.stdin))
+    except (ValueError, RecursionError):
+        sys.exit("Invalid JSON. Supply a well-formed fixture object.")
+    except OSError:
+        sys.exit("Cannot inspect fixture directories. Check access and retry with a fresh tree.")
     print(json.dumps(records))
-    sys.exit(0 if all(r["valid"] for r in records) else 1)
+    if error:
+        sys.exit(error)

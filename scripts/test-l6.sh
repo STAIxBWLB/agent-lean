@@ -9,14 +9,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def run(script, data, ok=True):
-    result = subprocess.run([sys.executable, "-I", script], input=json.dumps(data),
+def run(script, data, ok=True, reason=None):
+    result = subprocess.run([sys.executable, "-I", script], input=json.dumps(data) if data is not None else "{",
                             capture_output=True, text=True)
     assert result.returncode == (0 if ok else 1), (script, result.returncode)
     assert "private-marker" not in result.stderr + result.stdout
+    assert "Traceback" not in result.stderr
+    if reason:
+        assert result.stderr.strip() == reason and not result.stdout
+    else:
+        assert bool(result.stderr) != ok
     return json.loads(result.stdout) if result.stdout else None
 
 
+run("l6-preflight.py", None, False, "Invalid JSON. Supply a well-formed fixture object.")
+run("l6-preflight.py", {}, False, "Missing or invalid root. Supply an absolute directory.")
 with TemporaryDirectory() as tmp:
     base = Path(tmp).resolve()
     live = {name: str(base / name) for name in ("default", "orca")}
@@ -52,6 +59,17 @@ with TemporaryDirectory() as tmp:
             counts = record["counts"][role]
             for rule in ("alean", "ponytail-full"):
                 assert counts[rule] == rules[record["arm"]].count(rule)
+    run("l6-preflight.py", dict(data, production=dict(live, orca=str(base / "private-marker"))),
+        False, "Unavailable production.orca. Supply an existing canonical directory.")
+    root = Path(data["root"])
+    protected = [root, base, root / "all-on-HOME"]
+    alias = root.with_name(root.name.upper()) / "all-on-HOME"
+    if alias.exists() and alias.samefile(protected[-1]):
+        protected.append(alias)
+    for folder in protected:
+        data["production"] = dict(live, orca=str(folder))
+        assert all(not record["isolated"] for record in check())
+    data["production"] = live
     profile = data["profiles"]["lean-off"]
     slot = "CLAUDE_CONFIG_DIR"
     config = profile.pop(slot)
@@ -113,7 +131,16 @@ assert attempts[-1]["success"] is None
 first, invalid, failed, missing = [p["delta"] for p in sheet["differences"]]
 assert first["success"] == 1 and first["tokens"] == -2 and first["billed_usd"] is None
 assert failed["success"] == 0 and invalid is None and missing is None
-for bad in ([a, a], [dict(a, valid="false")], [dict(a, tokens=-1)]):
-    run("l6-score.py", bad, False)
+for bad, reason in (
+    (None, "Invalid JSON. Supply a well-formed JSON array of attempts."),
+    ({}, "Expected an array. Supply one JSON array of attempts."),
+    ([a, a], "Row 2 duplicate arm. Keep one attempt per case, repeat and arm."),
+    ([a, {k: v for k, v in b.items() if k != "valid"}], "Row 2 missing valid. Add the required field."),
+    ([dict(a, valid="false")], "Row 1 requires a boolean for valid. Use true or false."),
+    ([dict(a, token=10)], "Row 1 has unknown fields. Check names against docs/l6-evaluation.md."),
+    ([dict(a, tokens=-1)], "Row 1 invalid tokens. Use a nonnegative integer or null."),
+    ([a, dict(b, tokens=1.5)], "Row 2 invalid tokens. Use a nonnegative integer or null."),
+):
+    run("l6-score.py", bad, False, reason)
 print("L6 synthetic isolation, delivery and score checks passed")
 PY
