@@ -9,15 +9,18 @@ use std::process::{Command, Output, Stdio};
 const BIN: &str = env!("CARGO_BIN_EXE_alean");
 
 fn rw(args: &[&str]) -> Output {
-    // Never created: nothing is read from or written to it, and the tests run in parallel.
-    let dir = std::env::temp_dir().join(format!("alean-rw-{}", std::process::id()));
-    Command::new(BIN)
+    // Its own private directory: an engine and a verification record that another user left
+    // under a guessable name would be run.
+    let dir = private_dir("missing");
+    let out = Command::new(BIN)
         .arg("rw")
         .args(args)
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("PATH", dir.join("empty"))
         .output()
-        .unwrap()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
 }
 
 #[test]
@@ -48,8 +51,7 @@ fn without_a_verified_engine_it_prints_the_install_command() {
 
 #[test]
 fn without_a_data_directory_it_names_the_variables_to_set() {
-    let dir = std::env::temp_dir().join(format!("alean-rw-no-data-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("no-data");
     let out = Command::new(BIN)
         .args(["rw", "."])
         .current_dir(&dir)
