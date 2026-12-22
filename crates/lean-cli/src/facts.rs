@@ -394,7 +394,10 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args(args)
         .output()
-        .map_err(|_| "git-failed: git not found")?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "git-failed: git not found".to_string(),
+            _ => format!("git-failed: cannot start git: {e}"),
+        })?;
     if out.status.success() {
         return Ok(out.stdout);
     }

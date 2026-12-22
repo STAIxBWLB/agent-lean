@@ -20,6 +20,10 @@ const HEAD: &str = "2222222222222222222222222222222222222222";
 /// In a child: the directory of the parent's fixture.
 const CHILD: &str = "ALEAN_TEST_QUALITY_FIXTURE";
 
+/// For the fake engine: the `safe.directory` entries it expects after alean's own four,
+/// separated by spaces.
+const TRUST: &str = "ALEAN_TEST_TRUST";
+
 /// A command without the caller's git settings and files: an inherited `GIT_DIR` would send the
 /// fixture's git commands, and the engine's, to the caller's repository, and the caller's system
 /// and home files could fail or change them. Its home is the empty `home` of the fixture, and its
@@ -37,6 +41,10 @@ fn clean(program: impl AsRef<std::ffi::OsStr>, tmp: &Path) -> Command {
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env_remove("TAR_OPTIONS")
         .env_remove("TAR_READER_OPTIONS")
+        // Each entry would be one more of the count the fake engine checks; the trust case
+        // sets it.
+        .env_remove("ALEAN_SAFE_DIRECTORY")
+        .env_remove(TRUST)
         .env("TMPDIR", tmp.join("tmp"));
     c
 }
@@ -103,6 +111,7 @@ const MODE: i32 = 8;
 /// with it and nothing kept out exits with. The fixture's replacement fails a run with none.
 fn cases(tmp: &Path) -> Vec<Case> {
     let pairs = |p: &[(&'static str, &str)]| p.iter().map(|(k, v)| (*k, v.into())).collect();
+    let repo = tmp.join("repo").to_str().unwrap().to_owned();
     vec![
         ("no user configuration", Vec::new(), REPLACEMENT),
         (
@@ -153,6 +162,17 @@ fn cases(tmp: &Path) -> Vec<Case> {
             pairs(&[("GIT_ATTR_SOURCE", "refs/heads/none")]),
             ATTRIBUTE,
         ),
+        // A repository of another owner that the user trusts (#70): its entries follow alean's
+        // own, and git refuses it without them.
+        (
+            "ALEAN_SAFE_DIRECTORY",
+            pairs(&[
+                ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"),
+                ("ALEAN_SAFE_DIRECTORY", &format!("/nonexistent:{repo}")),
+                (TRUST, &format!("/nonexistent {repo}")),
+            ]),
+            SETTING,
+        ),
     ]
 }
 
@@ -196,7 +216,11 @@ fn an_uncached_report_ignores_the_users_git_configuration() {
         "#!/bin/sh\n[ \"$GIT_ATTR_NOSYSTEM\" = 1 ] || exit {ATTRIBUTE}\n\
          [ -z \"${{TAR_OPTIONS+set}}${{TAR_READER_OPTIONS+set}}\" ] || exit {ATTRIBUTE}\n\
          git rev-parse --short HEAD >/dev/null || exit {SETTING}\n\
-         [ -z \"${{GIT_CONFIG_KEY_4+set}}${{GIT_CONFIG_VALUE_4+set}}\" ] || exit {ENTRY}\n\
+         [ -z \"${{ALEAN_SAFE_DIRECTORY+set}}\" ] || exit {ENTRY}\n\
+         n=4; for d in ${TRUST}; do\n\
+         eval \"k=\\$GIT_CONFIG_KEY_$n v=\\$GIT_CONFIG_VALUE_$n\"\n\
+         [ \"$k\" = safe.directory ] && [ \"$v\" = \"$d\" ] || exit {ENTRY}; n=$((n + 1)); done\n\
+         eval \"[ -z \\\"\\${{GIT_CONFIG_KEY_$n+set}}\\${{GIT_CONFIG_VALUE_$n+set}}\\\" ]\" || exit {ENTRY}\n\
          git archive HEAD | tar -tf - | grep -qx f || exit {ATTRIBUTE}\n\
          [ \"$(git cat-file -p HEAD:f)\" = original ] || exit {REPLACEMENT}\n\
          git archive HEAD | tar -tvf - | grep -q '^-rw-r--r--' || exit {MODE}\n\
@@ -237,6 +261,13 @@ fn an_uncached_report_ignores_the_users_git_configuration() {
             eprintln!("skipped {how}: this git ignores it");
             continue;
         }
+        if how == "ALEAN_SAFE_DIRECTORY" && !trust_testable(t, &root) {
+            eprintln!(
+                "skipped {how}: this git has no ownership check to test, or ignores a \
+                       command-line safe.directory, or the fixture's path cannot be listed"
+            );
+            continue;
+        }
         assert_eq!(plain.status.code(), Some(fails), "{how}: {plain:?}");
         let exe = std::env::current_exe().unwrap();
         // Started below the repository root with a relative TMPDIR, which names the fixture's
@@ -268,6 +299,28 @@ fn an_uncached_report_ignores_the_users_git_configuration() {
         );
         fs::remove_file(t.join("scratch")).unwrap();
     }
+}
+
+/// Whether git refuses the fixture as another owner's (2.35.2) and a command-line
+/// `safe.directory` opens it again (2.38), and its path holds no separator of either list.
+fn trust_testable(tmp: &Path, root: &Path) -> bool {
+    let run = |entry: Option<String>| {
+        let mut c = clean("git", tmp);
+        if let Some(e) = entry {
+            c.args(["-c", &e]);
+        }
+        c.current_dir(root)
+            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let path = root.to_str().unwrap();
+    !path.contains([':', ' ', '\t', '\n'])
+        && !run(None)
+        && run(Some(format!("safe.directory={path}")))
 }
 
 /// The engine run of one case, in a child that the test above starts; nothing on its own.
