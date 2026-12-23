@@ -128,7 +128,7 @@ and exit codes for each command that returns a versioned answer.
 | `alean clones [DIR] [--json] [--limit N] [--offset N]` | Finds duplicate and similar functions without an engine. `alean DIR --clones` gives the XML view. |
 | `alean debt [--comments] [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A..B [--comments] [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
-| `alean facts at <file>:<line> \| callers <symbol> [--in FILE] \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
+| `alean facts at <file>:<line> \| callers <symbol> [--in FILE] [--limit N \| --all] \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
 | `alean facts pr-context BASE --rev HEAD --changed-lines [--root DIR]` | Definitions spanning an added or replaced line in the specified commit, compared with the merge base. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
@@ -362,6 +362,12 @@ and `python_indentation` counts Python sources with more than 383 indent widths.
 The CLI applies no row or output cap. A failed diff, missing required object or
 invalid hunk yields `unknown` without rows or skip counts. The 30-second deadline
 takes precedence and yields `unknown` with reason `truncated`.
+
+`callers` keeps every unambiguous row and the first 100 ambiguous rows
+in path and line order. Use `--limit N` to change that count (zero keeps
+only unambiguous rows) or `--all` to retrieve every row. When rows are
+left out, stderr says how many and the answer includes `has_more: true`
+and `total` counting both kinds before the limit.
 
 A called name that many definitions share says little about what is called. When
 `callees` has more than 5 ambiguous rows of one name, it leaves them out and

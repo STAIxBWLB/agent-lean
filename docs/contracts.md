@@ -48,6 +48,8 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `definitions[].owner` | Each definition | Nearest enclosing type or module, or `null` |
 | `definitions[].kind` | Each definition | Same definition kinds as `symbols[].kind` |
 | `floor` | Known `callers`, `callees` and `pr-context --changed-lines` | `true`. Results are lower bounds |
+| `total` | Only when `callers` leaves out rows | Number of distinct caller rows before limiting, both ambiguous and unambiguous |
+| `has_more` | Only with `total` on `callers` | Always `true` |
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
@@ -64,6 +66,17 @@ candidate definitions make an edge ambiguous. `callees` prefers same-file
 definitions for calls without a receiver or on the object itself. If a
 called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
+
+`callers` orders distinct rows by path, numeric line, name, kind and owner
+(absent owner first). It keeps every row with `ambiguous: false` in place
+and the first 100 ambiguous rows in that same order. `--limit N` sets the
+ambiguous budget to a nonnegative integer, so zero keeps only unambiguous
+rows. `--all` returns every row. Combining the flags is a usage error
+(exit 2). These rules apply on disk and with `--rev`.
+Only when rows are withheld, stderr gives the number omitted and suggests
+`--all`, and the JSON includes both `total` and `has_more`. Neither flag
+changes `query`. The count covers the rows found by this lookup, which
+remains a lower bound on actual callers.
 
 `Owner.name`, `Owner::name` and `Owner#name` select the same single owner.
 `query.arg` keeps the input spelling. A leading `r#` belongs to a Rust raw

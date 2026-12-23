@@ -809,6 +809,78 @@ fn an_edge_stays_in_its_language() {
 }
 
 #[test]
+fn callers_limit_only_ambiguous_rows() {
+    let d = Dir::repo("callers-limit");
+    d.write(
+        "a.rs",
+        "fn target() {}\nfn first() { x.target(); x.target(); }\n",
+    );
+    let mut middle = String::new();
+    for i in 0..100 {
+        middle.push_str(&format!("fn certain{i}() {{ target(); }}\n"));
+        middle.push_str(&format!("fn maybe{i}() {{ x.target(); }}\n"));
+    }
+    d.write("b.rs", middle);
+    d.write("z.rs", "fn last() { x.target(); target(); }\n");
+    d.commit();
+
+    let ask = |args: &[&str], omitted: usize| {
+        let args = [&["callers", "target"], args].concat();
+        let disk = alean(&d.0, &args);
+        let rev = alean(&d.0, &[args, vec!["--rev", "HEAD"]].concat());
+        assert!(disk.status.success() && rev.status.success());
+        assert_eq!(disk.stdout, rev.stdout);
+        assert_eq!(disk.stderr, rev.stderr);
+        let v = json(&disk);
+        if omitted == 0 {
+            assert!(disk.stderr.is_empty());
+            assert!(v.get("total").is_none() && v.get("has_more").is_none());
+            assert_eq!(v.as_object().unwrap().len(), 10);
+        } else {
+            let note = String::from_utf8(disk.stderr).unwrap();
+            assert!(note.contains(&format!("{omitted} ambiguous")) && note.contains("--all"));
+            assert_eq!(v["total"], 202);
+            assert_eq!(v["has_more"], true);
+            assert_eq!(v.as_object().unwrap().len(), 12);
+        }
+        assert!(v.get("omitted").is_none());
+        v
+    };
+    let all = ask(&["--all"], 0);
+    let rows = all["symbols"].as_array().unwrap();
+    assert_eq!(rows.len(), 202);
+    assert_eq!(rows[0]["path"], "a.rs");
+    assert_eq!(rows[201]["path"], "z.rs");
+    assert_eq!(rows[201]["ambiguous"], false);
+    for (i, row) in rows[1..201].iter().enumerate() {
+        assert_eq!(row["path"], "b.rs");
+        assert_eq!(row["line"], i + 1);
+        assert_eq!(row["ambiguous"], i % 2 == 1);
+    }
+    assert_eq!(ask(&["--limit", "101"], 0), all);
+    let mut expected = rows.clone();
+    expected.remove(200);
+    assert_eq!(ask(&[], 1)["symbols"].as_array().unwrap(), &expected);
+    expected.retain(|r| r["ambiguous"] == false);
+    assert_eq!(expected.len(), 101);
+    assert_eq!(
+        ask(&["--limit", "0"], 101)["symbols"].as_array().unwrap(),
+        &expected
+    );
+    expected.insert(0, rows[0].clone());
+    assert_eq!(
+        ask(&["--limit", "1"], 100)["symbols"].as_array().unwrap(),
+        &expected
+    );
+
+    // Exactly 100 ambiguous callers, plus 101 certain ones.
+    d.write("a.rs", "fn target() {}\n");
+    d.commit();
+    assert_eq!(ask(&[], 0), ask(&["--all"], 0));
+    assert_eq!(ask(&[], 0)["symbols"].as_array().unwrap().len(), 201);
+}
+
+#[test]
 fn a_called_name_with_many_definitions_is_named_once() {
     let d = Dir::repo("common");
     d.write(
@@ -1026,7 +1098,9 @@ fn usage_errors_exit_2() {
         &["callers", "--mcp"][..],
         &["callees", ""],
         &["callees", "a", "--in", "--all"],
-        &["callers", "a", "--all"],
+        &["callers", "a", "--all", "--limit", "100"],
+        &["callers", "a", "--limit", "-1"],
+        &["callees", "a", "--limit", "1"],
         &["pr-context", "--output=x"],
         &["callers", "a", "--rev", "--all"],
         &["callers", "a", "--rev", ""],
