@@ -1062,6 +1062,70 @@ fn many_files_give_one_order() {
 }
 
 #[test]
+fn symbol_miss_diagnostics() {
+    let d = Dir::repo("miss-hint");
+    d.write("defs.py", "def render(): pass\ndef lender(): pass\ndef tender(): pass\ndef sender(): pass\ndef vendor(): pass\ndef sender2(): pass\ndef vendor2(): pass\n");
+    d.write(
+        "other.py",
+        "def y(): pass\ndef sender(): pass\nexternal()\n",
+    );
+    d.write("use.py", "external(); obj.external()\n");
+    let head = d.commit();
+    for verb in ["callers", "callees"] {
+        for (name, count) in [("vender", 0), ("external", 3), ("nowhere", 0), ("x", 0)] {
+            let disk = alean(&d.0, &[verb, name]);
+            let rev = alean(&d.0, &[verb, name, "--rev", "HEAD"]);
+            // Complete 0.6.0 miss, including field order and final newline.
+            let expected = format!(
+                r#"{{
+  "v": 1,
+  "kind": "lean.facts",
+  "query": {{
+    "verb": "{verb}",
+    "arg": "{name}"
+  }},
+  "status": "unknown",
+  "reason": "symbol-not-found",
+  "root": {},
+  "head": "{head}",
+  "engine": "native {}"
+}}
+"#,
+                serde_json::to_string(&d.0).unwrap(),
+                env!("CARGO_PKG_VERSION")
+            );
+            for out in [&disk, &rev] {
+                assert_eq!(out.status.code(), Some(3));
+                assert_eq!(std::str::from_utf8(&out.stdout).unwrap(), expected);
+            }
+            assert_eq!(disk.stderr, rev.stderr);
+            let note = String::from_utf8(disk.stderr).unwrap();
+            assert!(
+                note.contains(&format!("at least {count} calls by name {name:?}")),
+                "{note}"
+            );
+            if name == "vender" {
+                assert!(
+                    note.ends_with("\"lender\", \"render\", \"sender\", \"tender\", \"vendor\"\n"),
+                    "{note}"
+                );
+            } else {
+                assert!(!note.contains("similar"), "{note}");
+            }
+        }
+        let qualified = alean(&d.0, &[verb, "Type.external"]);
+        assert!(
+            String::from_utf8(qualified.stderr)
+                .unwrap()
+                .contains("at least 3 calls by member name \"external\"")
+        );
+        let long = alean(&d.0, &[verb, &"x".repeat(1000)]);
+        assert_eq!(long.status.code(), Some(3));
+        assert!(long.stderr.len() < 180);
+    }
+}
+
+#[test]
 fn unknown_answers() {
     let d = Dir::repo("unknown");
     d.write("a.rs", "\nfn a() {}\n");

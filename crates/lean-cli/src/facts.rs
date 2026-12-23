@@ -1,7 +1,7 @@
 //! `alean facts`: definitions and calls read from the source itself, always as `lean.facts/v1`
 //! JSON. Edges are found by name, so every count is a lower bound.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -1151,6 +1151,127 @@ fn symbol(path: &str, def: Option<&Def>, ambiguous: bool) -> Symbol {
     }
 }
 
+// Levenshtein distance in characters. Keep the work and printed names bounded.
+fn distance(a: &str, b: &str) -> Option<usize> {
+    if a.len() > 64 || b.len() > 64 || a == b || b.chars().any(char::is_control) {
+        return None;
+    }
+    let len = a.chars().count();
+    let limit = match len {
+        0 | 1 => return None,
+        2..=4 => 1,
+        _ => 2,
+    };
+    let n = b.chars().count();
+    if len.abs_diff(n) > limit {
+        return None;
+    }
+    let mut row: [usize; 65] = std::array::from_fn(|i| i);
+    for x in a.chars() {
+        let mut diagonal = row[0];
+        row[0] += 1;
+        for (j, y) in b.chars().enumerate() {
+            let cost = (diagonal + usize::from(x != y)).min(1 + row[j].min(row[j + 1]));
+            diagonal = std::mem::replace(&mut row[j + 1], cost);
+        }
+        if row[..=n].iter().all(|&v| v > limit) {
+            return None;
+        }
+    }
+    (row[n] <= limit).then_some(row[n])
+}
+
+fn miss_hint(lookup: &Lookup<'_>, sources: &[Source], files: Vec<Read<'_>>, until: Instant) {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let name = lookup.name;
+    let calls = files
+        .iter()
+        .flat_map(|(_, _, f)| &f.calls)
+        .filter(|c| c.name == name)
+        .count();
+    let part = if lookup.owner.is_some() {
+        "member name"
+    } else {
+        "name"
+    };
+    let shown: String = name.chars().take(64).collect();
+    let tail = if shown.len() < name.len() { "..." } else { "" };
+    diag!(
+        "alean: no matching definition. Found at least {calls} calls by {part} {shown:?}{tail} in the files read."
+    );
+
+    if name.len() > 64 || name.chars().count() < 2 || deadline >= until {
+        return;
+    }
+    // A parser can overrun its cooperative deadline. Never join it on the
+    // response path. Only this thread writes diagnostics.
+    let parsed: HashMap<_, _> = files.into_iter().map(|(p, _, f)| (p, f)).collect();
+    let texts: Vec<_> = sources
+        .iter()
+        .filter(|s| !parsed.contains_key(s.path.as_str()))
+        .map(|s| (s.lang, Arc::clone(&s.text)))
+        .collect();
+    let name = name.to_owned();
+    let files: Vec<_> = parsed.into_values().collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let defs = files.into_iter().flat_map(|f| f.defs);
+        if let Some(names) = suggestions(&name, &texts, defs, deadline) {
+            let _ = tx.send(names);
+        }
+    });
+    let Ok(names) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+        return;
+    };
+    if !names.is_empty() {
+        diag!("alean: similar definitions: {}", names.join(", "));
+    }
+}
+
+fn suggestions(
+    name: &str,
+    texts: &[(Lang, Arc<String>)],
+    defs: impl Iterator<Item = Def>,
+    deadline: Instant,
+) -> Option<Vec<String>> {
+    // A typo may have skipped every file in the exact lookup. Check each
+    // distinct word once before asking the parser to confirm a definition.
+    let mut near = HashMap::new();
+    let mut candidates = Vec::new();
+    for (lang, text) in texts {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        if text
+            .split(|c: char| c.is_ascii() && !word(c as u8) && c != '#')
+            .any(|w| {
+                !w.is_empty()
+                    && w.len() <= 64
+                    && *near.entry(w).or_insert_with(|| distance(name, w).is_some())
+            })
+        {
+            candidates.push((*lang, text));
+        }
+    }
+    let extra = each(&candidates, deadline, |(lang, text)| {
+        Some(read(*lang, text, false, deadline)?.defs)
+    })
+    .ok()?;
+    let mut best = BTreeSet::new();
+    for d in defs.chain(extra.into_iter().flatten()) {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        if let Some(cost) = distance(name, &d.name) {
+            best.insert((cost, d.name));
+            if best.len() > 5 {
+                best.pop_last();
+            }
+        }
+    }
+    Some(best.into_iter().map(|(_, n)| format!("{n:?}")).collect())
+}
+
 fn answer(
     dir: &Path,
     query: &Query,
@@ -1300,6 +1421,7 @@ fn answer(
                 }
             }
             if total == 0 {
+                miss_hint(&lookup, from, files, until);
                 return Err(NOT_FOUND.into());
             }
             f.definitions = rows.detailed.then_some(definitions);
@@ -1456,6 +1578,28 @@ fn callees(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_suggestions_are_omitted() {
+        let texts = [(Lang::Python, Arc::new("def publish(): pass".to_owned()))];
+        assert_eq!(
+            suggestions("publsih", &texts, std::iter::empty(), Instant::now()),
+            None
+        );
+    }
+
+    #[test]
+    fn near_names_are_bounded() {
+        assert_eq!(distance("café", "cafe"), Some(1));
+        assert_eq!(distance("abc", "acb"), None);
+        assert_eq!(distance("ab", "ac"), Some(1));
+        assert_eq!(distance("abcde", "acbde"), Some(2));
+        assert_eq!(distance("x", "y"), None);
+        assert_eq!(distance("abc", "abc"), None);
+        assert_eq!(distance("abc", "xyz"), None);
+        assert_eq!(distance("abc", "ab\n"), None);
+        assert_eq!(distance(&"a".repeat(64), &"a".repeat(65)), None);
+    }
 
     #[test]
     fn zero_context_ranges() {
