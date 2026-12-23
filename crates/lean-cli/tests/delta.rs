@@ -1033,13 +1033,14 @@ fn assert_clean(d: &Dir) {
 
 #[test]
 fn disk_respects_checkout_conversions() {
-    for mode in ["attributes", "autocrlf", "filter"] {
+    for mode in ["attributes", "autocrlf", "input", "filter"] {
         let d = disk_repo(mode);
         let r = &d.0;
         match mode {
             "attributes" => write(r, ".gitattributes", b"*.rs text eol=crlf\n"),
-            "autocrlf" => {
-                git(r, &["config", "core.autocrlf", "true"]);
+            "autocrlf" | "input" => {
+                let value = if mode == "input" { "input" } else { "true" };
+                git(r, &["config", "core.autocrlf", value]);
             }
             _ => {
                 write(r, ".gitattributes", b"*.rs filter=example\n");
@@ -1063,19 +1064,66 @@ fn disk_respects_checkout_conversions() {
         assert_eq!(plain["symbols"], serde_json::json!([]));
         assert_eq!(lines["symbols"], serde_json::json!([]));
         if mode == "filter" {
+            // Change ctime without changing the content or executable bit.
+            use std::os::unix::fs::PermissionsExt;
+            git(r, &["config", "core.trustctime", "false"]);
+            fs::set_permissions(r.join("a.rs"), fs::Permissions::from_mode(0o600)).unwrap();
+            assert_clean(&d);
+            // Minimal stat comparison ignores inode changes with the same
+            // size and mtime. Keep trustctime off across this replacement.
+            git(r, &["config", "core.checkStat", "minimal"]);
+            let path = r.join("a.rs");
+            let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+            let copy = r.join("copy");
+            fs::copy(&path, &copy).unwrap();
+            fs::File::open(&copy).unwrap().set_modified(mtime).unwrap();
+            fs::rename(copy, path).unwrap();
+            assert_clean(&d);
             git(r, &["config", "filter.example.clean", "touch ran; cat"]);
             write(r, "a.rs", b"fn expanded() {}\nfn changed() {}\n");
             let [delta, _, _] = disk_answers(&d, &[]);
             assert_eq!(delta["files"][0]["added"], 2);
             assert!(!r.join("ran").exists());
         } else {
-            write(r, "a.rs", b"fn a() {}\r\nfn changed() {}\r\n");
-            let [delta, _, lines] = disk_answers(&d, &[]);
+            let eol = if mode == "input" { "\r\n" } else { "\n" };
+            write(
+                r,
+                "a.rs",
+                format!("fn a() {{}}{eol}fn changed() {{}}{eol}").as_bytes(),
+            );
+            write(r, "new.rs", format!("fn fresh() {{}}{eol}").as_bytes());
+            assert_eq!(run(&["status", "--porcelain"]), b" M a.rs\n?? new.rs\n");
+            let [delta, plain, lines] = disk_answers(&d, &[]);
             assert_eq!(delta["files"][0]["added"], 1, "{mode}");
             assert_eq!(delta["files"][0]["removed"], 1);
-            assert_eq!(lines["symbols"].as_array().unwrap().len(), 1);
+            assert_eq!(delta["files"][1]["added"], 1);
+            assert_eq!(plain["symbols"].as_array().unwrap().len(), 3);
+            assert_eq!(lines["symbols"].as_array().unwrap().len(), 2);
             assert_eq!(lines["symbols"][0]["name"], "changed");
+            assert_eq!(lines["symbols"][1]["name"], "fresh");
         }
+    }
+}
+
+#[test]
+fn disk_respects_plain_file_symlink_checkout() {
+    let d = disk_repo("plain-link");
+    let r = &d.0;
+    std::os::unix::fs::symlink("a.rs", r.join("link.rs")).unwrap();
+    git(r, &["add", "link.rs"]);
+    git(r, &["commit", "-qm", "link"]);
+    git(r, &["config", "core.symlinks", "false"]);
+    fs::remove_file(r.join("link.rs")).unwrap();
+    git(r, &["checkout", "--", "link.rs"]);
+    assert!(r.join("link.rs").is_file() && !r.join("link.rs").is_symlink());
+    assert_clean(&d);
+    write(r, "link.rs", b"fn not_source() {}\n");
+    assert_eq!(git(r, &["status", "--porcelain"]), "M link.rs");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["change"], "modified");
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"], serde_json::json!([]));
+        assert_eq!(v["skipped"]["unsupported_kind"], 1);
     }
 }
 

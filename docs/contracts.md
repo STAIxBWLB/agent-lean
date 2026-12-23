@@ -185,16 +185,19 @@ objects unchanged. Keep files stable during capture.
 - Reuse staged modes and blobs for stat-clean, skip-worktree and
   assume-unchanged entries. With repository `core.fileMode=false`, ignore
   executable-bit changes on disk and retain the indexed mode across content
-  edits. Sparse paths outside the checkout remain in
-  the comparison. Submodules use staged gitlinks. Unmerged entries yield
-  `unknown`.
+  edits. Honor repository `core.trustctime` and `core.checkStat` for stat
+  comparisons. Sparse paths outside the checkout remain in the comparison.
+  Submodules use staged gitlinks. Unmerged entries yield `unknown`.
 - Apply tracked deletions and edits, including file-to-directory changes.
   Add untracked files under `git ls-files --others --exclude-standard`
   with the user's ignore file. Exclude the snapshot's own scratch directory.
   Untracked nested repositories are omitted from delta. Each adds one to
   `skipped.unsupported_kind` in both disk context views.
-- Symlinks remain entries. Git's built-in conversions, including local
-  `core.autocrlf` and in-tree line ending attributes, apply to disk content.
+- With `core.symlinks=false`, tracked links checked out as plain files
+  remain link entries even after edits. Git's built-in conversions, including
+  local `core.autocrlf` and in-tree line ending attributes, apply to disk
+  content. The private snapshot disables `core.safecrlf` round-trip
+  warnings because it never checks out files.
   External filters never run. For filtered files with matching index stat
   data, trust the index even when timestamps coincide. An edit that
   preserves all stat data can therefore be missed. For other edited or

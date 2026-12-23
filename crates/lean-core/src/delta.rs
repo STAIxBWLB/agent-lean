@@ -482,27 +482,45 @@ impl Isolated {
                 .args(["-c", "core.fsmonitor=false"]);
             c
         };
-        // Use the repository's executable-bit policy both when detecting
-        // changes and when adding changed files to the private index.
-        let filemode = self.capture(
+        // Apply only checkout metadata settings to both diff-files and
+        // update-index. Git normalizes boolean values. No checkout happens
+        // here, so suppress round-trip warnings, not other diagnostics.
+        let flags = self.capture(
             local().args([
                 "config",
                 "--bool",
-                "--default",
-                "true",
-                "--get",
-                "core.fileMode",
+                "--get-regexp",
+                r"^core\.(filemode|symlinks|trustctime)$",
             ]),
             until,
-            false,
+            true,
         )?;
-        if filemode == b"false\n" {
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(self.dir.join("config"))
-                .and_then(|mut config| config.write_all(b"[core]\nfileMode = false\n"))
-                .map_err(scratch_error)?;
+        let stat = self.capture(
+            local().args(["config", "--get", "core.checkStat"]),
+            until,
+            true,
+        )?;
+        let mut settings = String::from("[core]\nsafecrlf = false\n");
+        for line in String::from_utf8_lossy(&flags).lines() {
+            let Some((key, value)) = line.strip_prefix("core.").and_then(|s| s.split_once(' '))
+            else {
+                return Err(GitError::Failed("invalid checkout setting".into()));
+            };
+            if !matches!(key, "filemode" | "symlinks" | "trustctime")
+                || !matches!(value, "true" | "false")
+            {
+                return Err(GitError::Failed("unexpected checkout setting".into()));
+            }
+            settings.push_str(&format!("{key} = {value}\n"));
         }
+        if stat.eq_ignore_ascii_case(b"minimal\n") {
+            settings.push_str("checkStat = minimal\n");
+        }
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.dir.join("config"))
+            .and_then(|mut config| config.write_all(settings.as_bytes()))
+            .map_err(scratch_error)?;
         let mut excludes = std::ffi::OsString::from("core.excludesFile=");
         let value = self.capture(&mut excludes_query(&self.root), until, true)?;
         excludes.push(excludes_path(&value));
