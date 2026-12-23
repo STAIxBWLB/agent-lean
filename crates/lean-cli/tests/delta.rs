@@ -782,10 +782,14 @@ fn message_search_dots_on_either_side_are_not_separators() {
     let (d, first) = one_commit("search-dots", &[("a.rs", b"one\n")]);
     write(&d.0, "a.rs", b"two\n");
     let second = commit_all(&d.0, "Parse text with main..HEAD a{b and a}..b in foo..bar");
+    // Git's regex engines disagree on an unescaped opening brace.
+    let range = lean_core::delta::parse_range("HEAD^{/a{b}..HEAD").unwrap();
+    assert_eq!(range.base, "HEAD^{/a{b}");
+    assert_eq!(range.head, "HEAD");
     let search = "HEAD^{/text with main..HEAD}";
     for (range, base, head) in [
         ("HEAD^{/Parse|[{]}..HEAD".into(), &second, &second),
-        ("HEAD^{/a{b}..HEAD".into(), &second, &second),
+        (r"HEAD^{/a\{b}..HEAD".into(), &second, &second),
         ("HEAD^{/a}..b}..HEAD".into(), &second, &second),
         ("HEAD^{/fo{2}..bar}..HEAD~1".into(), &second, &first),
         ("HEAD^{/text|[{]}..HEAD~1".into(), &second, &first),
