@@ -1,7 +1,7 @@
 //! `alean facts`: definitions and calls read from the source itself, always as `lean.facts/v1`
 //! JSON. Edges are found by name, so every count is a lower bound.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -1151,6 +1151,104 @@ fn symbol(path: &str, def: Option<&Def>, ambiguous: bool) -> Symbol {
     }
 }
 
+// Levenshtein distance in characters. Keep the work and printed names bounded.
+fn distance(a: &str, b: &str) -> Option<usize> {
+    if a.len() > 64 || b.len() > 64 || a == b || b.chars().any(char::is_control) {
+        return None;
+    }
+    let n = b.chars().count();
+    if a.chars().count().abs_diff(n) > 2 {
+        return None;
+    }
+    let mut row: [usize; 65] = std::array::from_fn(|i| i);
+    for x in a.chars() {
+        let mut diagonal = row[0];
+        row[0] += 1;
+        for (j, y) in b.chars().enumerate() {
+            let cost = (diagonal + usize::from(x != y)).min(1 + row[j].min(row[j + 1]));
+            diagonal = std::mem::replace(&mut row[j + 1], cost);
+        }
+        if row[..=n].iter().all(|&v| v > 2) {
+            return None;
+        }
+    }
+    (row[n] <= 2).then_some(row[n])
+}
+
+fn miss_hint(lookup: &Lookup<'_>, sources: &[Source], files: &[Read<'_>], until: Instant) {
+    let name = lookup.name;
+    let calls = files
+        .iter()
+        .flat_map(|(_, _, f)| &f.calls)
+        .filter(|c| c.name == name)
+        .count();
+    let part = if lookup.owner.is_some() {
+        "member name"
+    } else {
+        "name"
+    };
+    let shown: String = name.chars().take(64).collect();
+    let tail = if shown.len() < name.len() { "..." } else { "" };
+    diag!(
+        "alean: no matching definition. Found at least {calls} calls by {part} {shown:?}{tail} in the files read."
+    );
+
+    // The exact-word filter skips even the intended definition on a typo.
+    // Reuse parsed files and read only definitions from remaining cached text.
+    // Leave time for finish() so optional suggestions cannot consume the deadline.
+    if name.is_empty()
+        || name.len() > 64
+        || until.saturating_duration_since(Instant::now()) <= Duration::from_secs(1)
+    {
+        return;
+    }
+    let deadline = until - Duration::from_secs(1);
+    // Two edits leave at least one of three disjoint substrings intact.
+    let third = name.chars().count() / 3;
+    let (a, rest) = name.split_at(name.char_indices().nth(third).unwrap().0);
+    let (b, c) = rest.split_at(rest.char_indices().nth(third).unwrap().0);
+    let parsed: HashMap<_, _> = files.iter().map(|(path, _, file)| (*path, file)).collect();
+    let Ok(groups) = each(sources, deadline, |s| {
+        let extra;
+        let file = match parsed.get(s.path.as_str()) {
+            Some(f) => *f,
+            None => {
+                if ![a, b, c].iter().any(|part| s.text.contains(part)) {
+                    return None;
+                }
+                extra = read(s.lang, &s.text, false, deadline)?;
+                &extra
+            }
+        };
+        let mut best = BTreeSet::new();
+        for d in &file.defs {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            if let Some(cost) = distance(name, &d.name) {
+                best.insert((cost, d.name.clone()));
+                if best.len() > 5 {
+                    best.pop_last();
+                }
+            }
+        }
+        Some(best)
+    }) else {
+        return;
+    };
+    let names: Vec<_> = groups
+        .into_iter()
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(5)
+        .map(|(_, n)| format!("{n:?}"))
+        .collect();
+    if !names.is_empty() {
+        diag!("alean: similar definitions: {}", names.join(", "));
+    }
+}
+
 fn answer(
     dir: &Path,
     query: &Query,
@@ -1300,6 +1398,7 @@ fn answer(
                 }
             }
             if total == 0 {
+                miss_hint(&lookup, from, &files, until);
                 return Err(NOT_FOUND.into());
             }
             f.definitions = rows.detailed.then_some(definitions);
@@ -1456,6 +1555,16 @@ fn callees(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_names_are_bounded() {
+        assert_eq!(distance("café", "cafe"), Some(1));
+        assert_eq!(distance("abc", "acb"), Some(2));
+        assert_eq!(distance("abc", "abc"), None);
+        assert_eq!(distance("abc", "xyz"), None);
+        assert_eq!(distance("abc", "ab\n"), None);
+        assert_eq!(distance(&"a".repeat(64), &"a".repeat(65)), None);
+    }
 
     #[test]
     fn zero_context_ranges() {
