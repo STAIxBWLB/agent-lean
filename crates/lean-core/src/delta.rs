@@ -48,6 +48,34 @@ pub struct Range {
     pub head: String,
 }
 
+/// Consume a POSIX bracket expression after its opening bracket. Braces in
+/// the expression are literal, even beside a named class such as [[:alpha:]{].
+fn skip_bracket(chars: &mut std::str::CharIndices<'_>) {
+    if chars.as_str().starts_with('^') {
+        chars.next();
+    }
+    // A leading ] is a member, not the end of the expression.
+    if chars.as_str().starts_with(']') {
+        chars.next();
+    }
+    while let Some((_, c)) = chars.next() {
+        if c == ']' {
+            break;
+        }
+        if c == '['
+            && let Some(mark @ (':' | '.' | '=')) = chars.as_str().chars().next()
+        {
+            chars.next();
+            while let Some((_, inner)) = chars.next() {
+                if inner == mark && chars.as_str().starts_with(']') {
+                    chars.next();
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Parse `A..B`. `A...B` and a value without `..` are refused.
 pub fn parse_range(s: &str) -> Result<Range, String> {
     let mut separator = None;
@@ -60,6 +88,7 @@ pub fn parse_range(s: &str) -> Result<Range, String> {
                 '\\' => {
                     chars.next();
                 }
+                '[' => skip_bracket(&mut chars),
                 '{' => depth += 1,
                 '}' => depth -= 1,
                 _ => {}

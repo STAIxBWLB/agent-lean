@@ -784,6 +784,15 @@ fn message_search_dots_on_either_side_are_not_separators() {
     let second = commit_all(&d.0, "text with main..HEAD");
     let search = "HEAD^{/text with main..HEAD}";
     for (range, base, head) in [
+        ("HEAD^{/text|[{]}..HEAD~1".into(), &second, &first),
+        ("HEAD^{/main..HEAD|[{]}..HEAD~1".into(), &second, &first),
+        ("HEAD~1..HEAD^{/[}]|main..HEAD}".into(), &first, &second),
+        ("HEAD^{/[]{}]|main..HEAD}..HEAD~1".into(), &second, &first),
+        (
+            "HEAD^{/[[:digit:]{]|main..HEAD}..HEAD~1".into(),
+            &second,
+            &first,
+        ),
         (format!("{search}..HEAD~1"), &second, &first),
         (format!("HEAD~1..{search}"), &first, &second),
         (format!("{search}..HEAD^{{/main...EAD}}"), &second, &second),
@@ -794,7 +803,14 @@ fn message_search_dots_on_either_side_are_not_separators() {
         assert_eq!(v["base"], base.as_str());
         assert_eq!(v["head"], head.as_str());
     }
-    for range in ["a..b..c", "a...b", search, "HEAD^{/x..y}..b..c"] {
+    for range in [
+        "a..b..c",
+        "a...b",
+        search,
+        "HEAD^{/x..y}..b..c",
+        "HEAD^{/[{]}..b..c",
+        "HEAD^{/[{]}...b",
+    ] {
         assert_eq!(alean(&d.0, &["delta", range]).status.code(), Some(2));
     }
 }
