@@ -781,9 +781,13 @@ fn quoted_alternates_with_a_colon_are_left_to_git() {
 fn message_search_dots_on_either_side_are_not_separators() {
     let (d, first) = one_commit("search-dots", &[("a.rs", b"one\n")]);
     write(&d.0, "a.rs", b"two\n");
-    let second = commit_all(&d.0, "text with main..HEAD");
+    let second = commit_all(&d.0, "Parse text with main..HEAD a{b and a}..b in foo..bar");
     let search = "HEAD^{/text with main..HEAD}";
     for (range, base, head) in [
+        ("HEAD^{/Parse|[{]}..HEAD".into(), &second, &second),
+        ("HEAD^{/a{b}..HEAD".into(), &second, &second),
+        ("HEAD^{/a}..b}..HEAD".into(), &second, &second),
+        ("HEAD^{/fo{2}..bar}..HEAD~1".into(), &second, &first),
         ("HEAD^{/text|[{]}..HEAD~1".into(), &second, &first),
         ("HEAD^{/main..HEAD|[{]}..HEAD~1".into(), &second, &first),
         ("HEAD~1..HEAD^{/[}]|main..HEAD}".into(), &first, &second),
@@ -807,7 +811,9 @@ fn message_search_dots_on_either_side_are_not_separators() {
         "a..b..c",
         "a...b",
         search,
+        "HEAD^{/x..y}",
         "HEAD^{/x..y}..b..c",
+        "A^{/x}..B^{/y}..C",
         "HEAD^{/[{]}..b..c",
         "HEAD^{/[{]}...b",
     ] {

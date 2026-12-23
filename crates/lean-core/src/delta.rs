@@ -48,62 +48,36 @@ pub struct Range {
     pub head: String,
 }
 
-/// Consume a POSIX bracket expression after its opening bracket. Braces in
-/// the expression are literal, even beside a named class such as [[:alpha:]{].
-fn skip_bracket(chars: &mut std::str::CharIndices<'_>) {
-    if chars.as_str().starts_with('^') {
-        chars.next();
-    }
-    // A leading ] is a member, not the end of the expression.
-    if chars.as_str().starts_with(']') {
-        chars.next();
-    }
-    while let Some((_, c)) = chars.next() {
-        if c == ']' {
-            break;
+/// Check only the range syntax. Git interprets the pattern up to the last
+/// closing brace, so literal braces in the pattern need not balance.
+fn side_ok(mut side: &str) -> bool {
+    while let Some((prefix, search)) = side.rsplit_once("^{/") {
+        let Some((_, suffix)) = search.rsplit_once('}') else {
+            return false;
+        };
+        if suffix.contains("..") {
+            return false;
         }
-        if c == '['
-            && let Some(mark @ (':' | '.' | '=')) = chars.as_str().chars().next()
-        {
-            chars.next();
-            while let Some((_, inner)) = chars.next() {
-                if inner == mark && chars.as_str().starts_with(']') {
-                    chars.next();
-                    break;
-                }
-            }
-        }
+        side = prefix;
     }
+    !side.contains("..")
 }
 
 /// Parse `A..B`. `A...B` and a value without `..` are refused.
 pub fn parse_range(s: &str) -> Result<Range, String> {
-    let mut separator = None;
-    let mut depth = 0;
-    let mut chars = s.char_indices();
-    while let Some((i, c)) = chars.next() {
-        if depth > 0 {
-            // A search may contain regex repetitions such as {2} and escaped braces.
-            match c {
-                '\\' => {
-                    chars.next();
-                }
-                '[' => skip_bracket(&mut chars),
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                _ => {}
-            }
-        } else if s[i..].starts_with("^{/") {
-            depth = 1;
-            chars.next(); // opening brace
-        } else if s[i..].starts_with("...") {
-            return Err("A...B (a symmetric difference) is not supported; give A..B".into());
-        } else if s[i..].starts_with("..") && separator.replace(i).is_some() {
-            return Err("expected a range A..B".into());
-        }
+    let mut splits = s.match_indices("..").filter_map(|(i, _)| {
+        let (a, b) = (&s[..i], &s[i + 2..]);
+        (side_ok(a) && side_ok(b)).then_some((a, b))
+    });
+    let Some((a, b)) = splits.next() else {
+        return Err("expected a range A..B".into());
+    };
+    if a.ends_with('.') || b.starts_with('.') {
+        return Err("A...B (a symmetric difference) is not supported; give A..B".into());
     }
-    let i = separator.ok_or("expected a range A..B")?;
-    let (a, b) = (&s[..i], &s[i + 2..]);
+    if splits.next().is_some() {
+        return Err("expected a range A..B".into());
+    }
     if a.starts_with(":/") || b.starts_with(":/") {
         return Err("a :/text side is not supported; give HEAD^{/text}".into());
     }
