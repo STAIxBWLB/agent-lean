@@ -181,6 +181,28 @@ from [ripwire](https://github.com/redhat-et/ripwire/blob/v0.7.1/src/clones.h)
 in parsing, tokenization and candidate selection. For upstream output, including
 its idiom and exemption labels, use `alean rw test --clones` with the engine.
 
+To see only the groups that cover one source line, filter the JSON. A `--limit`
+above the number of groups returns them all from one scan. This needs Bash and
+`jq`. The path is the one `clones` prints, relative to the scanned directory:
+
+```bash
+set -o pipefail
+alean clones crates --json --limit 1000000 |
+  jq -c --arg path lean-cli/tests/delta.rs --argjson line 540 '
+    if .status != "known" then . else
+      {status, root, files, skipped, floor, type3_capped, has_more,
+       groups: [.groups[] | select(any(.members[];
+         .path == $path and .line <= $line and $line <= .end_line))]}
+    end'
+```
+
+Each group keeps all its members, so the counterpart is there. An empty
+`groups` means no reported match at that line, never that the code is unique:
+the file may be skipped, absent or too short to compare. A failed scan stays
+`unknown` with exit 3. A match is no reason to merge by itself. The two tests
+found here share their shape, but one checks an unread dependency manifest and
+the other unread markers, so both stay.
+
 The root must be a directory. Its parent path resolves normally. The scan
 rejects a symlink as the root and skips links inside it, along with directories named `.git`, `.worktrees`, `target`,
 `node_modules`, `.venv` and `__pycache__`. In a Git work tree it also leaves out
