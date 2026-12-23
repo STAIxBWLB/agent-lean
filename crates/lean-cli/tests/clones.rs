@@ -581,23 +581,9 @@ fn the_repository_of_a_hook_does_not_count() {
     }
 }
 
-#[test]
-fn one_file_under_two_names_is_read_once() {
-    let d = Dir::new("case");
-    d.git("", &["init", "-q"]);
-    d.copy("Src/A.ts");
-    // A hard link is a file of its own to the reader, as in a plain directory.
-    fs::hard_link(d.0.join("Src/A.ts"), d.0.join("Src/hard.ts")).unwrap();
-    d.git("", &["add", "."]);
-    d.git("", &["commit", "-qm", "x"]);
-    let ignores_case = d.0.join("Src/a.ts").exists();
-    if !ignores_case {
-        fs::create_dir(d.0.join("src")).unwrap();
-        for name in ["Src/a.ts", "src/A.ts"] {
-            fs::hard_link(d.0.join("Src/A.ts"), d.0.join(name)).unwrap();
-        }
-    }
-    for name in ["Src/a.ts", "src/A.ts"] {
+/// Tracks `names`, whatever is on disk.
+fn track(d: &Dir, names: &[&str]) {
+    for name in names {
         let entry = format!("100644,{},{name}", "0".repeat(39) + "1");
         let add = [
             "update-index",
@@ -608,14 +594,36 @@ fn one_file_under_two_names_is_read_once() {
         ];
         d.git("", &[&["-c", "core.ignorecase=false"][..], &add].concat());
     }
-    let report = d.clones(".", 0);
-    let want: &[&str] = if ignores_case {
-        &["Src/A.ts", "Src/hard.ts"]
+}
+
+#[test]
+fn one_file_under_two_names_is_read_once() {
+    let d = Dir::new("case");
+    d.git("", &["init", "-q"]);
+    d.copy("Src/A.ts");
+    let names = ["Src/A.ts", "Src/a.ts", "src/A.ts"];
+    track(&d, &names);
+    if d.0.join("Src/a.ts").exists() {
+        // A file with a body of its own does not match itself.
+        let report = d.clones(".", 0);
+        assert_eq!(report["files"], 1);
+        assert_eq!(report["total"], 0, "{report}");
     } else {
-        &["Src/A.ts", "Src/a.ts", "Src/hard.ts", "src/A.ts"]
-    };
-    assert_eq!(members(&report), want);
-    assert_eq!(report["files"], want.len());
+        // Where case counts these are three files.
+        d.copy("Src/a.ts");
+        d.copy("src/A.ts");
+        assert_eq!(members(&d.clones(".", 0)), names);
+    }
+}
+
+#[test]
+fn hard_links_are_files_of_their_own() {
+    let d = Dir::new("links");
+    d.git("", &["init", "-q"]);
+    d.copy("a.ts");
+    fs::hard_link(d.0.join("a.ts"), d.0.join("b.ts")).unwrap();
+    d.git("", &["add", "a.ts"]);
+    assert_eq!(members(&d.clones(".", 0)), ["a.ts", "b.ts"]);
 }
 
 /// Writes a program that runs `script`, from a child: a descriptor open here could leak into
@@ -677,4 +685,21 @@ fn the_monitor_of_the_repository_is_not_started() {
     fs::remove_file(&ran).unwrap();
     assert_eq!(d.clones(".", 0)["files"], 1);
     assert!(!ran.exists());
+}
+
+#[test]
+fn a_second_name_is_one_by_the_rules_of_the_file_system() {
+    let d = Dir::new("fold");
+    d.git("", &["init", "-q"]);
+    d.copy("Stra\u{df}e.ts");
+    d.copy("Foo.ts");
+    if !d.0.join("FOO.ts").exists() || !d.0.join("STRASSE.ts").exists() {
+        return; // this file system does not fold names so
+    }
+    // Neither tracked name of the second file is the one on disk.
+    d.git("", &["config", "core.ignorecase", "true"]);
+    track(&d, &["Stra\u{df}e.ts", "STRASSE.ts", "FOO.ts", "foo.ts"]);
+    let report = d.clones(".", 0);
+    assert_eq!(report["files"], 2);
+    assert_eq!(members(&report), ["FOO.ts", "STRASSE.ts"]);
 }

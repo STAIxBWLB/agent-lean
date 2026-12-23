@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -196,6 +197,7 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
     };
     let mut files = Vec::new();
     let mut plain = HashMap::new();
+    let mut seen = HashSet::new();
     let mut budget = ENTRIES;
     for path in list.split(|b| *b == 0) {
         // A trailing slash marks a repository inside this one that is no submodule.
@@ -212,65 +214,23 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
         }
         budget -= 1;
         // Not read: a link, a submodule, a tracked file that is gone, or one behind a link.
-        if plain_dir(root, dir, &mut plain)? && kind(&root.join(path))?.is_some_and(|t| t.is_file())
+        if plain_dir(root, dir, &mut plain)?
+            && let Some(meta) = inspect(&root.join(path))?
+            && meta.is_file()
         {
+            // Git can track two names that the file system takes for one, as those that differ only
+            // in case on macOS. A file with one link has one directory entry, so its inode seen
+            // again is such a name.
+            // ponytail: a hard-linked file under two spellings is read twice; telling a spelling
+            // from a link would need its directory.
+            if meta.nlink() == 1 && !seen.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
             files.push(path.to_owned());
         }
     }
     files.dedup(); // an unmerged path is listed once per stage
-    Ok(Some(one_per_entry(root, files)?))
-}
-
-/// Leaves out a second name for one file: git can track names that differ only in case, and a
-/// file system that ignores case finds the same file for each. The name on disk is kept. Where
-/// case counts, each name is on disk, hard links too, and all are kept.
-fn one_per_entry(root: &Path, files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
-    let fold = |path: &Path| path.to_string_lossy().to_lowercase();
-    let mut names: HashMap<String, usize> = HashMap::new();
-    for path in &files {
-        *names.entry(fold(path)).or_default() += 1;
-    }
-    let mut dirs = HashMap::new();
-    let mut on_disk = Vec::with_capacity(files.len());
-    for path in &files {
-        on_disk.push(names[&fold(path)] == 1 || spelled(root, path, &mut dirs)?);
-    }
-    let mut done: HashSet<String> = files
-        .iter()
-        .zip(&on_disk)
-        .filter(|(_, exact)| **exact)
-        .map(|(path, _)| fold(path))
-        .collect();
-    // If no listed name is the one on disk, the first stands for the file.
-    Ok(files
-        .into_iter()
-        .zip(on_disk)
-        .filter(|(path, exact)| *exact || done.insert(fold(path)))
-        .map(|(path, _)| path)
-        .collect())
-}
-
-/// Whether each part of `path` has this very spelling in its directory.
-fn spelled(
-    root: &Path,
-    path: &Path,
-    dirs: &mut HashMap<PathBuf, HashSet<OsString>>,
-) -> Result<bool, String> {
-    for part in path.ancestors() {
-        let (Some(dir), Some(name)) = (part.parent(), part.file_name()) else {
-            break;
-        };
-        if !dirs.contains_key(dir) {
-            let names = fs::read_dir(root.join(dir))
-                .and_then(|entries| entries.map(|e| e.map(|e| e.file_name())).collect())
-                .map_err(|_| "cannot read directory")?;
-            dirs.insert(dir.to_owned(), names);
-        }
-        if !dirs[dir].contains(name) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(Some(files))
 }
 
 /// Fails if git warned that it could not read a directory or an ignore file: it leaves the
@@ -298,10 +258,10 @@ fn unread(stderr: &[u8], prefix: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The type of an entry itself, a link not followed. `None`: there is none.
-fn kind(path: &Path) -> Result<Option<fs::FileType>, String> {
+/// The metadata of an entry itself, a link not followed. `None`: there is none.
+fn inspect(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match path.symlink_metadata() {
-        Ok(m) => Ok(Some(m.file_type())),
+        Ok(m) => Ok(Some(m)),
         Err(e)
             if matches!(
                 e.kind(),
@@ -323,7 +283,7 @@ fn plain_dir(root: &Path, dir: &Path, seen: &mut HashMap<PathBuf, bool>) -> Resu
         return Ok(known);
     }
     let plain = plain_dir(root, dir.parent().unwrap_or(Path::new("")), seen)?
-        && kind(&root.join(dir))?.is_some_and(|t| t.is_dir());
+        && inspect(&root.join(dir))?.is_some_and(|m| m.is_dir());
     seen.insert(dir.to_owned(), plain);
     Ok(plain)
 }
