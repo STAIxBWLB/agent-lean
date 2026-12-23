@@ -56,6 +56,9 @@ if combined_fits "$tmp/personal" "$tmp/root"; then
 fi
 
 # The real file.
+[ -e AGENTS.md ] || fail "AGENTS.md is missing at the repository root: restore it from git"
+[ -f AGENTS.md ] || fail "AGENTS.md is not a regular file: restore it from git"
+[ -r AGENTS.md ] || fail "AGENTS.md cannot be read: check its permissions"
 size=$(bytes AGENTS.md)
 root_fits AGENTS.md ||
   fail "AGENTS.md is $size bytes, over the budget of $root_max: shorten it, or ask the repository owner for an exception (#51)"

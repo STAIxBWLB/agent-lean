@@ -9,9 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def run(script, data, ok=True, reason=None):
-    result = subprocess.run([sys.executable, "-I", script], input=json.dumps(data) if data is not None else "{",
-                            capture_output=True, text=True)
+def run(script, data, ok=True, reason=None, error=None):
+    """data: a value, or a string of raw JSON. reason: refused without a sheet. error: with one."""
+    text = data if isinstance(data, str) else json.dumps(data) if data is not None else "{"
+    result = subprocess.run([sys.executable, "-I", script], input=text, capture_output=True, text=True)
     assert result.returncode == (0 if ok else 1), (script, result.returncode)
     assert "private-marker" not in result.stderr + result.stdout
     assert "Traceback" not in result.stderr
@@ -19,12 +20,14 @@ def run(script, data, ok=True, reason=None):
         assert result.stderr.strip() == reason and not result.stdout
     else:
         assert bool(result.stderr) != ok
+    assert error is None or result.stderr.strip() == error, result.stderr
     return json.loads(result.stdout) if result.stdout else None
 
 
 run("l6-preflight.py", None, False, "Invalid JSON. Supply a well-formed fixture object.")
 run("l6-preflight.py", {}, False, "Missing or invalid root. Supply an absolute directory.")
-with TemporaryDirectory() as tmp:
+# Not TMPDIR: it may lie below a home directory, whose own .claude refuses every root there.
+with TemporaryDirectory(dir="/tmp") as tmp:
     base = Path(tmp).resolve()
     live = {name: str(base / name) for name in ("default", "orca")}
     for folder in live.values():
@@ -35,7 +38,7 @@ with TemporaryDirectory() as tmp:
 
     def trial(n):
         root = base / f"trial-{n}"
-        root.mkdir()
+        root.mkdir(parents=True)
         profiles = {}
         for arm in rules:
             profiles[arm] = {}
@@ -48,9 +51,15 @@ with TemporaryDirectory() as tmp:
 
     data = trial(1)
 
-    def check(ok=False):
-        records = run("l6-preflight.py", data, ok)
+    def check(ok=False, arm=None, error=None):
+        """arm: the only invalid arm, by its delivery. Otherwise a refusal is one of isolation."""
+        if arm:
+            error = f"Invalid {arm} delivery. Check parent and subagent counts against the protocol."
+        records = run("l6-preflight.py", data, ok, error=error)
         assert len(records) == 3 and all(r["valid"] for r in records) == ok
+        for record in records:
+            assert record["isolated"] == (ok or arm is not None)
+            assert record["valid"] == (ok or arm is not None and record["arm"] != arm)
         assert tmp not in json.dumps(records)
         return records
 
@@ -68,7 +77,14 @@ with TemporaryDirectory() as tmp:
         protected.append(alias)
     for folder in protected:
         data["production"] = dict(live, orca=str(folder))
-        assert all(not record["isolated"] for record in check())
+        check(error="production.orca overlaps root. Separate the fixture trees.")
+    # The two production stand-ins are compared with each other as well.
+    outer = base / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    for default, orca in ((outer, outer), (outer, inner), (inner, outer)):
+        data["production"] = dict(default=str(default), orca=str(orca))
+        check(error="production.default overlaps production.orca. Separate the fixture trees.")
     data["production"] = live
     profile = data["profiles"]["lean-off"]
     slot = "CLAUDE_CONFIG_DIR"
@@ -90,15 +106,15 @@ with TemporaryDirectory() as tmp:
         instruction.write_text("@../private-marker")
         check()
         instruction.unlink()
-    for arm, expected in rules.items():
+    for changed, expected in rules.items():
         for role in ("parent", "subagent"):
-            delivery = data["delivery"][arm]
+            delivery = data["delivery"][changed]
             del delivery[role]
-            check()
+            check(arm=changed)
             for wrong in (["private-marker"], ["alean", "ponytail-full"],
                           expected * 2 if expected else ["alean"], [] if expected else None):
                 delivery[role] = wrong
-                check()
+                check(arm=changed)
             delivery[role] = expected
     # A binary on PATH cannot supply delivery evidence.
     binary = base / "alean"
@@ -106,11 +122,33 @@ with TemporaryDirectory() as tmp:
     import os
     os.environ["PATH"] = str(base)
     data["delivery"]["all-on"]["parent"] = []
-    check()
+    check(arm="all-on")
     data["delivery"]["all-on"]["parent"] = ["alean"]
+    check(True)
+    # The last of repeated keys would win: here it is the valid one.
+    run("l6-preflight.py", '{"root": "private-marker", ' + json.dumps(data)[1:], False,
+        "Repeated object key. Keep each key once per object.")
     (Path(config) / "sessions").mkdir()
     check()
     data = trial(2)
+    check(True)
+    # An instruction entry in any directory above root, found without reading it.
+    data = trial("3/nested")
+    check(True)
+    for parent in (Path(data["root"]).parent, base):
+        for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude"):
+            entry = parent / name
+            above = "Instruction entry above root. Use a root whose parent directories have none."
+            entry.write_text("private-marker")
+            entry.chmod(0)
+            check(error=above)
+            entry.unlink()
+            entry.symlink_to(base / "missing")
+            check(error=above)
+            entry.unlink()
+            entry.mkdir()
+            check(error=above)
+            entry.rmdir()
     check(True)
     for folder in live.values():
         assert {p.name: p.read_text() for p in Path(folder).iterdir()} == {
@@ -140,6 +178,7 @@ for bad, reason in (
     ([dict(a, token=10)], "Row 1 has unknown fields. Check names against docs/l6-evaluation.md."),
     ([dict(a, tokens=-1)], "Row 1 invalid tokens. Use a nonnegative integer or null."),
     ([a, dict(b, tokens=1.5)], "Row 2 invalid tokens. Use a nonnegative integer or null."),
+    ('[{"valid": false, ' + json.dumps(a)[1:] + "]", "Repeated object key. Keep each key once per object."),
 ):
     run("l6-score.py", bad, False, reason)
 print("L6 synthetic isolation, delivery and score checks passed")

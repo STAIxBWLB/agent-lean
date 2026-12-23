@@ -6,6 +6,14 @@ from pathlib import Path
 
 EXPECTED = {"all-on": ["alean"], "lean-off": ["ponytail-full"], "all-off": []}
 SLOTS = ("HOME", "CLAUDE_CONFIG_DIR", "cache", "work")
+INSTRUCTIONS = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude")
+
+
+def unique(pairs):
+    # json keeps the last of repeated keys, which would hide the first value.
+    if len(dict(pairs)) != len(pairs):
+        sys.exit("Repeated object key. Keep each key once per object.")
+    return dict(pairs)
 
 
 def directory(value, field):
@@ -20,17 +28,35 @@ def directory(value, field):
     sys.exit(f"Unavailable {field}. Supply an existing canonical directory.")
 
 
+def overlaps(a, b):
+    # Spelling alone misses case aliases and volume firmlinks.
+    return (a.samefile(b) or any(b.samefile(p) for p in a.parents)
+            or any(a.samefile(p) for p in b.parents))
+
+
+def exists(path):
+    # Existence only: the entry is neither opened nor followed.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def isolation_error(data):
     root = directory(data.get("root"), "root")
     production = data.get("production")
     if not isinstance(production, dict):
         sys.exit("Missing production map. Supply default and orca fixture directories.")
-    for name in ("default", "orca"):
-        live = directory(production.get(name), f"production.{name}")
-        # Spelling alone misses case aliases and volume firmlinks.
-        if (root.samefile(live) or any(live.samefile(p) for p in root.parents)
-                or any(root.samefile(p) for p in live.parents)):
+    live = {name: directory(production.get(name), f"production.{name}")
+            for name in ("default", "orca")}
+    for name, folder in live.items():
+        if overlaps(root, folder):
             return f"production.{name} overlaps root. Separate the fixture trees."
+    if overlaps(live["default"], live["orca"]):
+        return "production.default overlaps production.orca. Separate the fixture trees."
+    if any(exists(parent / name) for parent in root.parents for name in INSTRUCTIONS):
+        return "Instruction entry above root. Use a root whose parent directories have none."
     profiles = data.get("profiles")
     if not isinstance(profiles, dict) or profiles.keys() != EXPECTED.keys():
         return "Invalid profiles. Supply exactly all-on, lean-off and all-off."
@@ -86,7 +112,7 @@ def preflight(data):
 
 if __name__ == "__main__":
     try:
-        records, error = preflight(json.load(sys.stdin))
+        records, error = preflight(json.load(sys.stdin, object_pairs_hook=unique))
     except (ValueError, RecursionError):
         sys.exit("Invalid JSON. Supply a well-formed fixture object.")
     except OSError:
