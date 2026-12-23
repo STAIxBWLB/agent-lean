@@ -46,6 +46,10 @@ fn clean(program: impl AsRef<std::ffi::OsStr>, tmp: &Path) -> Command {
         .env_remove("ALEAN_SAFE_DIRECTORY")
         .env_remove("RIPWIRE_CACHE_DIR")
         .env_remove("RIPWIRE_QUALITY_OFF")
+        .env_remove("RIPWIRE_X")
+        // The memory limits pass on; the fake engine checks both.
+        .env("RIPWIRE_MAX_MEMORY", "1G")
+        .env("RIPWIRE_MEM_BUDGET_MB", "900")
         .env_remove(TRUST)
         .env("TMPDIR", tmp.join("tmp"));
     c
@@ -177,6 +181,8 @@ fn cases(tmp: &Path) -> Vec<Case> {
             pairs(&[("RIPWIRE_QUALITY_OFF", "super-linear")]),
             ENGINE,
         ),
+        // Any other of its variables, also one of a later release.
+        ("RIPWIRE_X", pairs(&[("RIPWIRE_X", "1")]), ENGINE),
     ];
     if let Some(repo) = tmp.join("repo").to_str() {
         // A repository of another owner that the user trusts (#70): its entries follow alean's
@@ -235,7 +241,8 @@ fn an_uncached_report_ignores_the_users_git_configuration() {
     let script = format!(
         "#!/bin/sh\n[ \"$GIT_ATTR_NOSYSTEM\" = 1 ] || exit {ATTRIBUTE}\n\
          [ -z \"${{TAR_OPTIONS+set}}${{TAR_READER_OPTIONS+set}}\" ] || exit {ATTRIBUTE}\n\
-         env | grep -q '^RIPWIRE_' && exit {ENGINE}\n\
+         env | grep '^RIPWIRE_' | grep -Eqv '^RIPWIRE_(MAX_MEMORY|MEM_BUDGET_MB)=' && exit {ENGINE}\n\
+         [ \"$RIPWIRE_MAX_MEMORY$RIPWIRE_MEM_BUDGET_MB\" = 1G900 ] || exit {ENGINE}\n\
          git rev-parse --short HEAD >/dev/null || exit {SETTING}\n\
          [ -z \"${{ALEAN_SAFE_DIRECTORY+set}}\" ] || exit {ENTRY}\n\
          n=4; for d in ${TRUST}; do\n\

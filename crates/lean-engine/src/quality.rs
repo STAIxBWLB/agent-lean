@@ -280,11 +280,10 @@ pub fn parse_report(
     // Per the pinned engine's legend each of these means that kinds or history were left out.
     // `memory_pressure`, `memory_need` and `kinds_next` only come with one of them. The others
     // are accepted: they describe the range (stale_tree, renames_window_truncated, churn), count
-    // what makes no row (coupling_changes), or name a limit of one kind that the engine itself
-    // does not call partial. Those are languages a kind has no reader for (unscanned_langs, on
-    // every range with Rust, api-unread), shell files nested too deep for defect-shape
-    // (shell_cut) and versions the ratchet could not measure (ratchet_unread). Rows of that kind
-    // may be missing there; docs/contracts.md says so.
+    // what makes no row (coupling_changes), or name languages a kind has no reader for
+    // (unscanned_langs, on every range with Rust, and api-unread), as docs/contracts.md says.
+    // `ratchet_unread` and `ratchet_cut` limit only the history behind the `ratchet` facet of a
+    // row, which makes no row and changes no severity.
     if [
         "kinds_skipped",
         "skipped_why",
@@ -293,6 +292,9 @@ pub fn parse_report(
         "memory_skipped",
         "unread_history",
         "also_skipped",
+        // Not partial to the engine, but it dropped the defect-shape scan of whole shell files,
+        // and such a row can gate.
+        "shell_cut",
     ]
     .iter()
     .any(|k| r.attribute(*k).is_some())
@@ -302,6 +304,7 @@ pub fn parse_report(
             .or_else(|| r.attribute("unread_history").map(|_| "unread-history"))
             .or_else(|| r.attribute("memory_stop").map(|_| "memory"))
             .or_else(|| r.attribute("also_skipped").map(|_| "also-skipped"))
+            .or_else(|| r.attribute("shell_cut").map(|_| "shell-cut"))
             .unwrap_or("unstated");
         let why: String = why
             .chars()
@@ -478,8 +481,13 @@ pub fn quality(
     }
     // The engine's own variables go too: RIPWIRE_CACHE_DIR would win over the TMPDIR set below,
     // RIPWIRE_QUALITY_OFF drops rows without a word in the report, and the cache key holds none.
+    // Only the memory limits stay: they protect the machine, and a run they cut is refused, by
+    // the attributes `parse_report` knows or by its exit code.
     for (k, _) in std::env::vars_os() {
-        if k.as_encoded_bytes().starts_with(b"RIPWIRE_") {
+        if k.as_encoded_bytes().starts_with(b"RIPWIRE_")
+            && k != "RIPWIRE_MAX_MEMORY"
+            && k != "RIPWIRE_MEM_BUDGET_MB"
+        {
             cmd.env_remove(k);
         }
     }

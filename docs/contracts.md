@@ -269,9 +269,11 @@ either.
 
 A known report can still lack rows of one kind where the engine has a limit
 that it does not treat as a partial answer: `defect-shape` reads only C, C++,
-Python, Bash and Markdown and skips a shell file nested deeper than 64 levels,
-and `api-surface` does not read every language. The engine's own `RIPWIRE_*`
-variables do not reach it for this report.
+Python, Bash and Markdown, and `api-surface` does not read every language. A
+shell file nested deeper than 64 levels, whose `defect-shape` scan the engine
+drops, makes the report `engine-partial: shell-cut`. Of the engine's own
+`RIPWIRE_*` variables only the memory limits `RIPWIRE_MAX_MEMORY` and
+`RIPWIRE_MEM_BUDGET_MB` reach it for this report.
 
 Unknown quality carries one of these reasons.
 

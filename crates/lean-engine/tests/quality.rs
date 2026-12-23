@@ -470,6 +470,7 @@ fn every_partial_mark_is_refused_and_harmless_marks_are_not() {
         ("memory_stop=\"parse\"", "memory"),
         ("memory_skipped=\"duplication\"", "unstated"),
         ("also_skipped=\"stale-acks\"", "also-skipped"),
+        ("shell_cut=\"1\"", "shell-cut"),
     ]
     .into_iter()
     .enumerate()
@@ -589,6 +590,7 @@ fn every_narrowing_attribute_is_refused() {
         ("memory_skipped=\"duplication\"", "unstated"),
         ("unread_history=\"churn-tree\"", "unread-history"),
         ("also_skipped=\"stale-acks\"", "also-skipped"),
+        ("shell_cut=\"1\"", "shell-cut"),
     ] {
         for text in RECORDED {
             let narrowed = text.replacen(" regressions=\"", &format!(" {attr} regressions=\""), 1);

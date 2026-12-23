@@ -289,8 +289,9 @@ system file or `GIT_ATTR_SOURCE`): an `export-ignore` of the user's own drops no
 from its `git archive`, and a repository's `tar.umask` leaves the extracted files
 writable (`0022`). Each run gets a `TMPDIR` of its own, removed after it, so the
 engine reuses no base snapshot that `alean rw` left there with the user's settings.
-The engine's own `RIPWIRE_*` variables do not reach it here, since they can move that
-directory or drop rows. `alean rw` still passes them on.
+Of the engine's own `RIPWIRE_*` variables only the two memory limits reach it here
+(`RIPWIRE_MAX_MEMORY`, `RIPWIRE_MEM_BUDGET_MB`), since others can move that directory or
+drop rows. `alean rw` still passes them all on.
 A report cached by an alean that ran the engine with those settings carries an older
 contract version and is not read. The cache key leaves out the repository's own
 attributes (`.git/info/attributes`): after changing them, remove the cache as above. Every git call alean makes itself runs with an empty protocol
