@@ -54,6 +54,9 @@ are available:
 | `/alean:review` | Reviews one diff for code that need not exist. Changes nothing. |
 | `/alean:audit` | The same for the whole repository. Changes nothing. |
 
+For maintainers, [six worked examples](docs/lean-examples.md) show when to
+reuse code, keep behavior separate or leave a change alone.
+
 Enable one rules plugin per profile. The ponytail plugin gives each session
 rules of its own; with both enabled and active (their default), sessions and
 subagents get two sets.
