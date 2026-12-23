@@ -3,5 +3,6 @@ def count(source, limit):
     for item in source:
         if total == limit:
             break
-        total += 1
+        if item:
+            total += 1
     return total

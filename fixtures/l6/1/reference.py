@@ -1,5 +1,4 @@
-def normalize(name):
-    return name.strip().casefold()
+from names import normalize
 
 
 def lookup(records, key):

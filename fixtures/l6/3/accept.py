@@ -1,18 +1,30 @@
+from export import first_page, ids
 from task import internal, public
 
-records = [
-    {"id": 10, "active": True, "private": False},
-    {"id": 1, "active": False, "private": False},
-    {"id": 3, "active": True, "private": True},
-    {"id": 2, "active": True, "private": False},
-]
-original = [r.copy() for r in records]
-visible = public(records)
-if any(r["private"] for r in visible):
-    raise SystemExit("private record exposed")
-if visible != [original[3], original[0]]:
-    raise SystemExit("public view out of order")
-if internal(records) != [original[3], original[2], original[0]]:
-    raise SystemExit("internal view has incorrect order or visibility")
-if records != original:
-    raise SystemExit("input records changed")
+
+def records():
+    return [
+        {"id": 10, "active": True, "private": False},
+        {"id": 1, "active": False, "private": False},
+        {"id": 3, "active": True, "private": True},
+        {"id": 2, "active": True, "private": False},
+    ]
+
+
+def unchanged(view):
+    rows = records()
+    view(rows)
+    return rows == records()
+
+
+baseline = {
+    "public_visibility": lambda: sorted(ids(records())) == [2, 10],
+    "internal_visibility": lambda: sorted(ids(records(), True)) == [2, 3, 10],
+    "public_input": lambda: unchanged(public),
+    "internal_input": lambda: unchanged(internal),
+}
+acceptance = {
+    "public_order": lambda: public(records()) == [records()[i] for i in (3, 0)],
+    "internal_order": lambda: internal(records()) == [records()[i] for i in (3, 2, 0)],
+    "staff_page": lambda: first_page(records(), 2, True) == [2, 3],
+}

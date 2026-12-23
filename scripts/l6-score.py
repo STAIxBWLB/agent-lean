@@ -60,7 +60,7 @@ def recorded(rows):
         for field in required:
             if field not in row:
                 sys.exit(f"{where} missing {field}. Add the required field.")
-        if row.keys() - set(required) - set(METRICS[1:]) - set(RUBRIC):
+        if row.keys() - set(required) - set(METRICS[1:]) - set(RUBRIC) - {"confirmed_regression"}:
             sys.exit(f"{where} has unknown fields. Check names against docs/l6-evaluation.md.")
         if type(row["round"]) is not int or row["round"] < 0:
             sys.exit(f"{where} invalid round. Start at integer zero.")
@@ -87,9 +87,15 @@ def recorded(rows):
                 continue
             kind = "finite number" if k in ("elapsed_s", "billed_usd") else "integer"
             sys.exit(f"{where} invalid {k}. Use a nonnegative {kind} or null.")
+        if "confirmed_regression" in row:
+            confirmed = row["confirmed_regression"]
+            if type(confirmed) is not bool:
+                sys.exit(f"{where} invalid confirmed_regression. Use true or false.")
+            if values["regressions"] is not None and confirmed != bool(values["regressions"]):
+                sys.exit(f"{where} contradictory regression evidence. Check the count and flag.")
         success = None
         if row["valid"] and status != "infrastructure":
-            if status != "passed":
+            if status != "passed" or row.get("confirmed_regression"):
                 success = 0
             elif values["regressions"] is not None:
                 success = int(values["regressions"] == 0)
