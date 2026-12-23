@@ -540,7 +540,7 @@ impl Skipped {
 }
 
 impl Tree {
-    fn snapshot(root: &Path, id: Option<String>) -> Result<Tree, String> {
+    fn snapshot(root: &Path, id: Option<String>, until: Instant) -> Result<(Tree, usize), String> {
         let out = git(
             root,
             &[
@@ -557,11 +557,11 @@ impl Tree {
         let objects = Path::new(OsStr::from_bytes(line(&objects[1..])));
         let mut git = Isolated::new(objects, &String::from_utf8_lossy(format), root)
             .map_err(|e| format!("git-failed: {e}"))?;
-        let id = match id {
-            Some(id) => id,
-            None => git.worktree().map_err(git_failed)?,
+        let (id, skipped) = match id {
+            Some(id) => (id, 0),
+            None => git.worktree(until).map_err(git_failed)?,
         };
-        Ok(Tree::Snapshot { id, git })
+        Ok((Tree::Snapshot { id, git }, skipped))
     }
 
     /// The readable source files, of `only` when it is given, in git's order.
@@ -1182,7 +1182,7 @@ fn answer(
         Some(rev) => {
             let id = commit(root, rev)?;
             f.head = Some(id.clone());
-            Tree::snapshot(root, Some(id))?
+            Tree::snapshot(root, Some(id), until)?.0
         }
     };
     let mut rows = Rows::default();
@@ -1203,12 +1203,13 @@ fn answer(
                 let head = rev.unwrap_or("HEAD");
                 format!("git-failed: no merge base of {base} and {head}")
             })?;
-            let tree = match tree {
-                Tree::Disk => Tree::snapshot(root, None)?,
-                other => other,
+            let (tree, nested) = match tree {
+                Tree::Disk => Tree::snapshot(root, None, until)?,
+                other => (other, 0),
             };
             if *changed_lines {
-                let (spans, skipped) = tree.changed_lines(&fork, until)?;
+                let (spans, mut skipped) = tree.changed_lines(&fork, until)?;
+                skipped.unsupported_kind += nested;
                 f.base = Some(fork);
                 f.floor = Some(true);
                 f.skipped = Some(skipped);
@@ -1225,6 +1226,7 @@ fn answer(
                 Some((s.path.as_str(), read(s.lang, &s.text, true, until)?))
             })?;
             if rev.is_none() {
+                skipped.unsupported_kind += nested;
                 skipped.python_indentation = sources.len() - files.len();
                 f.skipped = Some(skipped);
             }

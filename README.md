@@ -221,8 +221,11 @@ are empty, the known ledger exits 3. Otherwise a known ledger exits 0.
 ### `alean delta`
 
 Run `alean delta HEAD --worktree` to review local changes. The comparison
-uses the final bytes on disk for tracked files and includes untracked
-files that Git does not ignore. A later edit supersedes the staged copy.
+uses the staged blob for paths Git considers unchanged, including sparse
+paths, and reads edits and nonignored untracked files from disk. Nested
+untracked repositories are left out. Built-in line ending conversion applies.
+External filters never run, so an edited filtered file can differ from what
+Git would stage. See the [snapshot rules](docs/contracts.md#leandelta).
 It uses a disposable index and object store. Only this mode emits
 `worktree: true` and sets `head` to `WORKTREE`. It skips the quality cache
 and rejects `--quality`. Use a committed range for engine quality.
@@ -237,10 +240,12 @@ work tree nor the user's git configuration changes the result: the diff and the
 blob reads run in a scratch git directory that borrows only the repository's
 objects, so no configuration, gitattributes file, replace ref or promisor fetch
 applies. The `rev-parse` that resolves the range also runs without replace refs,
-a legacy graft file or lazy fetch. Like every git call alean makes itself in
-`debt`, `delta` and `facts`, it runs without the system and global git configuration and without
-configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`),
-so an unreadable file or include there changes nothing. None of its
+a legacy graft file or lazy fetch. Git calls in `debt`, `delta` and `facts`
+ignore system and global configuration and environment settings
+(`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) with one exception. Disk
+snapshots for `delta --worktree` and unpinned `pr-context` consult global
+configuration only to locate `core.excludesFile`, falling back to Git's
+usual per-user ignore file. A failed lookup yields `unknown`. No global
 `safe.directory` entries pass on: on a git with the ownership check (2.35.2
 and later, or one with it backported) a repository owned by another user that git
 finds by discovery fails the check, and the command reports `unknown`, unless git

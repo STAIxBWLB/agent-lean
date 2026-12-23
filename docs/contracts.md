@@ -177,14 +177,29 @@ within that text are returned.
 ## lean.delta
 
 `alean delta A --worktree --json` compares A directly with a temporary
-tree of tracked files as they exist on disk plus untracked files from
-`git ls-files --others --exclude-standard` under the Git configuration
-isolation described in the README. Deleted paths disappear. Staged and
-unstaged changes to one path yield a single final version. Symlinks are
-entries, never followed. Submodules use the staged gitlink without reading
-their contents. An unmerged index yields `unknown`. The snapshot uses a
-private index and object store, leaving the source index, files and objects
-unchanged. Keep files stable during capture. Normal diff, rename, size and
+tree using the same disk selection as unpinned `pr-context`. The snapshot
+has a 30-second budget, shared with the query deadline for facts. It uses
+a private index and object store and leaves the source index, files and
+objects unchanged. Keep files stable during capture.
+
+- Reuse staged modes and blobs for stat-clean, skip-worktree and
+  assume-unchanged entries. Sparse paths outside the checkout remain in
+  the comparison. Submodules use staged gitlinks. Unmerged entries yield
+  `unknown`.
+- Apply tracked deletions and edits, including file-to-directory changes.
+  Add untracked files under `git ls-files --others --exclude-standard`
+  with the user's ignore file. Exclude the snapshot's own scratch directory.
+  Untracked nested repositories are omitted from delta. Each adds one to
+  `skipped.unsupported_kind` in both disk context views.
+- Symlinks remain entries. Git's built-in conversions, including local
+  `core.autocrlf` and in-tree line ending attributes, apply to disk content.
+  External filters never run. For filtered files with matching index stat
+  data, trust the index even when timestamps coincide. An edit that
+  preserves all stat data can therefore be missed. For other edited or
+  new filtered files compare content before external cleaning, which can
+  differ from the blob Git would stage.
+
+Normal diff, rename, size and
 encoding rules apply. Quality stays `not-computed`. Requesting `--quality`
 with `--worktree` is a usage error (exit 2).
 

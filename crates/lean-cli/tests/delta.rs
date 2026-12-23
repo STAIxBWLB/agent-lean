@@ -998,3 +998,185 @@ fn worktree_is_read_only_for_delta_and_both_contexts() {
             .is_none()
     );
 }
+
+fn disk_repo(name: &str) -> Dir {
+    let d = Dir::new(name);
+    git(&d.0, &["init", "-q"]);
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-qm", "base"]);
+    d
+}
+
+fn disk_answers(d: &Dir, env: &[(&str, &Path)]) -> [serde_json::Value; 3] {
+    [
+        &["delta", "HEAD", "--worktree", "--json"][..],
+        &["facts", "pr-context", "HEAD"],
+        &["facts", "pr-context", "HEAD", "--changed-lines"],
+    ]
+    .map(|args| {
+        let out = alean_env(&d.0, args, env);
+        let v = json(&out);
+        assert!(out.status.success(), "{args:?}: {v}");
+        v
+    })
+}
+
+fn assert_clean(d: &Dir) {
+    assert_eq!(git(&d.0, &["status", "--porcelain"]), "");
+    let [delta, plain, lines] = disk_answers(d, &[]);
+    assert_eq!(delta["files"], serde_json::json!([]));
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn disk_respects_checkout_conversions() {
+    for mode in ["attributes", "autocrlf", "filter"] {
+        let d = disk_repo(mode);
+        let r = &d.0;
+        match mode {
+            "attributes" => write(r, ".gitattributes", b"*.rs text eol=crlf\n"),
+            "autocrlf" => {
+                git(r, &["config", "core.autocrlf", "true"]);
+            }
+            _ => {
+                write(r, ".gitattributes", b"*.rs filter=example\n");
+                git(r, &["config", "filter.example.clean", "sed s/expanded/a/"]);
+                git(r, &["config", "filter.example.smudge", "sed s/a/expanded/"]);
+            }
+        }
+        git(r, &["add", "."]);
+        git(r, &["commit", "--allow-empty", "-qm", "conversion"]);
+        fs::remove_file(r.join("a.rs")).unwrap();
+        // Do not override the repository's autocrlf setting for checkout or status.
+        let run = |args: &[&str]| {
+            let out = command("git").current_dir(r).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            out.stdout
+        };
+        run(&["checkout", "--", "a.rs"]);
+        assert!(run(&["status", "--porcelain"]).is_empty());
+        let [delta, plain, lines] = disk_answers(&d, &[]);
+        assert_eq!(delta["files"], serde_json::json!([]), "{mode}");
+        assert_eq!(plain["symbols"], serde_json::json!([]));
+        assert_eq!(lines["symbols"], serde_json::json!([]));
+        if mode == "filter" {
+            git(r, &["config", "filter.example.clean", "touch ran; cat"]);
+            write(r, "a.rs", b"fn expanded() {}\nfn changed() {}\n");
+            let [delta, _, _] = disk_answers(&d, &[]);
+            assert_eq!(delta["files"][0]["added"], 2);
+            assert!(!r.join("ran").exists());
+        } else {
+            write(r, "a.rs", b"fn a() {}\r\nfn changed() {}\r\n");
+            let [delta, _, lines] = disk_answers(&d, &[]);
+            assert_eq!(delta["files"][0]["added"], 1, "{mode}");
+            assert_eq!(delta["files"][0]["removed"], 1);
+            assert_eq!(lines["symbols"].as_array().unwrap().len(), 1);
+            assert_eq!(lines["symbols"][0]["name"], "changed");
+        }
+    }
+}
+
+#[test]
+fn disk_respects_sparse_and_index_flags() {
+    let d = disk_repo("sparse");
+    let r = &d.0;
+    write(r, "outside/x.rs", b"fn outside() {}\n");
+    write(r, "inside/y.rs", b"fn inside() {}\n");
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "dirs"]);
+    git(r, &["sparse-checkout", "set", "--cone", "inside"]);
+    assert!(!r.join("outside/x.rs").exists());
+    assert_clean(&d);
+    git(r, &["sparse-checkout", "disable"]);
+    git(r, &["update-index", "--skip-worktree", "outside/x.rs"]);
+    git(r, &["update-index", "--assume-unchanged", "a.rs"]);
+    write(r, "a.rs", b"fn assumed() {}\n");
+    write(r, "outside/x.rs", b"fn skipped() {}\n");
+    assert_clean(&d);
+}
+
+#[test]
+fn disk_skips_nested_repositories() {
+    let d = disk_repo("nested");
+    git(&d.0, &["init", "-q", "sub"]);
+    git(&d.0, &["worktree", "add", "-q", "--detach", "linked"]);
+    write(&d.0, "local.rs", b"fn local() {}\n");
+    assert_eq!(
+        git(&d.0, &["status", "--porcelain"]),
+        "?? linked/\n?? local.rs\n?? sub/"
+    );
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"].as_array().unwrap().len(), 1);
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"][0]["name"], "local");
+        assert_eq!(v["skipped"]["unsupported_kind"], 2);
+    }
+}
+
+#[test]
+fn disk_file_replaced_by_directory() {
+    let d = disk_repo("directory");
+    fs::remove_file(d.0.join("a.rs")).unwrap();
+    write(&d.0, "a.rs/d.rs", b"fn fresh() {}\n");
+    assert_eq!(
+        git(&d.0, &["status", "--porcelain", "-uall"]),
+        "D a.rs\n?? a.rs/d.rs"
+    );
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["change"], "deleted");
+    assert_eq!(delta["files"][1]["change"], "added");
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"][0]["path"], "a.rs/d.rs");
+    }
+}
+
+#[test]
+fn disk_global_ignore_only() {
+    let d = disk_repo("global-ignore");
+    let home = Dir::new("ignore-home");
+    let config = home.0.join("global");
+    write(&home.0, "ignore", b"settings.rs\n");
+    fs::write(
+        &config,
+        "[core]\nexcludesFile = ~/ignore\nfsmonitor = touch ran\n",
+    )
+    .unwrap();
+    write(&d.0, "settings.rs", b"fn hidden() {}\n");
+    write(&d.0, "local.rs", b"fn local() {}\n");
+    let out = command("git")
+        .current_dir(&d.0)
+        .env("HOME", &home.0)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .args(["-c", "core.fsmonitor=false", "status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"?? local.rs\n");
+    let [delta, plain, lines] =
+        disk_answers(&d, &[("HOME", &home.0), ("GIT_CONFIG_GLOBAL", &config)]);
+    assert!(!d.0.join("ran").exists());
+    assert_eq!(delta["files"].as_array().unwrap().len(), 1);
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"].as_array().unwrap().len(), 1);
+        assert_eq!(v["symbols"][0]["name"], "local");
+    }
+}
+
+#[test]
+fn disk_excludes_only_its_own_scratch_directory() {
+    let d = disk_repo("scratch");
+    write(&d.0, "temp/alean-delta-real/a.rs", b"fn real() {}\n");
+    let tmp = d.0.join("temp");
+    let [delta, plain, lines] = disk_answers(&d, &[("TMPDIR", &tmp)]);
+    assert_eq!(delta["files"].as_array().unwrap().len(), 1, "{delta}");
+    assert_eq!(delta["files"][0]["path"], "temp/alean-delta-real/a.rs");
+    for v in [plain, lines] {
+        assert_eq!(v["skipped"]["unsupported_kind"], 0);
+        assert_eq!(v["skipped"]["unsupported_language"], 0);
+        assert_eq!(v["symbols"][0]["name"], "real");
+    }
+    assert_eq!(fs::read_dir(tmp).unwrap().count(), 1);
+}

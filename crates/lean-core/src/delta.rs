@@ -6,10 +6,12 @@
 //! repository's object store (see [`Isolated`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -260,6 +262,10 @@ pub struct Isolated {
     root: PathBuf,
 }
 
+fn scratch_error(e: std::io::Error) -> GitError {
+    GitError::Failed(format!("scratch tree: {e}"))
+}
+
 impl Isolated {
     pub fn new(objects: &Path, format: &str, root: &Path) -> Result<Self, String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -335,29 +341,225 @@ impl Isolated {
         c
     }
 
-    /// Build a disposable tree from the actual bytes on disk. The source index
-    /// selects tracked paths and gitlinks only. Never refresh or write it.
-    pub fn worktree(&mut self) -> Result<String, GitError> {
-        let checked = |command: &mut Command| {
-            let out = command.output().map_err(GitError::Spawn)?;
-            if !out.status.success() || !out.stderr.is_empty() {
-                return Err(GitError::Failed(
-                    String::from_utf8_lossy(&out.stderr).into_owned(),
-                ));
+    /// Capture into private files so a full pipe cannot block the deadline check.
+    fn capture(
+        &self,
+        command: &mut Command,
+        until: Instant,
+        optional: bool,
+    ) -> Result<Vec<u8>, GitError> {
+        if Instant::now() >= until {
+            return Err(GitError::Failed("work tree snapshot timed out".into()));
+        }
+        let stdout = self.dir.join("out");
+        let stderr = self.dir.join("err");
+        let mut child = command
+            .stdout(std::fs::File::create(&stdout).map_err(scratch_error)?)
+            .stderr(std::fs::File::create(&stderr).map_err(scratch_error)?)
+            .spawn()
+            .map_err(GitError::Spawn)?;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(scratch_error)? {
+                break status;
             }
-            Ok(out.stdout)
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GitError::Failed("work tree snapshot timed out".into()));
+            }
+            std::thread::sleep(Duration::from_millis(2));
         };
-        let list = |args: &[&str]| {
-            checked(
-                local_git(&self.root)
-                    .env("GIT_OPTIONAL_LOCKS", "0")
-                    .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
-                    .args(args),
-            )
+        let err = std::fs::read(stderr).map_err(scratch_error)?;
+        if !err.is_empty() || !(status.success() || optional && status.code() == Some(1)) {
+            return Err(GitError::Failed(if err.is_empty() {
+                format!("snapshot command exited with {status}")
+            } else {
+                String::from_utf8_lossy(&err).into_owned()
+            }));
+        }
+        std::fs::read(stdout).map_err(scratch_error)
+    }
+
+    /// The only user setting imported into disk comparisons is the ignore path.
+    /// Resolve it separately so no user hooks, filters or monitors reach ls-files.
+    fn excludes(&self, until: Instant) -> Result<PathBuf, GitError> {
+        let mut config = local_git(&self.root);
+        for name in ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"] {
+            if let Some(value) = std::env::var_os(name) {
+                config.env(name, value);
+            } else {
+                config.env_remove(name);
+            }
+        }
+        let value = self.capture(
+            config.args([
+                "-c",
+                "core.fsmonitor=false",
+                "config",
+                "-z",
+                "--path",
+                "--get",
+                "core.excludesFile",
+            ]),
+            until,
+            true,
+        )?;
+        if let Some(path) = value.strip_suffix(&[0]) {
+            return Ok(PathBuf::from(OsStr::from_bytes(path)));
+        }
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        Ok(config_home.map_or_else(|| PathBuf::from(NULL_DEVICE), |p| p.join("git/ignore")))
+    }
+
+    // Use isolated configuration even when Git checks a racy stat match
+    // against the file contents. No external clean filter may run.
+    fn diff_files(
+        &self,
+        index: &OsStr,
+        until: Instant,
+    ) -> Result<BTreeMap<Vec<u8>, bool>, GitError> {
+        let out = self.capture(
+            self.command()
+                .env("GIT_WORK_TREE", &self.root)
+                .env("GIT_INDEX_FILE", index)
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .args([
+                    "-c",
+                    "core.bare=false",
+                    "diff-files",
+                    "-z",
+                    "--name-status",
+                    "--no-renames",
+                    "--ignore-submodules=all",
+                ]),
+            until,
+            false,
+        )?;
+        let mut files = BTreeMap::new();
+        let mut records = out.split(|&b| b == 0).filter(|r| !r.is_empty());
+        while let Some(status) = records.next() {
+            let path = records
+                .next()
+                .ok_or_else(|| GitError::Failed("missing changed path".into()))?;
+            files.insert(path.to_vec(), status == b"D");
+        }
+        Ok(files)
+    }
+
+    fn modified(&self, index: &OsStr, until: Instant) -> Result<BTreeMap<Vec<u8>, bool>, GitError> {
+        let mut files = self.diff_files(index, until)?;
+        if files.is_empty() {
+            return Ok(files);
+        }
+        let mut names = Vec::new();
+        for path in files.keys() {
+            names.extend_from_slice(path);
+            names.push(0);
+        }
+        let input = self.dir.join("names");
+        std::fs::write(&input, names).map_err(scratch_error)?;
+        let attrs = self.capture(
+            self.command()
+                .env("GIT_WORK_TREE", &self.root)
+                .env("GIT_INDEX_FILE", index)
+                .args([
+                    "-c",
+                    "core.bare=false",
+                    "check-attr",
+                    "-z",
+                    "--stdin",
+                    "filter",
+                ])
+                .stdin(std::fs::File::open(input).map_err(scratch_error)?),
+            until,
+            false,
+        )?;
+        let fields: Vec<_> = attrs.split(|&b| b == 0).collect();
+        let filtered: Vec<_> = fields
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|a| !matches!(a[2], b"unspecified" | b"unset"))
+            .map(|a| a[0])
+            .collect();
+        if !filtered.is_empty() {
+            // A freshly smudged file may have the same timestamp as the index.
+            // Git then compares content even if all stat fields match. Without
+            // the clean filter this is a false change. Ask Git for stat-only
+            // changes using a later timestamp on a private index copy. Never
+            // relax the racy check on ordinary files, including same-size edits.
+            let copy = self.dir.join("stat-index");
+            std::fs::copy(index, &copy).map_err(scratch_error)?;
+            let later = std::time::SystemTime::now() + Duration::from_secs(2);
+            std::fs::File::open(&copy)
+                .and_then(|f| f.set_modified(later))
+                .map_err(scratch_error)?;
+            let stat = self.diff_files(copy.as_os_str(), until)?;
+            for path in filtered {
+                if !stat.contains_key(path) {
+                    files.remove(path);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// Use index mode and blob for clean paths. Only changed and untracked paths
+    /// need conversion and hashing. Return the tree and the nested repositories skipped.
+    pub fn worktree(&mut self, until: Instant) -> Result<(String, usize), GitError> {
+        let local = || {
+            let mut c = local_git(&self.root);
+            c.env("GIT_OPTIONAL_LOCKS", "0")
+                .args(["-c", "core.fsmonitor=false"]);
+            c
         };
-        let mut paths = list(&["--others", "--exclude-standard"])?;
-        let tracked = list(&["--stage"])?;
-        let mut links = Vec::new();
+        let mut excludes = std::ffi::OsString::from("core.excludesFile=");
+        excludes.push(self.excludes(until)?);
+        let others = self.capture(
+            local().arg("-c").arg(excludes).args([
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-standard",
+            ]),
+            until,
+            false,
+        )?;
+        let mut paths = Vec::new();
+        let mut skipped = 0;
+        let scratch = self.dir.canonicalize().map_err(scratch_error)?;
+        let root = self.root.canonicalize().map_err(scratch_error)?;
+        for path in others.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+            if root.join(OsStr::from_bytes(path)).starts_with(&scratch) {
+                continue;
+            }
+            if path.ends_with(b"/") {
+                skipped += 1;
+                continue;
+            }
+            paths.extend_from_slice(path);
+            paths.push(0);
+        }
+
+        let index = self.capture(
+            local().args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+            until,
+            false,
+        )?;
+        let index = OsStr::from_bytes(index.strip_suffix(b"\n").unwrap_or(&index));
+        let modified = self.modified(index, until)?;
+        for (path, deleted) in &modified {
+            if !deleted {
+                paths.extend_from_slice(path);
+                paths.push(0);
+            }
+        }
+
+        let tracked = self.capture(local().args(["ls-files", "--stage", "-z"]), until, false)?;
+        let mut cached = Vec::new();
         for record in tracked.split(|&b| b == 0).filter(|r| !r.is_empty()) {
             let tab = record
                 .iter()
@@ -368,55 +570,65 @@ impl Isolated {
                     "unmerged index, resolve conflicts first".into(),
                 ));
             }
-            if record.starts_with(b"160000 ") {
-                // Keep staged gitlinks opaque, including uninitialized submodules.
-                links.extend_from_slice(record);
-                links.push(0);
-            } else {
-                paths.extend_from_slice(&record[tab + 1..]);
-                paths.push(0);
+            if !modified.contains_key(&record[tab + 1..]) {
+                cached.extend_from_slice(record);
+                cached.push(0);
             }
         }
-
-        let scratch = |e| GitError::Failed(format!("scratch tree: {e}"));
+        let autocrlf = self.capture(
+            local().args(["config", "--get", "core.autocrlf"]),
+            until,
+            true,
+        )?;
+        let autocrlf = std::str::from_utf8(&autocrlf).unwrap_or("").trim();
+        let autocrlf = if autocrlf.is_empty() {
+            "false"
+        } else {
+            autocrlf
+        };
         let source = std::mem::replace(&mut self.objects, self.dir.join("objects"));
-        std::fs::create_dir(self.dir.join("info")).map_err(scratch)?;
-        // Disable attribute conversions even when a tracked .gitattributes requests them.
-        std::fs::write(
-            self.dir.join("info/attributes"),
-            b"* -text -crlf -ident -filter -working-tree-encoding\n",
-        )
-        .map_err(scratch)?;
+        std::fs::create_dir(self.dir.join("info")).map_err(scratch_error)?;
+        std::fs::write(self.dir.join("info/attributes"), b"* -filter\n").map_err(scratch_error)?;
         let input = self.dir.join("paths");
         for (data, args) in [
+            (cached, &["-z", "--index-info"][..]),
             (paths, &["--add", "--remove", "-z", "--stdin"][..]),
-            (links, &["-z", "--index-info"][..]),
         ] {
             if data.is_empty() {
                 continue;
             }
-            std::fs::write(&input, data).map_err(scratch)?;
-            checked(
+            std::fs::write(&input, data).map_err(scratch_error)?;
+            self.capture(
                 self.command()
                     .env("GIT_WORK_TREE", &self.root)
-                    .args(["-c", "core.bare=false", "update-index"])
+                    .args([
+                        "-c",
+                        "core.bare=false",
+                        "-c",
+                        &format!("core.autocrlf={autocrlf}"),
+                        "update-index",
+                    ])
                     .args(args)
-                    .stdin(std::fs::File::open(&input).map_err(scratch)?),
+                    .stdin(std::fs::File::open(&input).map_err(scratch_error)?),
+                until,
+                false,
             )?;
         }
-        let tree = self.run(&["write-tree"])?;
-        // Only now expose the original objects for comparison. A relative entry
-        // in alternates is resolved from the scratch object directory.
+        // The cached blobs live in the original store. Attach it only after writes.
+        let tree = self.capture(
+            self.command().args(["write-tree", "--missing-ok"]),
+            until,
+            false,
+        )?;
         let info = self.objects.join("info");
-        std::fs::create_dir_all(&info).map_err(scratch)?;
-        // Keep arbitrary source path bytes out of the line-oriented file.
-        std::os::unix::fs::symlink(source, self.dir.join("source")).map_err(scratch)?;
-        std::fs::write(info.join("alternates"), b"../source\n").map_err(scratch)?;
+        std::fs::create_dir_all(&info).map_err(scratch_error)?;
+        std::os::unix::fs::symlink(source, self.dir.join("source")).map_err(scratch_error)?;
+        std::fs::write(info.join("alternates"), b"../source\n").map_err(scratch_error)?;
         let id = String::from_utf8_lossy(&tree).trim().to_owned();
         if !is_object_id(&id) {
             return Err(GitError::Failed("invalid work tree id".into()));
         }
-        Ok(id)
+        Ok((id, skipped))
     }
 
     pub fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
@@ -1097,8 +1309,8 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
 
     let snapshot;
     let head = if worktree {
-        snapshot = match git.worktree() {
-            Ok(id) => id,
+        snapshot = match git.worktree(Instant::now() + Duration::from_secs(30)) {
+            Ok((id, _)) => id,
             Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
             Err(GitError::Failed(e)) => return d.git_failed(&e),
         };
@@ -1304,6 +1516,14 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_worktree_deadline_refuses_the_snapshot() {
+        let root = std::env::temp_dir();
+        let mut git = Isolated::new(&root, "sha1", &root).unwrap();
+        let result = git.worktree(Instant::now());
+        assert!(matches!(result, Err(GitError::Failed(s)) if s.contains("timed out")));
+    }
 
     #[cfg(unix)]
     #[test]
