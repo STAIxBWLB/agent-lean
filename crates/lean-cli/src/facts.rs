@@ -71,7 +71,7 @@ enum Verb {
     PrContext {
         #[arg(value_name = "BASE", value_parser = check_value, allow_hyphen_values = true)]
         base: String,
-        /// Only definitions spanning an added or replaced line at --rev.
+        /// Only definitions spanning an added or replaced line on disk or at --rev.
         #[arg(long)]
         changed_lines: bool,
     },
@@ -345,17 +345,10 @@ pub fn run(args: FactsArgs) -> ExitCode {
         Verb::PrContext {
             base,
             changed_lines,
-        } => {
-            // Only after parsing does clap propagate a global --rev given before pr-context.
-            if changed_lines && args.rev.is_none() {
-                diag!("alean: --changed-lines requires a pinned revision. Pass --rev COMMIT");
-                return ExitCode::from(2);
-            }
-            Query::PrContext {
-                base,
-                changed_lines,
-            }
-        }
+        } => Query::PrContext {
+            base,
+            changed_lines,
+        },
     };
     let dir = args
         .root
@@ -512,10 +505,10 @@ fn object_id(
     Err(failure())
 }
 
-/// Where the source comes from: the files on disk, or the blobs of one commit.
+/// Where the source comes from: the files on disk, or the blobs of a commit or temporary tree.
 enum Tree {
     Disk,
-    Commit { id: String, git: Isolated },
+    Snapshot { id: String, git: Isolated },
 }
 
 struct Source {
@@ -547,7 +540,7 @@ impl Skipped {
 }
 
 impl Tree {
-    fn commit(root: &Path, id: String) -> Result<Tree, String> {
+    fn snapshot(root: &Path, id: Option<String>) -> Result<Tree, String> {
         let out = git(
             root,
             &[
@@ -562,9 +555,13 @@ impl Tree {
         let at = out.iter().position(|b| *b == b'\n');
         let (format, objects) = out.split_at(at.ok_or("git-failed: no object format")?);
         let objects = Path::new(OsStr::from_bytes(line(&objects[1..])));
-        let git = Isolated::new(objects, &String::from_utf8_lossy(format), root)
+        let mut git = Isolated::new(objects, &String::from_utf8_lossy(format), root)
             .map_err(|e| format!("git-failed: {e}"))?;
-        Ok(Tree::Commit { id, git })
+        let id = match id {
+            Some(id) => id,
+            None => git.worktree().map_err(git_failed)?,
+        };
+        Ok(Tree::Snapshot { id, git })
     }
 
     /// The readable source files, of `only` when it is given, in git's order.
@@ -593,7 +590,7 @@ impl Tree {
                     sources.extend(skipped.keep(result)?);
                 }
             }
-            Tree::Commit { id, git } => {
+            Tree::Snapshot { id, git } => {
                 let list = git
                     .run(&["ls-tree", "-r", "-z", "--full-tree", id])
                     .map_err(git_failed)?;
@@ -653,7 +650,7 @@ impl Tree {
     }
 
     /// NUL-delimited paths or raw records, with the query's rename policy.
-    fn changed(&self, root: &Path, base: &str, options: &[&str]) -> Result<Vec<u8>, GitError> {
+    fn changed(&self, base: &str, options: &[&str]) -> Result<Vec<u8>, GitError> {
         let mut args = vec![
             "diff",
             "-z",
@@ -663,32 +660,21 @@ impl Tree {
         ];
         args.extend_from_slice(options);
         args.push(base);
-        match self {
-            Tree::Disk => {
-                args.push("--");
-                git(root, &args)
-            }
-            Tree::Commit { id, git } => {
-                args.extend([id, "--"]);
-                git.run(&args)
-            }
-        }
+        let Tree::Snapshot { id, git } = self else {
+            return Err(GitError::Failed("missing comparison tree".into()));
+        };
+        args.extend([id, "--"]);
+        git.run(&args)
     }
 
     /// Only additions, modifications and type changes have a head to inspect after exact
     /// renames are removed. Read names from raw records, never from quoted patch headers.
-    fn changed_lines(
-        &self,
-        root: &Path,
-        base: &str,
-        until: Instant,
-    ) -> Result<(Vec<Symbol>, Skipped), String> {
-        let Tree::Commit { git, .. } = self else {
-            return Err("git-failed: specify --rev for --changed-lines".into());
+    fn changed_lines(&self, base: &str, until: Instant) -> Result<(Vec<Symbol>, Skipped), String> {
+        let Tree::Snapshot { git, .. } = self else {
+            return Err("git-failed: missing comparison tree".into());
         };
         let raw = self
             .changed(
-                root,
                 base,
                 &["--raw", "--no-abbrev", "-M100%", "--diff-filter=AMT"],
             )
@@ -1196,7 +1182,7 @@ fn answer(
         Some(rev) => {
             let id = commit(root, rev)?;
             f.head = Some(id.clone());
-            Tree::commit(root, id)?
+            Tree::snapshot(root, Some(id))?
         }
     };
     let mut rows = Rows::default();
@@ -1217,22 +1203,31 @@ fn answer(
                 let head = rev.unwrap_or("HEAD");
                 format!("git-failed: no merge base of {base} and {head}")
             })?;
+            let tree = match tree {
+                Tree::Disk => Tree::snapshot(root, None)?,
+                other => other,
+            };
             if *changed_lines {
-                let (spans, skipped) = tree.changed_lines(root, &fork, until)?;
+                let (spans, skipped) = tree.changed_lines(&fork, until)?;
                 f.base = Some(fork);
                 f.floor = Some(true);
                 f.skipped = Some(skipped);
                 return Ok(spans);
             }
             let out = tree
-                .changed(root, &fork, &["--name-only", "--no-renames"])
+                .changed(&fork, &["--name-only", "--no-renames"])
                 .map_err(git_failed)?;
             let changed = out.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
             f.base = Some(fork);
-            let sources = tree.sources(root, Some(&changed), until, &mut Skipped::default())?;
+            let mut skipped = Skipped::default();
+            let sources = tree.sources(root, Some(&changed), until, &mut skipped)?;
             let files = each(&sources, until, |s| {
                 Some((s.path.as_str(), read(s.lang, &s.text, true, until)?))
             })?;
+            if rev.is_none() {
+                skipped.python_indentation = sources.len() - files.len();
+                f.skipped = Some(skipped);
+            }
             for (path, file) in &files {
                 if file.calls.iter().any(|c| c.inside.is_none()) {
                     rows.add(path, None, false);
@@ -1340,7 +1335,7 @@ fn at(
 ) -> Result<Vec<Symbol>, String> {
     let source = match tree {
         Tree::Disk => skipped.keep(on_disk(root, file))?,
-        Tree::Commit { .. } => {
+        Tree::Snapshot { .. } => {
             let only = HashSet::from([file.as_bytes().to_vec()]);
             tree.sources(root, Some(&only), until, skipped)?.pop()
         }

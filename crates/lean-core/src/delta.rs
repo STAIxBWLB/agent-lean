@@ -1,6 +1,6 @@
-//! `lean.delta/v1`: facts about a committed range, read from the two trees only.
+//! `lean.delta/v1`: facts about two trees, including an optional disk snapshot.
 //!
-//! Three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
+//! For committed ranges, three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
 //! `cat-file --batch`. The work tree and the user's git configuration do not change the result:
 //! the diff and the blob reads run against a scratch git directory that borrows only the
 //! repository's object store (see [`Isolated`]).
@@ -277,7 +277,12 @@ impl Isolated {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&dir).map_err(|e| format!("scratch git dir: {e}"))?;
+        // The scratch object store may contain uncommitted file contents.
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("scratch git dir: {e}"))?;
         let iso = Isolated {
             dir,
             objects,
@@ -328,6 +333,90 @@ impl Isolated {
             .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
             .args(["-c", "core.bigFileThreshold=512m"]);
         c
+    }
+
+    /// Build a disposable tree from the actual bytes on disk. The source index
+    /// selects tracked paths and gitlinks only. Never refresh or write it.
+    pub fn worktree(&mut self) -> Result<String, GitError> {
+        let checked = |command: &mut Command| {
+            let out = command.output().map_err(GitError::Spawn)?;
+            if !out.status.success() || !out.stderr.is_empty() {
+                return Err(GitError::Failed(
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                ));
+            }
+            Ok(out.stdout)
+        };
+        let list = |args: &[&str]| {
+            checked(
+                local_git(&self.root)
+                    .env("GIT_OPTIONAL_LOCKS", "0")
+                    .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
+                    .args(args),
+            )
+        };
+        let mut paths = list(&["--others", "--exclude-standard"])?;
+        let tracked = list(&["--stage"])?;
+        let mut links = Vec::new();
+        for record in tracked.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+            let tab = record
+                .iter()
+                .position(|&b| b == b'\t')
+                .ok_or_else(|| GitError::Failed("invalid staged path".into()))?;
+            if !record[..tab].ends_with(b" 0") {
+                return Err(GitError::Failed(
+                    "unmerged index, resolve conflicts first".into(),
+                ));
+            }
+            if record.starts_with(b"160000 ") {
+                // Keep staged gitlinks opaque, including uninitialized submodules.
+                links.extend_from_slice(record);
+                links.push(0);
+            } else {
+                paths.extend_from_slice(&record[tab + 1..]);
+                paths.push(0);
+            }
+        }
+
+        let scratch = |e| GitError::Failed(format!("scratch tree: {e}"));
+        let source = std::mem::replace(&mut self.objects, self.dir.join("objects"));
+        std::fs::create_dir(self.dir.join("info")).map_err(scratch)?;
+        // Disable attribute conversions even when a tracked .gitattributes requests them.
+        std::fs::write(
+            self.dir.join("info/attributes"),
+            b"* -text -crlf -ident -filter -working-tree-encoding\n",
+        )
+        .map_err(scratch)?;
+        let input = self.dir.join("paths");
+        for (data, args) in [
+            (paths, &["--add", "--remove", "-z", "--stdin"][..]),
+            (links, &["-z", "--index-info"][..]),
+        ] {
+            if data.is_empty() {
+                continue;
+            }
+            std::fs::write(&input, data).map_err(scratch)?;
+            checked(
+                self.command()
+                    .env("GIT_WORK_TREE", &self.root)
+                    .args(["-c", "core.bare=false", "update-index"])
+                    .args(args)
+                    .stdin(std::fs::File::open(&input).map_err(scratch)?),
+            )?;
+        }
+        let tree = self.run(&["write-tree"])?;
+        // Only now expose the original objects for comparison. A relative entry
+        // in alternates is resolved from the scratch object directory.
+        let info = self.objects.join("info");
+        std::fs::create_dir_all(&info).map_err(scratch)?;
+        // Keep arbitrary source path bytes out of the line-oriented file.
+        std::os::unix::fs::symlink(source, self.dir.join("source")).map_err(scratch)?;
+        std::fs::write(info.join("alternates"), b"../source\n").map_err(scratch)?;
+        let id = String::from_utf8_lossy(&tree).trim().to_owned();
+        if !is_object_id(&id) {
+            return Err(GitError::Failed("invalid work tree id".into()));
+        }
+        Ok(id)
     }
 
     pub fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
@@ -905,6 +994,20 @@ fn partial_hint(mut d: Delta, objects: &str, base: &str, head: &str) -> Delta {
 
 /// Build `lean.delta/v1` for `range` in the repository containing `cwd`.
 pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
+    compare(cwd, range, comments, false)
+}
+
+pub fn worktree_delta(cwd: &Path, base: &str, comments: bool) -> Delta {
+    let range = Range {
+        base: base.into(),
+        head: base.into(),
+    };
+    let mut d = compare(cwd, &range, comments, true);
+    d.head = "WORKTREE".into();
+    d
+}
+
+fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
     let cwd_s = cwd.to_string_lossy().into_owned();
     let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone(), comments);
     let base_rev = format!("{}^{{commit}}", range.base);
@@ -987,11 +1090,22 @@ pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
         head.to_string(),
         comments,
     );
-    let git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
+    let mut git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
         Ok(g) => g,
         Err(e) => return d.unknown(format!("git-failed: {e}")),
     };
 
+    let snapshot;
+    let head = if worktree {
+        snapshot = match git.worktree() {
+            Ok(id) => id,
+            Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+            Err(GitError::Failed(e)) => return d.git_failed(&e),
+        };
+        &snapshot
+    } else {
+        head
+    };
     let diff = match git.run(&[
         "diff",
         "--raw",
@@ -1010,6 +1124,7 @@ pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
         "--",
     ]) {
         Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+        Err(GitError::Failed(e)) if worktree => return d.git_failed(&e),
         Err(GitError::Failed(e)) => return partial_hint(d.git_failed(&e), objects, base, head),
         Ok(out) => out,
     };
@@ -1033,6 +1148,7 @@ pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
     let blobs = match read_blobs(&git, &ids, None) {
         Ok(b) => b,
         Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+        Err(GitError::Failed(e)) if worktree => return d.git_failed(&e),
         Err(GitError::Failed(e)) => return partial_hint(d.git_failed(&e), objects, base, head),
     };
     let side = |mode: &str, id: &str| -> Side {

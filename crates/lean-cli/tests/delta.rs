@@ -898,3 +898,103 @@ fn comments_report_fallback_paths_before_cancelling_marker_texts() {
     );
     assert_eq!(v["markers"]["removed"], serde_json::json!([]));
 }
+
+#[test]
+fn worktree_is_read_only_for_delta_and_both_contexts() {
+    // Include the index, refs, object store and ignored paths, not just git status.
+    fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut result = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                result.extend(snapshot(&path));
+            } else if entry.file_type().unwrap().is_symlink() {
+                result.insert(
+                    path.clone(),
+                    fs::read_link(path)
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes(),
+                );
+            } else {
+                result.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+        result
+    }
+    let d = Dir::new("disk");
+    let r = &d.0;
+    git(r, &["init", "-q"]);
+    write(r, ".gitignore", b"ignored.rs\n");
+    write(r, "old.rs", RENAMED.as_bytes());
+    write(r, "removed.rs", b"fn gone() {}\n");
+    write(r, "edit.rs", b"// ponytail: before\n");
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "base"]);
+    let base = git(r, &["rev-parse", "HEAD"]);
+    git(r, &["mv", "old.rs", "new name.rs"]);
+    fs::remove_file(r.join("removed.rs")).unwrap();
+    write(r, "staged.rs", b"fn stage() {}\n");
+    write(r, "edit.rs", b"// ponytail: staged\n");
+    git(r, &["add", "edit.rs", "staged.rs"]);
+    write(r, "edit.rs", b"// ponytail: disk\n");
+    write(r, "ignored.rs", b"// ponytail: ignored\n");
+    write(r, "새 파일\n.rs", b"// ponytail: new\n");
+    write(r, "package.json", br#"{"dependencies":{"example":"1"}}"#);
+    std::os::unix::fs::symlink("ignored.rs", r.join("link.rs")).unwrap();
+    let before = snapshot(r);
+    let out = alean(r, &["delta", &base, "--worktree", "--json"]);
+    let v = json(&out);
+    assert!(out.status.success(), "{v}");
+    assert_eq!(v["worktree"], true);
+    assert_eq!(v["head"], "WORKTREE");
+    assert_eq!(v["base"], base);
+    assert_eq!(v["quality"]["reason"], "not-computed");
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 7, "{v}");
+    for (path, change) in [
+        ("edit.rs", "modified"),
+        ("new name.rs", "renamed"),
+        ("removed.rs", "deleted"),
+        ("staged.rs", "added"),
+        ("새 파일\n.rs", "added"),
+        ("package.json", "added"),
+        ("link.rs", "added"),
+    ] {
+        assert!(
+            files
+                .iter()
+                .any(|f| f["path"] == path && f["change"] == change),
+            "{v}"
+        );
+    }
+    assert_eq!(v["dependencies"]["added"][0]["name"], "example");
+    assert_eq!(v["markers"]["added"][0]["text"], "disk");
+    assert_eq!(v["markers"]["added"][1]["text"], "new");
+    assert_eq!(v["markers"]["removed"][0]["text"], "before");
+    assert!(snapshot(r) == before);
+    for args in [
+        &["facts", "pr-context", "HEAD"][..],
+        &["facts", "pr-context", "HEAD", "--changed-lines"],
+    ] {
+        let out = alean(r, args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(snapshot(r) == before, "{args:?}");
+    }
+    let bad = alean(r, &["delta", "HEAD", "--worktree", "--quality"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let reason = String::from_utf8_lossy(&bad.stderr);
+    assert!(reason.contains("--worktree") && reason.contains("--quality"));
+    assert_eq!(
+        alean(r, &["delta", "HEAD..HEAD", "--worktree"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(
+        json(&alean(r, &["delta", "HEAD..HEAD", "--json"]))
+            .get("worktree")
+            .is_none()
+    );
+}

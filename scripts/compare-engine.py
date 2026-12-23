@@ -73,8 +73,8 @@ def failed(side, query, answer):
 
 
 def both(pool, old, new, repo, queries):
-    # The engine leaves no common name out of `callees`.
-    options = lambda q: ["--all"] if q[0] == "callees" else []
+    # Compare full edge sets even for common names.
+    options = lambda q: ["--all"] if q[0] in ("callers", "callees") else []
     ask = lambda q: (q, facts(old, repo, *q), facts(new, repo, *q, *options(q)))
     return list(pool.map(ask, queries))
 

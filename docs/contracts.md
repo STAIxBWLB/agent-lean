@@ -53,7 +53,7 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
-| `skipped` | Known `pr-context --changed-lines` and completed `at`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
+| `skipped` | Known disk `pr-context`, known `pr-context --changed-lines` and completed `at`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
 | `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules, or tracked paths missing on disk |
 | `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
 | `skipped.size` | With `skipped` | File over 8 MiB, including an oversized old blob for `--changed-lines` |
@@ -91,8 +91,14 @@ edge queries count skips across tracked paths in the selected tree.
 These lookups keep `skipped` on `symbol-not-found` and `at` also keeps it
 on `file-not-read`. An incomplete scan or failed revision lookup omits it.
 
+Both forms of `pr-context BASE` without `--rev` compare the merge base of
+BASE and HEAD with the disk snapshot described under [lean.delta](#leandelta).
+`head` identifies HEAD. Both return `skipped` for changed destination paths.
+With `--rev COMMIT`, the comparison uses the merge base with COMMIT and
+the committed files only. Plain pinned queries omit `skipped`.
+
 Plain `pr-context` includes all definitions in changed files. `--changed-lines`
-requires `--rev` and selects definitions spanning added or replaced head
+selects definitions spanning added or replaced head
 lines since the merge base. The zero-context diff uses `-M100%`. Edited
 renames count as new files. Exact renames, mode-only changes, deletions and
 edits outside definitions contribute no rows. Nested spans can both match.
@@ -170,6 +176,18 @@ within that text are returned.
 
 ## lean.delta
 
+`alean delta A --worktree --json` compares A directly with a temporary
+tree of tracked files as they exist on disk plus untracked files from
+`git ls-files --others --exclude-standard` under the Git configuration
+isolation described in the README. Deleted paths disappear. Staged and
+unstaged changes to one path yield a single final version. Symlinks are
+entries, never followed. Submodules use the staged gitlink without reading
+their contents. An unmerged index yields `unknown`. The snapshot uses a
+private index and object store, leaving the source index, files and objects
+unchanged. Keep files stable during capture. Normal diff, rename, size and
+encoding rules apply. Quality stays `not-computed`. Requesting `--quality`
+with `--worktree` is a usage error (exit 2).
+
 `alean delta A..B --json` compares two commits. Either empty side means
 `HEAD`. Exit 0 means a known delta. Exit 3 means an unknown delta or an
 explicit `--quality` request with unknown quality. Check both statuses.
@@ -186,7 +204,8 @@ to `not-computed`. All file paths are repository-relative.
 | `reason` | Unknown | `git-not-found`, `not-a-git-work-tree`, `unknown-revision: <side>` or `git-failed: <detail>` |
 | `root` | Always | Repository top directory, or starting directory if resolution failed |
 | `base` | Always | Full left commit ID, or input revision if resolution failed |
-| `head` | Always | Full right commit ID, or input revision if resolution failed |
+| `head` | Always | `WORKTREE` with `--worktree`, otherwise full right commit ID or input revision if resolution failed |
+| `worktree` | Only with `--worktree` | Always `true`, including unknown answers |
 | `files` | Always | Array of changed paths |
 | `files[].path` | Each file | Destination path, original path for a deletion |
 | `files[].old_path` | Renames | Original path |

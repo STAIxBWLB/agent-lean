@@ -555,7 +555,8 @@ fn the_files_on_disk() {
             "a.rs:1 fn a",
             "a.rs:2 fn unsaved",
             "new place.rs:1 fn moved",
-            "staged.rs:1 fn staged"
+            "staged.rs:1 fn staged",
+            "untracked.rs:1 fn untracked"
         ]
     );
     assert_eq!(
@@ -573,6 +574,90 @@ fn the_files_on_disk() {
     // No changed file, no rows.
     let v = known(&d.0, &["pr-context", "HEAD", "--rev", "HEAD"]);
     assert!(rows(&v).is_empty());
+}
+
+#[test]
+fn worktree_pr_context_uses_disk_and_counts_skips() {
+    let d = Dir::repo("disk-context");
+    d.write(".gitignore", "*.ignored.rs\n");
+    d.write("moved.rs", "fn moved() {}\n");
+    d.write("removed.rs", "fn gone() {}\n");
+    d.write("edit.rs", "fn same() {}\nfn old() {}\n");
+    let base = d.commit();
+    git(&d.0, &["mv", "moved.rs", "new name.rs"]);
+    fs::remove_file(d.0.join("removed.rs")).unwrap();
+    d.write("edit.rs", "fn same() {}\nfn staged() {}\n");
+    d.write("added.rs", "fn added() {}\n");
+    git(&d.0, &["add", "edit.rs", "added.rs"]);
+    d.write("edit.rs", "fn same() {}\nfn disk() {}\n");
+    d.write("새 파일\n.rs", "fn fresh() {}\n");
+    d.write("secret.ignored.rs", "fn secret() {}\n");
+    d.write("bad.rs", [255]);
+    // macOS filesystems may reject invalid UTF-8 filenames.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(
+            d.0.join(std::ffi::OsStr::from_bytes(&[255])),
+            "fn hidden() {}",
+        )
+        .unwrap();
+    }
+    d.write("huge.rs", vec![b' '; 8 * 1024 * 1024 + 1]);
+    d.write("notes.txt", "text");
+    d.write(
+        "deep.py",
+        (1..=384)
+            .map(|i| format!("{}x\n", " ".repeat(i)))
+            .collect::<String>(),
+    );
+    std::os::unix::fs::symlink("added.rs", d.0.join("link.rs")).unwrap();
+    git(
+        &d.0,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{base},sub"),
+        ],
+    );
+    fs::create_dir(d.0.join("sub")).unwrap();
+    let plain = known(&d.0, &["pr-context", "HEAD"]);
+    let lines = known(&d.0, &["pr-context", "HEAD", "--changed-lines"]);
+    assert_eq!(
+        rows(&plain),
+        [
+            "added.rs:1 fn added",
+            "edit.rs:1 fn same",
+            "edit.rs:2 fn disk",
+            "new name.rs:1 fn moved",
+            "새 파일\n.rs:1 fn fresh"
+        ]
+    );
+    assert_eq!(
+        rows(&lines),
+        [
+            "added.rs:1-1 fn added",
+            "edit.rs:2-2 fn disk",
+            "새 파일\n.rs:1-1 fn fresh"
+        ]
+    );
+    for v in [&plain, &lines] {
+        assert_eq!(v["base"], base);
+        assert_eq!(v["head"], base);
+        assert_eq!(
+            v["skipped"],
+            serde_json::json!({
+                "unsupported_kind": 2, "unsupported_language": 1, "size": 1,
+                "encoding": 1 + usize::from(cfg!(target_os = "linux")), "python_indentation": 1
+            })
+        );
+    }
+    let pinned = known(
+        &d.0,
+        &["pr-context", "HEAD", "--changed-lines", "--rev", "HEAD"],
+    );
+    assert!(rows(&pinned).is_empty());
 }
 
 #[test]
@@ -744,10 +829,14 @@ fn changed_lines_failures() {
     let base = d.commit();
     d.write("file.rs", "fn after() {}\n");
     let head = d.commit();
-    let o = alean(&d.0, &["pr-context", &base, "--changed-lines"]);
-    assert_eq!(o.status.code(), Some(2));
-    assert!(o.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("--rev"));
+    let disk = known(&d.0, &["pr-context", &base, "--changed-lines"]);
+    assert_eq!(
+        disk,
+        known(
+            &d.0,
+            &["pr-context", &base, "--rev", &head, "--changed-lines"]
+        )
+    );
 
     // Make the blobs available only via a local promisor. No object may be fetched.
     git(&d.0, &["config", "uploadpack.allowFilter", "true"]);
