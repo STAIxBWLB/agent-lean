@@ -1,4 +1,4 @@
-//! Per-line marker scan. No language parsing: each line is classified on its own bytes.
+//! Per-line marker rules, optionally restricted to Rust comments.
 
 /// Most bytes kept for a marker's text.
 pub const TEXT_LIMIT: usize = 400;
@@ -289,6 +289,194 @@ fn classify(line: &[u8], needle: &[u8], code: bool) -> Option<Option<Found>> {
     any.then_some(None)
 }
 
+/// Visit whole block comments and consecutive lines of // comments. Keep
+/// delimiters for the line rules, but never pass surrounding code as text.
+fn rust_comments(bytes: &[u8], mut visit: impl FnMut(usize, usize)) {
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        match bytes[i] {
+            b'/' if bytes[i..].starts_with(b"//") => {
+                loop {
+                    i = find(bytes, b"\n", i).unwrap_or(bytes.len());
+                    if i == bytes.len() {
+                        break;
+                    }
+                    let next = i + 1 + lead(&bytes[i + 1..]);
+                    if !bytes[next..].starts_with(b"//") {
+                        break;
+                    }
+                    i = next;
+                }
+                visit(start, i);
+            }
+            b'/' if bytes[i..].starts_with(b"/*") => {
+                i += 2;
+                let mut depth = 1;
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i..].starts_with(b"/*") {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i..].starts_with(b"*/") {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                // Exclude the outer closer even if an inner line leader
+                // (for example //) supplies the marker.
+                let mut end = i;
+                if depth == 0 {
+                    end -= 1;
+                    while end > start + 2 && bytes[end - 1] == b'*' {
+                        end -= 1;
+                    }
+                }
+                visit(start, end);
+            }
+            // A quote inside a character or byte character cannot open a string.
+            // Do not search ahead for a closing apostrophe across a lifetime.
+            b'\'' => {
+                let body = &bytes[i + 1..];
+                let len = match body {
+                    [b'\\', b'x', _, _, ..] => 4,
+                    [b'\\', b'u', b'{', tail @ ..] => {
+                        let digits = tail
+                            .iter()
+                            .take_while(|&&b| b.is_ascii_hexdigit() || b == b'_')
+                            .count();
+                        if tail.get(digits) != Some(&b'}') {
+                            i += 1;
+                            continue;
+                        }
+                        4 + digits
+                    }
+                    [b'\\', _, ..] => 2,
+                    [first, ..] if (2..=4).contains(&first.leading_ones()) => {
+                        first.leading_ones() as usize
+                    }
+                    _ => 1,
+                };
+                i += if body.get(len) == Some(&b'\'') {
+                    len + 2
+                } else {
+                    1
+                };
+            }
+            b'"' => {
+                // Includes byte and C strings, whose prefix is consumed below.
+                i += 1;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => i += 2,
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' | 128..=255 => {
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] >= 128)
+                {
+                    i += 1;
+                }
+                if !matches!(&bytes[start..i], b"r" | b"br" | b"cr") {
+                    continue;
+                }
+                let hashes = i;
+                while bytes.get(i) == Some(&b'#') {
+                    i += 1;
+                }
+                if bytes.get(i) != Some(&b'"') {
+                    continue; // identifier, including r#name
+                }
+                let suffix = &bytes[hashes..i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' && bytes[i + 1..].starts_with(suffix) {
+                        i += 1 + suffix.len();
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+pub(crate) fn rust_path(path: &str) -> bool {
+    path.ends_with(".rs")
+}
+
+pub(crate) fn scan_path(bytes: &[u8], word: &str, path: &str, comments: bool) -> Vec<Hit> {
+    if !comments || !rust_path(path) {
+        return scan_text(bytes, word, is_code_path(path));
+    }
+    let needle = format!("{word}:");
+    let mut hits: Vec<_> = bytes
+        .split(|&b| b == b'\n')
+        .enumerate()
+        .filter(|(_, line)| find(line, needle.as_bytes(), 0).is_some())
+        .map(|(i, _)| Hit {
+            line: i + 1,
+            marker: None,
+            issues: Vec::new(),
+        })
+        .collect();
+    if hits.is_empty() {
+        return hits;
+    }
+
+    // Promote only the first accepted occurrence per physical line. A literal
+    // before the comment remains invisible to the leader and continuation rules.
+    let mut cursor = 0;
+    let mut line_offset = 0;
+    let mut index = 0;
+    rust_comments(bytes, |start, end| {
+        if find(&bytes[start..end], needle.as_bytes(), 0).is_none() {
+            return;
+        }
+        line_offset += bytes[cursor..start].iter().filter(|&&b| b == b'\n').count();
+        cursor = start;
+        let inline = bytes[..start]
+            .iter()
+            .rev()
+            .find(|&&b| !is_ws(b))
+            .is_some_and(|&b| b != b'\n');
+        // Preserve whether code and whitespace precede this leader without
+        // copying an arbitrarily long prefix for every comment on the line.
+        let prefixed;
+        let mut comment = &bytes[start..end];
+        if inline {
+            let prefix: &[u8] = if is_ws(bytes[start - 1]) { b"; " } else { b";" };
+            prefixed = [prefix, comment].concat();
+            comment = &prefixed;
+        }
+        for mut hit in scan_text(comment, word, true) {
+            if hit.marker.is_none() {
+                continue;
+            }
+            hit.line += line_offset;
+            while index < hits.len() && hits[index].line < hit.line {
+                index += 1;
+            }
+            if let Some(slot) = hits.get_mut(index)
+                && slot.line == hit.line
+                && slot.marker.is_none()
+            {
+                *slot = hit;
+            }
+        }
+    });
+    hits
+}
+
 /// Classify every line of `bytes` that contains `<word>:`.
 pub fn scan_text(bytes: &[u8], word: &str, code: bool) -> Vec<Hit> {
     let mut needle = word.as_bytes().to_vec();
@@ -415,6 +603,93 @@ pub fn issue_refs(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_literals_are_mentions_and_comments_survive() {
+        let src = r####"let s = "escaped \" // tag: string";
+let multi = "begin
+// tag: still string
+end"; // tag: after
+let raw = r###" "## // tag: raw
+/* tag: raw too */ "###;
+let b = br#" " // tag: bytes "#;
+let c = cr#" " // tag: raw C "#;
+let bytes = b"// tag: bytes";
+let c = c"/* tag: C */";
+let quote = '"'; // tag: char
+let q = b'\''; // tag: byte
+fn f<'a>(r#type: &'a str) {} // tag: lifetime
+/* outer /* tag: nested */ end */ let s = "// tag: fake";
+/* outer /* inside */ // tag: still inside */ let x = 1;
+let x = 1;/* tag: first */ /* tag: last */
+"####;
+        let hits = scan_path(src.as_bytes(), "tag", "tests/sample.rs", true);
+        let markers: Vec<_> = hits
+            .iter()
+            .filter_map(|h| h.marker.as_deref().map(|m| (h.line, m)))
+            .collect();
+        assert_eq!(hits.len(), 15);
+        assert_eq!(
+            markers,
+            [
+                (4, "after"),
+                (11, "char"),
+                (12, "byte"),
+                (13, "lifetime"),
+                (14, "nested"),
+                (15, "still inside"),
+                (16, "first")
+            ]
+        );
+    }
+
+    #[test]
+    fn adjacent_char_literals_do_not_hide_empty_comments() {
+        for code in [
+            r#"let a = ['\x41','"'];"#,
+            r#"let a = ['\u{41}','"'];"#,
+            r#"let a = ['é','"'];"#,
+            r#"matches!(c, 'é'|'"');"#,
+            r#"let a = ['é', '"'];"#,
+            r#"let a = ['한','"'];"#,
+            r#"let a = ['🦀','"'];"#,
+            r#"let a = [b'\x41',b'"'];"#,
+        ] {
+            let src = format!("{code}\n// tag:\nlet s = \"// tag: lit\";\n");
+            let hits = scan_path(src.as_bytes(), "tag", "sample.rs", true);
+            assert_eq!(hits.len(), 2, "{code}");
+            assert_eq!(
+                (hits[0].line, hits[0].marker.as_deref()),
+                (2, Some("")),
+                "{code}"
+            );
+            assert_eq!((hits[1].line, &hits[1].marker), (3, &None), "{code}");
+        }
+    }
+
+    #[test]
+    fn rust_comment_boundaries_on_incomplete_or_non_utf8_input() {
+        for prefix in ["let s = \"", "let r = r########\"", "let b = br#\""] {
+            let src = format!("{prefix}{}// tag: example", "x".repeat(100_000));
+            assert_eq!(
+                scan_path(src.as_bytes(), "tag", "a.rs", true)[0].marker,
+                None
+            );
+        }
+        let mut bytes = vec![255];
+        bytes.extend_from_slice(b" // tag: inline\r\n/* tag: open\r\n * next #23");
+        let hits = scan_path(&bytes, "tag", "a.rs", true);
+        assert_eq!(hits[0].marker.as_deref(), Some("inline"));
+        assert_eq!(hits[1].marker.as_deref(), Some("open next #23"));
+        assert_eq!(hits[1].issues, ["#23"]);
+        let deep = format!("{} tag: nested", "/*".repeat(50_000));
+        assert_eq!(
+            scan_path(deep.as_bytes(), "tag", "a.rs", true)[0]
+                .marker
+                .as_deref(),
+            Some("nested")
+        );
+    }
 
     fn one(line: &str, code: bool) -> Option<String> {
         let hits = scan_text(line.as_bytes(), "ponytail", code);

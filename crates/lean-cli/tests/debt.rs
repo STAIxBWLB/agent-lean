@@ -407,3 +407,91 @@ fn a_trailing_carriage_return_belongs_to_the_work_tree() {
     assert_eq!(v["root"], wt.to_str().unwrap());
     assert_eq!(v["markers"][0]["text"], "linked");
 }
+
+#[test]
+fn comments_filter_rust_literals_and_prioritize_real_empty_markers() {
+    let d = Dir::new("comments");
+    let file = d.0.join("tests/fixture.rs");
+    fs::create_dir(d.0.join("tests")).unwrap();
+    fs::write(
+        &file,
+        r#"// ponytail: cap at 10, add paging at 11
+const TEXT: &str = "ponytail: prose";
+const SAMPLE: &str = "// ponytail: example";
+const EMPTY: &str = "/* ponytail: */";
+"#,
+    )
+    .unwrap();
+    git(&d.0, &["init", "-q"]);
+    git(&d.0, &["add", "."]);
+    fs::write(d.0.join("untracked.rs"), "// ponytail:\n").unwrap();
+    let args = ["debt", "--json", "--comments", "--fail-on", "empty"];
+    let check = |code| {
+        let out = alean(&d.0, &args);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let v = check(0);
+    assert_eq!(
+        v["totals"],
+        serde_json::json!({"markers":1,"mentions":3,"empty":0,"files":1})
+    );
+    assert_eq!(v["comments"]["unsupported_files"], serde_json::json!([]));
+    let plain = alean(&d.0, &["debt", "--json", "--fail-on", "empty"]);
+    assert_eq!(plain.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert_eq!(v["totals"]["markers"], 3);
+    assert!(v.get("comments").is_none());
+
+    fs::write(d.0.join("notes.md"), "# ponytail:\n").unwrap();
+    fs::write(d.0.join("lib.py"), "# ponytail: fallback\n").unwrap();
+    fs::write(d.0.join("other.txt"), "a ponytail: mention\n").unwrap();
+    git(&d.0, &["add", "notes.md", "lib.py", "other.txt"]);
+    let v = check(3);
+    assert_eq!(v["status"], "known");
+    assert_eq!(
+        v["comments"]["unsupported_files"],
+        serde_json::json!(["lib.py", "notes.md"])
+    );
+    let table = alean(&d.0, &["debt", "--comments"]);
+    assert!(table.status.success());
+    assert!(
+        String::from_utf8(table.stdout)
+            .unwrap()
+            .contains("unsupported (line rules): notes.md")
+    );
+    fs::write(&file, "fn test() {} // ponytail:\n").unwrap();
+    assert_eq!(check(1)["totals"]["empty"], 2);
+    fs::remove_file(d.0.join("notes.md")).unwrap();
+    assert_eq!(check(1)["totals"]["empty"], 1);
+}
+
+#[test]
+fn comments_keep_custom_words_and_references_inside_the_comment() {
+    let d = Dir::new("comment-text");
+    git(&d.0, &["init", "-q"]);
+    fs::write(
+        d.0.join("sample.rs"),
+        r##"const E: &str = "# later: lit"; // later: real #12
+// not a continuation
+/* later: block
+ * second #34 */ const S: &str = "// later: outside #56";
+// later: one
+// two #78
+"##,
+    )
+    .unwrap();
+    git(&d.0, &["add", "."]);
+    let out = alean(&d.0, &["debt", "--marker", "later", "--comments", "--json"]);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["totals"]["markers"], 3);
+    for (m, (text, issue)) in v["markers"].as_array().unwrap().iter().zip([
+        ("real #12", "#12"),
+        ("block second #34", "#34"),
+        ("one two #78", "#78"),
+    ]) {
+        assert_eq!(m["text"], text);
+        assert_eq!(m["issues"], serde_json::json!([issue]));
+    }
+}

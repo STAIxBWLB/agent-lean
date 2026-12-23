@@ -4,7 +4,7 @@ pub mod delta;
 pub mod rules;
 pub mod scan;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,13 @@ const BINARY_PROBE: usize = 8000;
 pub struct Options {
     pub marker: String,
     pub age: bool,
+    pub comments: bool,
+}
+
+/// Paths with line-rule markers for which Rust comment filtering does not apply.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Comments {
+    pub unsupported_files: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -96,6 +103,8 @@ pub struct Ledger {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub age_unknown: Vec<AgeUnknown>,
     pub totals: Totals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments: Option<Comments>,
     /// Extra lines from git (for example the remedy it suggests), for stderr. Not in the contract.
     #[serde(skip)]
     pub notes: Vec<String>,
@@ -117,6 +126,7 @@ impl Ledger {
             age_unknown: Vec::new(),
             notes: Vec::new(),
             totals: Totals::default(),
+            comments: None,
         }
     }
 
@@ -226,7 +236,7 @@ enum FileResult {
     Skip(&'static str),
 }
 
-fn scan_file(root: &Path, rel: &[u8], path: &str, word: &str) -> FileResult {
+fn scan_file(root: &Path, rel: &[u8], path: &str, opts: &Options) -> FileResult {
     let full = root.join(OsStr::from_bytes(rel));
     let meta = match std::fs::symlink_metadata(&full) {
         Ok(m) => m,
@@ -248,7 +258,7 @@ fn scan_file(root: &Path, rel: &[u8], path: &str, word: &str) -> FileResult {
     if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
         return FileResult::Skip("binary");
     }
-    FileResult::Hits(scan::scan_text(&bytes, word, scan::is_code_path(path)))
+    FileResult::Hits(scan::scan_path(&bytes, &opts.marker, path, opts.comments))
 }
 
 /// The reason for a git that could not be started: `git-not-found` when there is none, else
@@ -263,6 +273,20 @@ pub fn spawn_failure(e: &std::io::Error) -> String {
 
 /// Build the ledger for the work tree containing `cwd`.
 pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
+    let mut ledger = read_ledger(cwd, opts);
+    if opts.comments {
+        let unsupported_files = ledger
+            .markers
+            .iter()
+            .filter(|m| !scan::rust_path(&m.path))
+            .map(|m| m.path.clone())
+            .collect();
+        ledger.comments = Some(Comments { unsupported_files });
+    }
+    ledger
+}
+
+fn read_ledger(cwd: &Path, opts: &Options) -> Ledger {
     let word = opts.marker.as_str();
     let cwd_s = cwd.to_string_lossy().into_owned();
     let top = match git_full(cwd, &["rev-parse", "--show-toplevel"]) {
@@ -311,7 +335,7 @@ pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
                     part.iter()
                         .filter_map(|rel| {
                             let path = String::from_utf8_lossy(rel).into_owned();
-                            match scan_file(root, rel, &path, word) {
+                            match scan_file(root, rel, &path, opts) {
                                 FileResult::Hits(h) if h.is_empty() => None,
                                 r => Some((path, *rel, r)),
                             }

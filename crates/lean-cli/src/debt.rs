@@ -11,13 +11,16 @@ pub struct DebtArgs {
     /// Print the lean.debt/v1 JSON contract instead of a table.
     #[arg(long)]
     json: bool,
+    /// Count Rust markers only in comments and list files using fallback line rules.
+    #[arg(long)]
+    comments: bool,
     /// Marker word to look for (written as `<word>:`).
     #[arg(long, value_name = "WORD", default_value = "ponytail", value_parser = parse_word)]
     marker: String,
     /// Add the commit and age in days of each marker from git blame.
     #[arg(long)]
     age: bool,
-    /// Exit 1 when the ledger contains this kind of marker.
+    /// Exit 1 for an empty marker, or 3 if only fallback markers are empty with --comments.
     #[arg(long, value_name = "KIND")]
     fail_on: Option<FailOn>,
 }
@@ -56,6 +59,11 @@ fn table(ledger: &Ledger) -> String {
     for s in &ledger.skipped {
         out.push_str(&format!("skipped {}  ({})\n", s.path, s.reason));
     }
+    if let Some(coverage) = &ledger.comments {
+        for path in &coverage.unsupported_files {
+            out.push_str(&format!("comment scan unsupported (line rules): {path}\n"));
+        }
+    }
     let t = &ledger.totals;
     out.push_str(&format!(
         "{} markers ({} empty), {} mentions, {} files, {} skipped\n",
@@ -75,6 +83,7 @@ pub fn run(args: DebtArgs) -> ExitCode {
         &Options {
             marker: args.marker,
             age: args.age,
+            comments: args.comments,
         },
     );
     if let Some(reason) = &ledger.reason {
@@ -111,6 +120,16 @@ pub fn run(args: DebtArgs) -> ExitCode {
     match ledger.status {
         Status::Unknown => ExitCode::from(3),
         Status::Known if matches!(args.fail_on, Some(FailOn::Empty)) && ledger.totals.empty > 0 => {
+            if let Some(coverage) = &ledger.comments
+                && ledger
+                    .markers
+                    .iter()
+                    .filter(|m| m.empty)
+                    .all(|m| coverage.unsupported_files.contains(&m.path))
+            {
+                diag!("alean: empty markers outside Rust, inspect the listed files");
+                return ExitCode::from(3);
+            }
             ExitCode::from(1)
         }
         Status::Known => ExitCode::SUCCESS,

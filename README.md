@@ -126,8 +126,8 @@ and exit codes for each command that returns a versioned answer.
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
 | `alean clones [DIR] [--json] [--limit N] [--offset N]` | Finds duplicate and similar functions without an engine. `alean DIR --clones` gives the XML view. |
-| `alean debt [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
-| `alean delta A..B [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
+| `alean debt [--comments] [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
+| `alean delta A..B [--comments] [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
 | `alean facts at <file>:<line> \| callers <symbol> [--in FILE] \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
 | `alean facts pr-context BASE --rev HEAD --changed-lines [--root DIR]` | Definitions spanning an added or replaced line in the specified commit, compared with the merge base. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
@@ -202,7 +202,23 @@ codes: 0 known, 3 unknown (for example outside a git work tree), 2 usage error,
 1 only with `--fail-on empty` when a marker has no text. `--age` adds the
 commit and age in days of each marker from `git blame`.
 
+Use `alean debt --comments` to apply these rules only inside Rust comments
+in `.rs` files, including tests. A lexical scan skips character and string
+literals and tracks nested block comments. It does not validate Rust syntax.
+A line with only a literal example stays a mention. A real marker later on
+that line counts. The default scan still accepts examples inside strings.
+
+Other files, including prose, keep the line rules. Check the listed fallback
+paths (`comments.unsupported_files` in JSON) before treating their markers
+as comments. With `--comments --fail-on empty`, a real empty Rust marker
+exits 1 even if other files have empty markers. If only fallback markers
+are empty, the known ledger exits 3. Otherwise a known ledger exits 0.
+
 ### `alean delta`
+
+`alean delta A..B --comments` applies the same scan to changed blobs on
+both sides. It lists fallback paths from either revision even when the
+marker text is unchanged. Only `--comments` adds the coverage object.
 
 `alean delta A..B` reads only the two committed trees, with one `git rev-parse`,
 one `git diff --raw --numstat -z -M` and one `git cat-file --batch`. Neither the

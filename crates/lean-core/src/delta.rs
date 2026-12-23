@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::scan::{is_code_path, scan_text};
+use crate::scan::{rust_path, scan_path};
 use crate::{MAX_FILE_BYTES, git_notes, git_reason};
 
 /// The marker word `delta` compares.
@@ -185,13 +185,15 @@ pub struct Delta {
     pub markers: Markers,
     pub quality: Quality,
     pub totals: Totals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments: Option<crate::Comments>,
     /// Extra lines from git (such as its suggested remedy), for stderr. Not in the contract.
     #[serde(skip)]
     pub notes: Vec<String>,
 }
 
 impl Delta {
-    fn new(root: String, base: String, head: String) -> Self {
+    fn new(root: String, base: String, head: String, comments: bool) -> Self {
         Delta {
             v: 1,
             kind: "lean.delta",
@@ -213,6 +215,7 @@ impl Delta {
                 reason: "not-computed".into(),
             },
             totals: Totals::default(),
+            comments: comments.then(crate::Comments::default),
             notes: Vec::new(),
         }
     }
@@ -849,11 +852,22 @@ fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
 }
 
 /// Markers of one blob, as (line, text).
-fn markers_of(bytes: &[u8], path: &str) -> Vec<(usize, String)> {
-    scan_text(bytes, WORD, is_code_path(path))
+fn markers_of(
+    bytes: &[u8],
+    path: &str,
+    comments: &mut Option<crate::Comments>,
+) -> Vec<(usize, String)> {
+    let markers: Vec<_> = scan_path(bytes, WORD, path, comments.is_some())
         .into_iter()
         .filter_map(|h| h.marker.map(|t| (h.line, t)))
-        .collect()
+        .collect();
+    if let Some(coverage) = comments
+        && !markers.is_empty()
+        && !rust_path(path)
+    {
+        coverage.unsupported_files.insert(path.to_string());
+    }
+    markers
 }
 
 /// Markers whose text occurs more often in `a` than in `b`; the first ones by line.
@@ -890,9 +904,9 @@ fn partial_hint(mut d: Delta, objects: &str, base: &str, head: &str) -> Delta {
 }
 
 /// Build `lean.delta/v1` for `range` in the repository containing `cwd`.
-pub fn delta(cwd: &Path, range: &Range) -> Delta {
+pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
     let cwd_s = cwd.to_string_lossy().into_owned();
-    let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone());
+    let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone(), comments);
     let base_rev = format!("{}^{{commit}}", range.base);
     let head_rev = format!("{}^{{commit}}", range.head);
     // `--end-of-options` keeps a revision that starts with `-` from reading as an option, and
@@ -967,7 +981,12 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
             return empty.unknown(format!("unknown-revision: {side}"));
         }
     }
-    let mut d = Delta::new(root.to_string(), base.to_string(), head.to_string());
+    let mut d = Delta::new(
+        root.to_string(),
+        base.to_string(),
+        head.to_string(),
+        comments,
+    );
     let git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
         Ok(g) => g,
         Err(e) => return d.unknown(format!("git-failed: {e}")),
@@ -1075,17 +1094,24 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
 
         // Markers: the multiset of marker texts per file.
         let scan = has_content(&old) || has_content(&new);
-        match (marker_side(old), marker_side(new)) {
-            _ if !scan => {}
-            (Err(reason), _) | (_, Err(reason)) => d.markers.unread.push(Unread {
-                path: r.path.clone(),
-                reason: reason.into(),
-            }),
-            (Ok(old), Ok(new)) => {
-                let before = old.map(|b| markers_of(b, old_path)).unwrap_or_default();
-                let after = new.map(|b| markers_of(b, &r.path)).unwrap_or_default();
-                d.markers.added.extend(excess(&after, &before, &r.path));
-                d.markers.removed.extend(excess(&before, &after, old_path));
+        if scan {
+            let mut markers = |side, path: &str| {
+                marker_side(side).map(|content| {
+                    content
+                        .map(|b| markers_of(b, path, &mut d.comments))
+                        .unwrap_or_default()
+                })
+            };
+            // Record coverage on both sides even if one is unreadable or texts cancel.
+            match (markers(old, old_path), markers(new, &r.path)) {
+                (Err(reason), _) | (_, Err(reason)) => d.markers.unread.push(Unread {
+                    path: r.path.clone(),
+                    reason: reason.into(),
+                }),
+                (Ok(before), Ok(after)) => {
+                    d.markers.added.extend(excess(&after, &before, &r.path));
+                    d.markers.removed.extend(excess(&before, &after, old_path));
+                }
             }
         }
 

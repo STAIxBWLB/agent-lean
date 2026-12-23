@@ -845,3 +845,56 @@ fn delta_refuses_a_non_utf8_root_before_using_a_lossy_path() {
             .contains("non-UTF-8 repository path")
     );
 }
+
+#[test]
+fn comments_compare_pinned_blobs_in_both_directions() {
+    let first =
+        b"// ponytail: cap at 10, add paging at 11\nconst TEXT: &str = \"ponytail: prose\";\n";
+    let (d, _) = one_commit("comments", &[("fixture.rs", first)]);
+    let extra = b"const SAMPLE: &str = \"// ponytail: example\";\nconst EMPTY: &str = \"/* ponytail: */\";\n";
+    write(&d.0, "fixture.rs", &[&first[..], extra].concat());
+    commit_all(&d.0, "examples");
+    write(&d.0, "fixture.rs", b"// ponytail: uncommitted\n");
+    for range in ["HEAD~1..HEAD", "HEAD..HEAD~1"] {
+        let out = alean(&d.0, &["delta", range, "--comments", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let v = json(&out);
+        assert_eq!(v["markers"]["added"], serde_json::json!([]));
+        assert_eq!(v["markers"]["removed"], serde_json::json!([]));
+        assert_eq!(v["comments"]["unsupported_files"], serde_json::json!([]));
+    }
+    let plain = json(&alean(&d.0, &["delta", "HEAD~1..HEAD", "--json"]));
+    assert_eq!(plain["markers"]["added"].as_array().unwrap().len(), 2);
+    assert!(plain.get("comments").is_none());
+}
+
+#[test]
+fn comments_report_fallback_paths_before_cancelling_marker_texts() {
+    let (d, _) = one_commit(
+        "fallback",
+        &[
+            ("old.md", b"# ponytail: kept\n"),
+            ("same.py", b"# ponytail: kept\n"),
+        ],
+    );
+    fs::rename(d.0.join("old.md"), d.0.join("new.txt")).unwrap();
+    write(&d.0, "same.py", b"pass\n# ponytail: kept\n");
+    write(
+        &d.0,
+        "src.rs",
+        b"const E: &str = \"# ponytail: lit\"; // ponytail: real\n",
+    );
+    commit_all(&d.0, "renamed and moved");
+    let out = alean(&d.0, &["delta", "HEAD~1..HEAD", "--comments", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let v = json(&out);
+    assert_eq!(
+        v["comments"]["unsupported_files"],
+        serde_json::json!(["new.txt", "old.md", "same.py"])
+    );
+    assert_eq!(
+        v["markers"]["added"],
+        serde_json::json!([{"path":"src.rs","line":1,"text":"real"}])
+    );
+    assert_eq!(v["markers"]["removed"], serde_json::json!([]));
+}
