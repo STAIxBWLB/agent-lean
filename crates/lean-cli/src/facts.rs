@@ -559,7 +559,17 @@ impl Tree {
             .map_err(|e| format!("git-failed: {e}"))?;
         let (id, skipped) = match id {
             Some(id) => (id, 0),
-            None => git.worktree(until).map_err(git_failed)?,
+            None => git.worktree(until).map_err(|error| {
+                let reason = git_failed(error);
+                // The changed-lines JSON caps long reasons. Keep the quoted
+                // path and recovery instructions available on stderr.
+                if reason.len() > 256
+                    && reason.starts_with("git-failed: cannot verify filtered file ")
+                {
+                    diag!("alean: {reason}");
+                }
+                reason
+            })?,
         };
         Ok((Tree::Snapshot { id, git }, skipped))
     }

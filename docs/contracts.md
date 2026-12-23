@@ -200,9 +200,15 @@ objects unchanged. Keep files stable during capture.
   warnings because it never checks out files.
   External filters never run. For filtered files with matching index stat
   data, trust the index even when timestamps coincide. An edit that
-  preserves all stat data can therefore be missed. For other edited or
-  new filtered files compare content before external cleaning, which can
-  differ from the blob Git would stage.
+  preserves all stat data can therefore be missed. A tracked filtered file
+  with mismatched stat data makes the snapshot `unknown` (exit 3). Without
+  running the filter, raw bytes cannot distinguish a timestamp change from
+  a real edit. The reason quotes the first affected path. If it exceeds
+  the changed-lines JSON limit, read the full message on stderr. Run `git status`
+  to refresh an unchanged entry or `git add -- <file>` to stage an intended
+  edit. Once stat data matches, retrying reads the clean indexed blob.
+  Deletions remain observable. New untracked files use content
+  before external cleaning, which can differ from the blob Git would stage.
 
 Normal diff, rename, size and
 encoding rules apply. Quality stays `not-computed`. Requesting `--quality`

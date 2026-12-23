@@ -1079,10 +1079,53 @@ fn disk_respects_checkout_conversions() {
             fs::File::open(&copy).unwrap().set_modified(mtime).unwrap();
             fs::rename(copy, path).unwrap();
             assert_clean(&d);
-            git(r, &["config", "filter.example.clean", "touch ran; cat"]);
+            // Change only the timestamp. Even a clean status must not refresh
+            // the index here, or it would conceal the stat mismatch.
+            let path = r.join("a.rs");
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            fs::File::open(&path).unwrap().set_modified(old).unwrap();
+            let index = fs::read(r.join(".git/index")).unwrap();
+            assert!(run(&["--no-optional-locks", "status", "--porcelain"]).is_empty());
+            assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+            let uncertain = || {
+                let index = fs::read(r.join(".git/index")).unwrap();
+                git(r, &["config", "filter.example.clean", "touch ran; cat"]);
+                for args in [
+                    &["delta", "HEAD", "--worktree", "--json"][..],
+                    &["facts", "pr-context", "HEAD"],
+                    &["facts", "pr-context", "HEAD", "--changed-lines"],
+                ] {
+                    let out = alean(r, args);
+                    let v = json(&out);
+                    assert_eq!(out.status.code(), Some(3), "{args:?}: {v}");
+                    assert_eq!(v["status"], "unknown");
+                    let reason = v["reason"].as_str().unwrap();
+                    for expected in [r#"filtered file "a.rs""#, "git status", "git add"] {
+                        assert!(reason.contains(expected), "{reason}");
+                    }
+                    assert!(v.get("symbols").is_none());
+                    if args[0] == "delta" {
+                        assert_eq!(v["files"], serde_json::json!([]));
+                    }
+                }
+                assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+                assert!(!r.join("ran").exists());
+                git(r, &["config", "filter.example.clean", "sed s/expanded/a/"]);
+            };
+            uncertain();
+            // Normal status refreshes the unchanged entry. The reader never does.
+            assert_clean(&d);
             write(r, "a.rs", b"fn expanded() {}\nfn changed() {}\n");
+            uncertain();
+            run(&["add", "--", "a.rs"]);
+            let [delta, plain, lines] = disk_answers(&d, &[]);
+            assert_eq!(delta["files"][0]["added"], 1);
+            assert_eq!(plain["symbols"][0]["name"], "a");
+            assert_eq!(lines["symbols"].as_array().unwrap().len(), 1);
+            assert_eq!(lines["symbols"][0]["name"], "changed");
+            fs::remove_file(path).unwrap();
             let [delta, _, _] = disk_answers(&d, &[]);
-            assert_eq!(delta["files"][0]["added"], 2);
+            assert_eq!(delta["files"][0]["change"], "deleted");
             assert!(!r.join("ran").exists());
         } else {
             let eol = if mode == "input" { "\r\n" } else { "\n" };
@@ -1103,6 +1146,23 @@ fn disk_respects_checkout_conversions() {
             assert_eq!(lines["symbols"][1]["name"], "fresh");
         }
     }
+}
+
+#[test]
+fn changed_lines_keeps_long_filter_diagnostic_on_stderr() {
+    let d = disk_repo("long-filter");
+    let name = format!("{} name\n.rs", "x".repeat(160));
+    write(&d.0, ".gitattributes", b"*.rs filter=example\n");
+    write(&d.0, &name, b"fn old() {}\n");
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-qm", "long path"]);
+    write(&d.0, &name, b"fn changed() {}\n");
+    let out = alean(&d.0, &["facts", "pr-context", "HEAD", "--changed-lines"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(json(&out)["reason"].as_str().unwrap().len() <= 256);
+    let note = String::from_utf8(out.stderr).unwrap();
+    assert!(note.contains(&format!("{name:?}")), "{note}");
+    assert!(note.contains("git status") && note.contains("git add"));
 }
 
 #[test]

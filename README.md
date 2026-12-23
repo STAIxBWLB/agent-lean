@@ -224,8 +224,12 @@ Run `alean delta HEAD --worktree` to review local changes. The comparison
 uses the staged blob for paths Git considers unchanged, including sparse
 paths, and reads edits and nonignored untracked files from disk. Nested
 untracked repositories are left out. Built-in line ending conversion applies.
-External filters never run, so an edited filtered file can differ from what
-Git would stage. See the [snapshot rules](docs/contracts.md#leandelta).
+External filters never run. If a tracked file with a filter loses its index
+stat match, even a timestamp change can require cleaning to distinguish it
+from an edit. The snapshot returns `unknown` and names the first such file.
+Run `git status` to refresh an unchanged file. If you intend to stage an
+edit, run `git add -- <file>`. Retry the query to read the indexed blob.
+See the [snapshot rules](docs/contracts.md#leandelta).
 It uses a disposable index and object store. Only this mode emits
 `worktree: true` and sets `head` to `WORKTREE`. It skips the quality cache
 and rejects `--quality`. Use a committed range for engine quality.

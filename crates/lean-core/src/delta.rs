@@ -467,6 +467,13 @@ impl Isolated {
             for path in filtered {
                 if !stat.contains_key(path) {
                     files.remove(path);
+                } else if files.get(path) == Some(&false) {
+                    // Raw smudged bytes cannot tell a touch from an edit.
+                    // A deletion has no content to clean and remains knowable.
+                    return Err(GitError::Failed(format!(
+                        "cannot verify filtered file {:?} after a stat change. Run git status to refresh an unchanged file or git add to stage an edit",
+                        OsStr::from_bytes(path)
+                    )));
                 }
             }
         }
