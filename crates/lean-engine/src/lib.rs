@@ -38,25 +38,25 @@ impl PinTable {
     }
 }
 
-/// The pin: ripwire v0.7.1 (2026-12-05). Archive hashes are the upstream `.sha256` assets;
+/// The pin: ripwire v0.7.3 (2026-12-22). Archive hashes are the upstream `.sha256` assets;
 /// binary hashes are `shasum -a 256` of the unpacked `ripwire`.
 pub const PIN: PinTable = PinTable {
-    version: "0.7.1",
+    version: "0.7.3",
     platforms: &[
         PlatformPin {
             platform: "macos-arm64",
-            archive_sha256: "6ea6e2f76d9b973a8a28fbbba51383bf3a9140be4aab49678b058206ed91c51c",
-            binary_sha256: "9d87e6a67f9cab8aaf39f2620ecea7eaece00cc9c19e82cb932a847870e2db62",
+            archive_sha256: "ebccac0f083dd370c7c9c4262363a5963757f98a2a3bbb8b08688c702eac1d8e",
+            binary_sha256: "f2bb57e3db774963ae19f93d2010de628bd5c7b85fa357ae30c990e8a32fa520",
         },
         PlatformPin {
             platform: "linux-x64",
-            archive_sha256: "6fce11ba43842b6be5c5c4b01f2faaa4bd4ef9764e69f1c62ae01a0e8bcda733",
-            binary_sha256: "c0c143bbd0055c9ce735feb7188bab5257a682242c058d01f8cd5d25a1b69b67",
+            archive_sha256: "96d9d14467af645f0d1183a19b52b71292d02b59e28fbcac1cd6c508c07df14b",
+            binary_sha256: "fa9454424e177803bf2832e2922c829cdb6d4e4ad92ec5496b847decc42e974d",
         },
         PlatformPin {
             platform: "linux-arm64",
-            archive_sha256: "f7da695841c5536ee72595121feca77c79211c34ca271cdd5c06d79451bb08b4",
-            binary_sha256: "7ef080d004bd1bfd135f54a3ba97c9f20e2075f033a7cb32ba823d3a7d10e9fe",
+            archive_sha256: "9530adc7252e69f49323eb5ba2d32a3dcf520a3a7a1aea7b5293edaaeb0480ea",
+            binary_sha256: "e6a5b210a7d0d2c2a178e29e9b3ef55c249c8a6fff94e999aebc8375bf79802a",
         },
     ],
 };

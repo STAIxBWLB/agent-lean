@@ -17,8 +17,9 @@ use crate::capture::{Limits, Outcome, capture};
 use crate::{Context, PinTable, Status as EngineState, engine_command, resolve};
 
 /// The version of the cached quality part; part of the cache key. v2: reports computed with
-/// the engine's git and scratch directory kept apart from the user's (#69).
-pub const CONTRACT: &str = "lean.delta.quality/v2";
+/// the engine's git and scratch directory kept apart from the user's (#69). v3: the report of
+/// ripwire 0.7.3, where `coupling` keeps only new import cycles between areas (#95).
+pub const CONTRACT: &str = "lean.delta.quality/v3";
 /// The file the engine applies to its report; its content is part of the cache key.
 pub const ACKS_FILE: &str = ".ripwire_quality_acks";
 /// Most cache entries kept; the oldest are removed above it.
@@ -276,8 +277,14 @@ pub fn parse_report(
     let doc = roxmltree::Document::parse(text).map_err(|_| Refused::Unexpected)?;
     let r = doc.root_element();
     // A report the engine narrowed is never a full answer, whatever its counts say.
-    // Per the pinned engine's legend each of these means rows or acks may be missing;
-    // other root attributes (stale_tree, renames_window_truncated, churn) are harmless.
+    // Per the pinned engine's legend each of these means that kinds or history were left out.
+    // `memory_pressure`, `memory_need` and `kinds_next` only come with one of them. The others
+    // are accepted: they describe the range (stale_tree, renames_window_truncated, churn), count
+    // what makes no row (coupling_changes), or name languages a kind has no reader for
+    // (unscanned_langs, on every range with Rust, api-unread, and coupling_unread_for_lang, whose
+    // imports are not read), as docs/contracts.md says.
+    // `ratchet_unread` and `ratchet_cut` limit only the history behind the `ratchet` facet of a
+    // row, which makes no row and changes no severity.
     if [
         "kinds_skipped",
         "skipped_why",
@@ -286,6 +293,9 @@ pub fn parse_report(
         "memory_skipped",
         "unread_history",
         "also_skipped",
+        // Not partial to the engine, but it dropped the defect-shape scan of whole shell files,
+        // and such a row can gate.
+        "shell_cut",
     ]
     .iter()
     .any(|k| r.attribute(*k).is_some())
@@ -295,6 +305,7 @@ pub fn parse_report(
             .or_else(|| r.attribute("unread_history").map(|_| "unread-history"))
             .or_else(|| r.attribute("memory_stop").map(|_| "memory"))
             .or_else(|| r.attribute("also_skipped").map(|_| "also-skipped"))
+            .or_else(|| r.attribute("shell_cut").map(|_| "shell-cut"))
             .unwrap_or("unstated");
         let why: String = why
             .chars()
@@ -325,8 +336,9 @@ fn check_report(r: roxmltree::Node, base: &str, head: &str, engine: &str) -> Opt
     for c in r.children().filter(|c| c.is_element()) {
         match c.tag_name().name() {
             "r" => {}
-            // Acked and stale-ack rows, and what got better, never count.
-            "sa" | "improved" => continue,
+            // Acked and stale-ack rows, what got better, and the report-only sections of 0.7.3
+            // never count. `verdict` and `out-of-scope` belong to calls that are not made here.
+            "sa" | "improved" | "namesakes" | "asserts" | "deps" => continue,
             _ => return None,
         }
         let symbol = c.attribute("sym").or_else(|| c.attribute("members"))?;
@@ -467,6 +479,18 @@ pub fn quality(
     lean_core::delta::engine_git_env(&mut cmd);
     for k in ["TAR_OPTIONS", "TAR_READER_OPTIONS", "TAR_WRITER_OPTIONS"] {
         cmd.env_remove(k);
+    }
+    // The engine's own variables go too: RIPWIRE_CACHE_DIR would win over the TMPDIR set below,
+    // RIPWIRE_QUALITY_OFF drops rows without a word in the report, and the cache key holds none.
+    // Only the memory limits stay: they protect the machine, and a run they cut is refused, by
+    // the attributes `parse_report` knows or by its exit code.
+    for (k, _) in std::env::vars_os() {
+        if k.as_encoded_bytes().starts_with(b"RIPWIRE_")
+            && k != "RIPWIRE_MAX_MEMORY"
+            && k != "RIPWIRE_MEM_BUDGET_MB"
+        {
+            cmd.env_remove(k);
+        }
     }
     cmd.current_dir(root);
     // The engine keeps its base snapshots under TMPDIR, where `alean rw` leaves its own, made

@@ -289,6 +289,9 @@ system file or `GIT_ATTR_SOURCE`): an `export-ignore` of the user's own drops no
 from its `git archive`, and a repository's `tar.umask` leaves the extracted files
 writable (`0022`). Each run gets a `TMPDIR` of its own, removed after it, so the
 engine reuses no base snapshot that `alean rw` left there with the user's settings.
+Of the engine's own `RIPWIRE_*` variables only the two memory limits reach it here
+(`RIPWIRE_MAX_MEMORY`, `RIPWIRE_MEM_BUDGET_MB`), since others can move that directory or
+drop rows. `alean rw` still passes them all on.
 A report cached by an alean that ran the engine with those settings carries an older
 contract version and is not read. The cache key leaves out the repository's own
 attributes (`.git/info/attributes`): after changing them, remove the cache as above. Every git call alean makes itself runs with an empty protocol
@@ -432,7 +435,7 @@ a control character is a usage error. Exit 0 known, 3 unknown, 2 usage error.
 
 ### `alean engine status`
 
-The engine is ripwire 0.7.1, pinned by the sha256 of its upstream release
+The engine is ripwire 0.7.3, pinned by the sha256 of its upstream release
 archive and of the `ripwire` binary, for macOS arm64, Linux x64 and Linux arm64.
 Candidates are the data-directory binary (`$XDG_DATA_HOME/alean/bin/ripwire` or
 `~/.local/share/alean/bin/ripwire`), then `ripwire` on `PATH`. A candidate is

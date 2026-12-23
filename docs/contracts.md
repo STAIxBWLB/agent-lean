@@ -254,6 +254,29 @@ Quality uses a cached report when available. The cache keeps up to 512
 entries keyed by both commits, engine hash, quality contract version and
 the hash or absence of `.ripwire_quality_acks`. Only `--quality` runs the
 engine on a miss. A complete report requires engine exit 0 or 2.
+
+The rows are those of ripwire 0.7.3. A `coupling` row is a new import cycle
+between two areas of the tree and never gates. Earlier engines also gave a
+`coupling` row for every file, class or directory whose dependencies rose.
+Those rows are gone, and `regressions` and `minor` no longer count them. In
+0.7.1 a new import cycle outside test files gated. It no longer does, so
+`gating` can drop too, and a new cycle inside one area, or one that already
+crossed areas at the base, gives no row at all. The engine only counts what
+it left out (`coupling_changes`, `coupling_cycles_folded`), and those counts
+are not carried over. Its report-only sections (improvements, functions with similar
+names, assertion grades of tests, dependency changes) are not carried over
+either.
+
+A known report can still lack rows of one kind where the engine has a limit
+that it does not treat as a partial answer: `defect-shape` reads only C, C++,
+Python, Bash and Markdown, and `api-surface` does not read every language. For
+`coupling` the engine does not read the imports of every language
+(`coupling_unread_for_lang`). There, no `coupling` row means unknown, not
+unchanged. A shell file nested deeper than 64 levels, whose `defect-shape` scan the engine
+drops, makes the report `engine-partial: shell-cut`. Of the engine's own
+`RIPWIRE_*` variables only the memory limits `RIPWIRE_MAX_MEMORY` and
+`RIPWIRE_MEM_BUDGET_MB` reach it for this report.
+
 Unknown quality carries one of these reasons.
 
 - `not-computed`, `engine-missing` or `acks-unreadable: <detail>`

@@ -44,6 +44,12 @@ fn clean(program: impl AsRef<std::ffi::OsStr>, tmp: &Path) -> Command {
         // Each entry would be one more of the count the fake engine checks; the trust case
         // sets it.
         .env_remove("ALEAN_SAFE_DIRECTORY")
+        .env_remove("RIPWIRE_CACHE_DIR")
+        .env_remove("RIPWIRE_QUALITY_OFF")
+        .env_remove("RIPWIRE_X")
+        // The memory limits pass on; the fake engine checks both.
+        .env("RIPWIRE_MAX_MEMORY", "1G")
+        .env("RIPWIRE_MEM_BUDGET_MB", "900")
         .env_remove(TRUST)
         .env("TMPDIR", tmp.join("tmp"));
     c
@@ -106,6 +112,8 @@ const REPLACEMENT: i32 = 4;
 const ENTRY: i32 = 5;
 const SCRATCH: i32 = 7;
 const MODE: i32 = 8;
+/// A variable of the engine itself reached it.
+const ENGINE: i32 = 9;
 
 /// Every way the user's configuration and attributes reach git, each with what the engine run
 /// with it and nothing kept out exits with. The fixture's replacement fails a run with none.
@@ -161,6 +169,20 @@ fn cases(tmp: &Path) -> Vec<Case> {
             pairs(&[("GIT_ATTR_SOURCE", "refs/heads/none")]),
             ATTRIBUTE,
         ),
+        // The engine would keep its snapshots there, not under the TMPDIR of the run.
+        (
+            "RIPWIRE_CACHE_DIR",
+            vec![("RIPWIRE_CACHE_DIR", tmp.join("tmp").into())],
+            ENGINE,
+        ),
+        // It would leave rows out and not say so.
+        (
+            "RIPWIRE_QUALITY_OFF",
+            pairs(&[("RIPWIRE_QUALITY_OFF", "super-linear")]),
+            ENGINE,
+        ),
+        // Any other of its variables, also one of a later release.
+        ("RIPWIRE_X", pairs(&[("RIPWIRE_X", "1")]), ENGINE),
     ];
     if let Some(repo) = tmp.join("repo").to_str() {
         // A repository of another owner that the user trusts (#70): its entries follow alean's
@@ -219,6 +241,8 @@ fn an_uncached_report_ignores_the_users_git_configuration() {
     let script = format!(
         "#!/bin/sh\n[ \"$GIT_ATTR_NOSYSTEM\" = 1 ] || exit {ATTRIBUTE}\n\
          [ -z \"${{TAR_OPTIONS+set}}${{TAR_READER_OPTIONS+set}}\" ] || exit {ATTRIBUTE}\n\
+         env | grep -a '^RIPWIRE_' | grep -Eaqv '^RIPWIRE_(MAX_MEMORY|MEM_BUDGET_MB)=' && exit {ENGINE}\n\
+         [ \"$RIPWIRE_MAX_MEMORY$RIPWIRE_MEM_BUDGET_MB\" = 1G900 ] || exit {ENGINE}\n\
          git rev-parse --short HEAD >/dev/null || exit {SETTING}\n\
          [ -z \"${{ALEAN_SAFE_DIRECTORY+set}}\" ] || exit {ENTRY}\n\
          n=4; for d in ${TRUST}; do\n\

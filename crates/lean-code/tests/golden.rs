@@ -599,6 +599,8 @@ fn a_wide_python_class_is_read_in_time() {
 /// A line for every definition and call pattern of the queries in ripwire 0.7.1, with what it
 /// finds there. Left out are its patterns for imports and routes, and in Python those for `assert`
 /// (a call of `assert`, which nothing can define), `x[k]` and `self.x = ..` (not in its map).
+/// The pinned engine is newer: parity stays at 0.7.1 for now, and STAIxBWLB/agent-lean#95 tracks
+/// the difference.
 #[test]
 fn the_patterns_of_the_engine() {
     type Rows = &'static [(&'static str, &'static str)];
