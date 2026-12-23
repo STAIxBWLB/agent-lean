@@ -18,6 +18,9 @@ pub struct DeltaArgs {
     /// Print the lean.delta/v1 JSON contract instead of a table.
     #[arg(long)]
     json: bool,
+    /// Count Rust markers only in comments and list files using fallback line rules.
+    #[arg(long)]
+    comments: bool,
     /// Compute the engine's quality report (and cache it); without it a cached report is
     /// shown, or `unknown` with `not-computed`.
     #[arg(long)]
@@ -54,6 +57,8 @@ struct ContractFields<'a> {
     markers: &'a lean_core::delta::Markers,
     quality: &'a Quality,
     totals: &'a lean_core::delta::Totals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comments: Option<&'a lean_core::Comments>,
 }
 
 fn contract<'a>(d: &'a Delta, quality: &'a Quality) -> ContractFields<'a> {
@@ -70,6 +75,7 @@ fn contract<'a>(d: &'a Delta, quality: &'a Quality) -> ContractFields<'a> {
         markers: &d.markers,
         quality,
         totals: &d.totals,
+        comments: d.comments.as_ref(),
     }
 }
 
@@ -152,6 +158,11 @@ fn table(d: &Delta) -> String {
     for u in &d.markers.unread {
         out.push_str(&format!("markers not read {} ({})\n", u.path, u.reason));
     }
+    if let Some(coverage) = &d.comments {
+        for path in &coverage.unsupported_files {
+            out.push_str(&format!("comment scan unsupported (line rules): {path}\n"));
+        }
+    }
     let t = &d.totals;
     out.push_str(&format!(
         "{} files ({} new), +{} -{}, {} dependencies added, {} removed, {} markers added, {} removed\n",
@@ -169,7 +180,7 @@ fn table(d: &Delta) -> String {
 
 pub fn run(args: DeltaArgs) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-    let d = lean_core::delta::delta(&cwd, &args.range);
+    let d = lean_core::delta::delta(&cwd, &args.range, args.comments);
     if let Some(reason) = &d.reason {
         diag!("alean: {reason}");
         for note in &d.notes {

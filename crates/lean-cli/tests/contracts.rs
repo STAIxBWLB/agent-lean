@@ -164,7 +164,21 @@ fn json_contracts() {
     let base = git(&["rev-parse", "HEAD^"]);
     assert_eq!(run(&plain, "known", 0)["base"], base);
     assert_eq!(run(&scoped, "known", 0)["base"], base);
-    run(&["delta", "HEAD^..HEAD", "--json"], "known", 0);
+    for args in [
+        vec!["debt", "--json"],
+        vec!["delta", "HEAD^..HEAD", "--json"],
+    ] {
+        let plain = run(&args, "known", 0);
+        assert!(plain.get("comments").is_none());
+        let mut flagged = args;
+        flagged.push("--comments");
+        let mut value = run(&flagged, "known", 0);
+        assert_eq!(
+            value.as_object_mut().unwrap().remove("comments"),
+            Some(serde_json::json!({"unsupported_files":[]}))
+        );
+        assert_eq!(value, plain);
+    }
     run(&["delta", "HEAD^..HEAD", "--quality", "--json"], "known", 3);
     run(&["delta", "missing..HEAD", "--json"], "unknown", 3);
     let clones = run(&["clones", "--json"], "known", 0);

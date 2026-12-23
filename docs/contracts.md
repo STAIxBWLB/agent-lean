@@ -104,8 +104,17 @@ over 256 bytes become `git-failed: check the revisions and local objects`.
 ## lean.debt
 
 `alean debt --json` reads tracked files on disk. Exit 0 means a known ledger.
-`--fail-on empty` gives exit 1 for a known ledger with any empty marker.
-Exit 3 means unknown. An unknown ledger has empty arrays and zero totals.
+By default `--fail-on empty` gives exit 1 for any empty marker.
+With `--comments --fail-on empty`, an empty Rust comment takes precedence
+(exit 1). Empty markers only in unsupported files give exit 3 with a known
+ledger because their comment status is uncertain. No empty markers gives
+exit 0 for a known ledger. An unknown ledger exits 3 with empty arrays and zero totals.
+
+`--comments` applies the line rules inside Rust comments in `.rs` files.
+The first qualifying occurrence on each line wins, even after a literal.
+Literal-only matches stay mentions. Other files retain the default rules.
+Coverage lists only files with fallback markers. Inspect skipped files separately.
+
 Each matching line contributes one marker or one mention. Marker text
 includes continuations up to 400 UTF-8 bytes. Only complete issue references
 within that text are returned.
@@ -113,6 +122,8 @@ within that text are returned.
 | Field | Present | Meaning |
 | --- | --- | --- |
 | `kind` | Always | `lean.debt` |
+| `comments` | Only with `--comments` | Rust comment scan coverage |
+| `comments.unsupported_files` | With `comments` | Tracked files on disk with at least one fallback marker, sorted unique paths |
 | `v` | Always | `1` |
 | `status` | Always | `known` or `unknown` |
 | `reason` | Unknown | `git-not-found`, `not-a-git-work-tree` or `git-failed: <detail>` |
@@ -155,6 +166,8 @@ to `not-computed`. All file paths are repository-relative.
 | Field | Present | Meaning |
 | --- | --- | --- |
 | `kind` | Always | `lean.delta` |
+| `comments` | Only with `--comments` | Rust comment scan coverage |
+| `comments.unsupported_files` | With `comments` | Changed files from either revision, including both names of a rename when applicable with at least one fallback marker, sorted unique paths |
 | `v` | Always | `1` |
 | `status` | Always | `known` or `unknown` for the Git comparison |
 | `reason` | Unknown | `git-not-found`, `not-a-git-work-tree`, `unknown-revision: <side>` or `git-failed: <detail>` |
@@ -216,6 +229,11 @@ to `not-computed`. All file paths are repository-relative.
 Both unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
 8 MiB per blob) and `binary` (NUL in the first 8,000 bytes). Dependency
 extraction supports `Cargo.toml`, `package.json` and `pyproject.toml`.
+With `--comments`, both revisions use the Rust comment rules of `debt`.
+Coverage includes readable fallback markers before pairing, even when
+their texts cancel. Check `markers.unread` separately. An unknown result
+does not establish coverage.
+
 Marker comparisons use the same 400-byte text limit as `debt`. An unread
 entry leaves the range known but can hide changes.
 
