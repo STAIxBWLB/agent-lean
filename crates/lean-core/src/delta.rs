@@ -380,40 +380,6 @@ impl Isolated {
         std::fs::read(stdout).map_err(scratch_error)
     }
 
-    /// The only user setting imported into disk comparisons is the ignore path.
-    /// Resolve it separately so no user hooks, filters or monitors reach ls-files.
-    fn excludes(&self, until: Instant) -> Result<PathBuf, GitError> {
-        let mut config = local_git(&self.root);
-        for name in ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"] {
-            if let Some(value) = std::env::var_os(name) {
-                config.env(name, value);
-            } else {
-                config.env_remove(name);
-            }
-        }
-        let value = self.capture(
-            config.args([
-                "-c",
-                "core.fsmonitor=false",
-                "config",
-                "-z",
-                "--path",
-                "--get",
-                "core.excludesFile",
-            ]),
-            until,
-            true,
-        )?;
-        if let Some(path) = value.strip_suffix(&[0]) {
-            return Ok(PathBuf::from(OsStr::from_bytes(path)));
-        }
-        let config_home = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        Ok(config_home.map_or_else(|| PathBuf::from(NULL_DEVICE), |p| p.join("git/ignore")))
-    }
-
     // Use isolated configuration even when Git checks a racy stat match
     // against the file contents. No external clean filter may run.
     fn diff_files(
@@ -517,7 +483,8 @@ impl Isolated {
             c
         };
         let mut excludes = std::ffi::OsString::from("core.excludesFile=");
-        excludes.push(self.excludes(until)?);
+        let value = self.capture(&mut excludes_query(&self.root), until, true)?;
+        excludes.push(excludes_path(&value));
         let others = self.capture(
             local().arg("-c").arg(excludes).args([
                 "ls-files",
@@ -775,6 +742,54 @@ fn is_partial_clone(objects: &Path) -> bool {
 
 pub fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Query only the effective user ignore path, with repository settings taking
+/// precedence. Run under the caller's deadline after isolated repository discovery.
+/// Exit 1 with no diagnostic means unset. Never pass this environment to a listing.
+pub fn excludes_query(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    // Reset global ownership exceptions before with_config adds explicit trust.
+    without_replacements(with_config(
+        &mut c,
+        &[NO_REPLACE_REFS, ("safe.directory", "")],
+    ))
+    .env("LC_ALL", "C")
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .arg("-C")
+    .arg(dir)
+    .args([
+        "-c",
+        "core.fsmonitor=false",
+        "config",
+        "-z",
+        "--path",
+        "--get",
+        "core.excludesFile",
+    ]);
+    if let Some(file) = std::env::var_os("GIT_CONFIG_GLOBAL") {
+        c.env("GIT_CONFIG_GLOBAL", file);
+    } else {
+        c.env_remove("GIT_CONFIG_GLOBAL");
+    }
+    c
+}
+
+/// Decode the NUL-terminated query result, or Git's default for an unset key.
+/// Supply this path as core.excludesFile only to isolated work-tree listings.
+pub fn excludes_path(stdout: &[u8]) -> PathBuf {
+    if let Some(path) = stdout.strip_suffix(&[0]) {
+        return PathBuf::from(OsStr::from_bytes(path));
+    }
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        });
+    config_home.map_or_else(|| PathBuf::from(NULL_DEVICE), |p| p.join("git/ignore"))
 }
 
 /// git in the user's repository: no replace refs and no user configuration (and so no lazy fetch

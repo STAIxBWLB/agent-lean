@@ -1180,3 +1180,60 @@ fn disk_excludes_only_its_own_scratch_directory() {
     }
     assert_eq!(fs::read_dir(tmp).unwrap().count(), 1);
 }
+
+#[test]
+fn disk_ignore_precedence_and_pinned_isolation() {
+    let d = disk_repo("ignore-precedence");
+    let home = Dir::new("ignore-precedence-home");
+    let xdg = home.0.join("xdg");
+    let global = home.0.join("global");
+    let system = home.0.join("system");
+    write(&home.0, ".config/git/ignore", b"home.rs\n");
+    write(&xdg, "git/ignore", b"xdg.rs\n");
+    write(&home.0, "global-ignore", b"global.rs\n");
+    write(&home.0, "repo-ignore", b"repo.rs\n");
+    fs::write(&system, "[core]\nexcludesFile = ~/global-ignore\n").unwrap();
+    for name in ["home.rs", "xdg.rs", "global.rs", "repo.rs"] {
+        write(&d.0, name, b"fn entry() {}\n");
+    }
+    let check = |xdg: &Path, omitted: &str| {
+        let env = [
+            ("HOME", home.0.as_path()),
+            ("XDG_CONFIG_HOME", xdg),
+            ("GIT_CONFIG_GLOBAL", &global),
+            ("GIT_CONFIG_SYSTEM", &system),
+        ];
+        let [delta, plain, lines] = disk_answers(&d, &env);
+        for rows in [&delta["files"], &plain["symbols"], &lines["symbols"]] {
+            let rows = rows.as_array().unwrap();
+            assert_eq!(rows.len(), 3, "{rows:?}");
+            assert!(rows.iter().all(|r| r["path"] != omitted), "{rows:?}");
+        }
+    };
+    check(Path::new(""), "home.rs");
+    check(&xdg, "xdg.rs");
+    fs::write(&global, "[core]\nexcludesFile = ~/global-ignore\n").unwrap();
+    check(&xdg, "global.rs");
+    git(&d.0, &["config", "core.excludesFile", "~/repo-ignore"]);
+    check(&xdg, "repo.rs");
+
+    // A broken user config makes an accidental global lookup observable.
+    fs::write(&global, "[invalid").unwrap();
+    for args in [
+        &["delta", "HEAD..HEAD", "--json"][..],
+        &["facts", "pr-context", "HEAD", "--rev", "HEAD"],
+        &[
+            "facts",
+            "pr-context",
+            "HEAD",
+            "--rev",
+            "HEAD",
+            "--changed-lines",
+        ],
+    ] {
+        let original = alean(&d.0, args);
+        let out = alean_env(&d.0, args, &[("GIT_CONFIG_GLOBAL", &global)]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, original.stdout);
+    }
+}

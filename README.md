@@ -244,8 +244,9 @@ a legacy graft file or lazy fetch. Git calls in `debt`, `delta` and `facts`
 ignore system and global configuration and environment settings
 (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) with one exception. Disk
 snapshots for `delta --worktree` and unpinned `pr-context` consult global
-configuration only to locate `core.excludesFile`, falling back to Git's
-usual per-user ignore file. A failed lookup yields `unknown`. No global
+configuration only to locate `core.excludesFile`. The repository setting
+takes precedence. If neither sets it, Git uses `$XDG_CONFIG_HOME/git/ignore`
+or `~/.config/git/ignore`. A failed lookup yields `unknown`. No global
 `safe.directory` entries pass on: on a git with the ownership check (2.35.2
 and later, or one with it backported) a repository owned by another user that git
 finds by discovery fails the check, and the command reports `unknown`, unless git
