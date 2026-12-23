@@ -184,30 +184,98 @@ with TemporaryDirectory(dir=chosen or "/tmp") as tmp:
         assert {p.name: p.read_text() for p in Path(folder).iterdir()} == {
             "settings": "private-marker", "history": "private-marker"}
 
-a = dict(case=1, repeat=1, arm="all-on", valid=True, status="passed",
+plan = dict(case=1, repeat=1, order=["all-on", "all-off", "lean-off"], max_replacements=1)
+a = dict(case=1, repeat=1, arm="all-on", round=0, valid=True, status="passed",
          regressions=0, billed_usd=0, tokens=10, retries=0, changed_lines=4,
-         unnecessary_lines=0, unnecessary_dependencies=0, elapsed_s=2.5)
-b = dict(a, arm="lean-off", tokens=12, regressions=1, billed_usd=None)
-rows = [a, b, dict(a, arm="all-off"), dict(a, repeat=2, valid=False, billed_usd=7),
-        dict(b, repeat=2), dict(a, repeat=3, status="interrupted"),
-        dict(b, repeat=3, status="failed"), dict(a, repeat=4, regressions=None)]
-sheet = run("l6-score.py", rows)
-attempts = sheet["attempts"]
-assert len(attempts) == len(rows) and attempts[3]["billed_usd"] == 7
-assert attempts[0]["billed_usd"] == 0 and attempts[1]["billed_usd"] is None
-assert attempts[-1]["success"] is None
-first, invalid, failed, missing = [p["delta"] for p in sheet["differences"]]
-assert first["success"] == 1 and first["tokens"] == -2 and first["billed_usd"] is None
-assert failed["success"] == 0 and invalid is None and missing is None
+         unnecessary_lines=0, unnecessary_dependencies=0, elapsed_s=2.5,
+         uncached_input_tokens=5, cache_read_tokens=0, cache_write_tokens=1,
+         output_tokens=4, reuse="met", stdlib="na")
+b = dict(a, arm="lean-off", tokens=12, billed_usd=None, changed_lines=8,
+         uncached_input_tokens=3, cache_read_tokens=4, cache_write_tokens=None,
+         output_tokens=5, reuse="missed")
+context = dict(a, arm="all-off", tokens=500)
+
+
+def sheet(rows, schedule=None):
+    return dict(schedule=[plan] if schedule is None else schedule, attempts=rows)
+
+
+def scored(*rows, schedule=None):
+    return run("l6-score.py", sheet(rows, schedule))
+
+
+good = scored(a, context, b)
+assert not good["missing"] and not good["unscheduled"]
+first = good["differences"][0]["delta"]
+assert first["success"] == 0 and first["tokens"] == -2 and first["changed_lines"] == -4
+assert first["uncached_input_tokens"] == 2 and first["cache_read_tokens"] == -4
+assert first["output_tokens"] == -1 and first["cache_write_tokens"] is None
+assert first["billed_usd"] is None and good["attempts"][0]["billed_usd"] == 0
+assert good["attempts"][2]["billed_usd"] is None
+assert [r["reuse"] for r in good["attempts"]] == ["met", "met", "missed"]
+assert good["attempts"][0]["stdlib"] == "na"
+
+# A short failed patch cannot win on size or cost, even with observed zeros.
+for change, success in [(dict(status="failed"), 0), (dict(status="interrupted"), 0),
+                        (dict(regressions=1), 0), (dict(regressions=None), None)]:
+    short = dict(a, changed_lines=0, tokens=0, elapsed_s=0, **change)
+    result = scored(short, context, dict(b, billed_usd=5))
+    delta = result["differences"][0]["delta"]
+    assert not result["missing"] and result["attempts"][0]["success"] == success
+    assert delta["success"] == (-1 if success == 0 else None)
+    assert delta["regressions"] == short["regressions"]
+    assert all(v is None for k, v in delta.items() if k not in ("success", "regressions"))
+    assert result["attempts"][0]["tokens"] == 0 and result["attempts"][2]["billed_usd"] == 5
+assert scored(a, context, dict(b, status="failed"))["differences"][0]["delta"]["tokens"] is None
+
+# A whole absent block and a partial block remain visible, including context.
+absent = scored(a, schedule=[plan, dict(plan, repeat=2)])
+assert len(absent["missing"]) == 5 and all(p["delta"] is None for p in absent["differences"])
+assert [m["arm"] for m in absent["missing"] if m["repeat"] == 2] == plan["order"]
+assert len(scored()["missing"]) == 3
+extra = scored(a, context, b, dict(a, repeat=5), dict(a, round=1))
+assert len(extra["attempts"]) == 5 and extra["differences"] == good["differences"]
+assert [(r["repeat"], r["round"]) for r in extra["unscheduled"]] == [(5, 0), (1, 1)]
+
+# Replace the entire primary pair, never mix rounds or lose the original cost.
+a1, b1 = dict(a, round=1, tokens=20), dict(b, round=1, tokens=15)
+for bad in (dict(a, valid=False, billed_usd=7), dict(a, status="infrastructure", billed_usd=7)):
+    partial = scored(bad, context, b, a1)
+    assert partial["missing"] == [dict(case=1, repeat=1, round=1, arm="lean-off")]
+    assert partial["differences"][0]["delta"] is None
+    assert partial["attempts"][0]["success"] is None and partial["attempts"][0]["billed_usd"] == 7
+    result = scored(bad, context, b, a1, b1)
+    assert len(result["attempts"]) == 5 and not result["missing"] and not result["unscheduled"]
+    assert result["differences"][0]["round"] == 1
+    assert result["differences"][0]["delta"]["tokens"] == 5
+    exhausted = scored(bad, context, b, a1, b1, schedule=[dict(plan, max_replacements=0)])
+    assert exhausted["differences"][0]["delta"] is None and len(exhausted["unscheduled"]) == 2
+    assert not exhausted["missing"]
+failed = scored(dict(a, status="failed"), context, b, a1, b1)
+assert failed["differences"][0]["delta"]["success"] == -1 and len(failed["unscheduled"]) == 2
+retry_context = scored(a, dict(context, valid=False), b, dict(context, round=1))
+assert retry_context["differences"] == good["differences"] and not retry_context["unscheduled"]
+
 for bad, reason in (
-    (None, "Invalid JSON. Supply a well-formed JSON array of attempts."),
-    ({}, "Expected an array. Supply one JSON array of attempts."),
-    ([a, a], "Row 2 duplicate arm. Keep one attempt per case, repeat and arm."),
-    ([a, {k: v for k, v in b.items() if k != "valid"}], "Row 2 missing valid. Add the required field."),
-    ([dict(a, valid="false")], "Row 1 requires a boolean for valid. Use true or false."),
-    ([dict(a, token=10)], "Row 1 has unknown fields. Check names against docs/l6-evaluation.md."),
-    ([dict(a, tokens=-1)], "Row 1 invalid tokens. Use a nonnegative integer or null."),
-    ([a, dict(b, tokens=1.5)], "Row 2 invalid tokens. Use a nonnegative integer or null."),
+    (None, "Invalid JSON. Supply a well-formed schedule and attempts object."),
+    ([], "Invalid sheet. Supply an object with schedule and attempts."),
+    (sheet([], []), "Missing schedule. Supply a nonempty array of planned blocks."),
+    (sheet([], [plan, plan]), "Block 2 duplicate block. Schedule each case and repeat once."),
+    (sheet([], [dict(plan, order=["all-on"] * 3)]), "Block 1 invalid order. List each of the three arms once."),
+    (sheet([], [dict(plan, max_replacements=-1)]), "Block 1 invalid max_replacements. Use a nonnegative integer."),
+    (sheet({}), "Invalid attempts. Supply an array of recorded attempts."),
+    (sheet([a, a]), "Row 2 duplicate arm. Keep one row per case, repeat, round and arm."),
+    (sheet([a, {k: v for k, v in b.items() if k != "valid"}]), "Row 2 missing valid. Add the required field."),
+    (sheet([dict(a, valid="false")]), "Row 1 requires a boolean for valid. Use true or false."),
+    (sheet([dict(a, round=True)]), "Row 1 invalid round. Start at integer zero."),
+    (sheet([dict(a, status="outage")]), "Row 1 invalid status. Use passed, failed, interrupted or infrastructure."),
+    (sheet([dict(a, reuse=True)]), "Row 1 invalid reuse. Use met, missed, na or null."),
+    (sheet([dict(a, stdlib="private-marker")]), "Row 1 invalid stdlib. Use met, missed, na or null."),
+    (sheet([dict(a, token=10)]), "Row 1 has unknown fields. Check names against docs/l6-evaluation.md."),
+    (sheet([dict(a, tokens=-1)]), "Row 1 invalid tokens. Use a nonnegative integer or null."),
+    (sheet([a, dict(b, tokens=1.5)]), "Row 2 invalid tokens. Use a nonnegative integer or null."),
+    (sheet([dict(a, cache_read_tokens=False)]), "Row 1 invalid cache_read_tokens. Use a nonnegative integer or null."),
+    (sheet([dict(a, regressions=False)]), "Row 1 invalid regressions. Use a nonnegative integer or null."),
     ('[{"valid": false, ' + json.dumps(a)[1:] + "]", "Repeated object key. Keep each key once per object."),
 ):
     run("l6-score.py", bad, False, reason)
