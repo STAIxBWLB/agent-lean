@@ -300,6 +300,64 @@ fn a_changed_acks_file_another_engine_or_a_damaged_entry_is_a_miss() {
 }
 
 #[test]
+fn a_report_cached_under_the_v1_contract_is_not_read() {
+    // The key as v1 wrote it. The contract is spelled out, not taken from `CONTRACT`: the test
+    // must fail when that is set back (#79).
+    const V1: &str = "lean.delta.quality/v1";
+    let key = |contract: &str, fields: &serde_json::Value| -> String {
+        let f = |k: &str| fields[k].as_str().unwrap().to_string();
+        let text = format!(
+            "{contract}\n{}\n{}\n{}\n{}\n",
+            f("base"),
+            f("head"),
+            f("engine"),
+            f("acks")
+        );
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let s = setup("v1-entry", &good(), 0);
+
+    // An entry of this engine and range, written to another directory by the current writer.
+    let other = Options {
+        cache_dir: Some(s.tmp.0.join("other-cache")),
+        ..s.opts(true)
+    };
+    let q = quality(&s.root, BASE, HEAD, &s.table, &s.ctx, &other);
+    s.explain(&q);
+    assert_eq!(cached(&q), Some(false));
+    let written = fs::read_dir(other.cache_dir.unwrap())
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&written).unwrap()).unwrap();
+    // `key` is the product's recipe, so the v1 entry below lies where v1 looked for it.
+    let contract = entry["fields"]["contract"].as_str().unwrap().to_string();
+    assert_eq!(entry["key"], key(&contract, &entry["fields"]));
+
+    // The same entry under v1: only the contract, and with it the key, differs.
+    let v1_key = key(V1, &entry["fields"]);
+    entry["fields"]["contract"] = V1.into();
+    entry["key"] = v1_key.clone().into();
+    let cache = s.tmp.0.join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join(format!("{v1_key}.json")), entry.to_string()).unwrap();
+
+    let before = s.runs();
+    assert_eq!(reason(&s.run(false)), "not-computed");
+    assert_eq!(s.runs(), before);
+    assert_eq!(cached(&s.run(true)), Some(false));
+    assert_eq!(s.runs(), before + 1);
+    assert_eq!(cached(&s.run(false)), Some(true));
+    assert_eq!(s.runs(), before + 1);
+}
+
+#[test]
 fn a_cache_that_cannot_be_written_does_not_fail() {
     let s = setup("readonly", &good(), 0);
     let blocker = s.tmp.0.join("not-a-dir");
