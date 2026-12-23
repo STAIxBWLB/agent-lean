@@ -290,8 +290,9 @@ or resolved name. Rejection reasons appear only on individual candidates.
 ## lean.clones
 
 `alean clones [DIR] --json` and `alean DIR --clones --json` scan the
-directory on disk, including untracked files. Exit 0 means `known`, even
-with no matches. Exit 3 means `unknown` or a write failure. Without
+directory on disk, including untracked files. In a git work tree they leave
+out what git ignores. Exit 0 means `known`, even with no matches. Exit 3
+means `unknown` or a write failure. Without
 `--json` a failed scan writes diagnostics to stderr and leaves stdout empty.
 
 | Field | Present | Meaning |
@@ -329,9 +330,23 @@ with no matches. Exit 3 means `unknown` or a write failure. Without
 | `groups[].members[].line` | Each member | Starting line |
 | `groups[].members[].end_line` | Each member | Inclusive last line |
 
+In a git work tree the scan reads the tracked files below the directory and
+the untracked ones that git does not ignore. Submodules, other repositories
+inside the work tree and tracked files missing on disk are not read, and
+`skipped` does not count them. The rules are the repository's own (`.gitignore`,
+`.git/info/exclude` and a `core.excludesFile` in its configuration). The
+user's global ignore file is not read. Without git on `PATH`, outside a work
+tree, or when the directory itself is ignored, the scan walks the directory
+and reads ignored files too. A rule for the contents alone, such as `*` in the
+directory's own `.gitignore`, does not make the directory itself ignored. The
+repository is the one around the directory: an inherited `GIT_DIR`,
+`GIT_WORK_TREE` or `GIT_INDEX_FILE` does not count. If git fails, or warns that
+it cannot read a directory or an ignore file, the answer is `unknown`, never a
+walk.
+
 The scan uses the languages of `facts`. It ignores symlinks, other
-extensions and directories named `.git`, `.worktrees`, `target`,
-`node_modules`, `.venv` or `__pycache__`. It counts invalid UTF-8 file
+extensions and, below the scan directory, directories named `.git`,
+`.worktrees`, `target`, `node_modules`, `.venv` or `__pycache__`. It counts invalid UTF-8 file
 paths in `skipped`, as well as selected files that exceed 8 MiB, contain
 NUL or invalid UTF-8, or cease to be regular files.
 
@@ -345,6 +360,7 @@ operations and 10,000 near pairs. Reaching a near-match budget can set
 
 Scan failure reasons are `expected a readable directory`, `cannot read directory`,
 `cannot list directory`, `cannot read file type`, `cannot inspect source`,
-`cannot read source`, `truncated` (30 seconds, 200,000 directory entries
-or a parser limit), `token-limit` (4 million tokens), `vocabulary-limit`
+`cannot read source`, `git-failed: ` with git's message, `truncated`
+(30 seconds including git, 200,000 directory entries or listed files, 64 MiB of
+file names, or a parser limit), `token-limit` (4 million tokens), `vocabulary-limit`
 (65,536 distinct tokens) and `python-indent-limit` (over 383 indent widths).
