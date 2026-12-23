@@ -281,7 +281,8 @@ pub fn parse_report(
     // `memory_pressure`, `memory_need` and `kinds_next` only come with one of them. The others
     // are accepted: they describe the range (stale_tree, renames_window_truncated, churn), count
     // what makes no row (coupling_changes), or name languages a kind has no reader for
-    // (unscanned_langs, on every range with Rust, and api-unread), as docs/contracts.md says.
+    // (unscanned_langs, on every range with Rust, api-unread, and coupling_unread_for_lang, whose
+    // imports are not read), as docs/contracts.md says.
     // `ratchet_unread` and `ratchet_cut` limit only the history behind the `ratchet` facet of a
     // row, which makes no row and changes no severity.
     if [
