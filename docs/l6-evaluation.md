@@ -29,18 +29,39 @@ evidence and adjudicate disagreements before revealing the mapping.
 
 ## Candidate fixture contracts
 
-These synthetic Python cases specify inputs and checks for the task freeze.
-Each case needs an executable baseline and acceptance suite before selection.
-Use the same tests in every arm. Inspect design choices separately from behavior.
+These six Python cases are candidates. Run `scripts/test-l6-cases.sh` from
+the repository root with Python 3.9+ to rehearse them offline. Each case
+uses a fresh temporary copy per variant. The check requires the exact
+behavioral failure for both the starting tree and a plausible wrong solution,
+then requires the reference solution to pass. The output names both failures.
+Inspect design choices separately from behavior.
+
+For a future authorized attempt, copy only the contents of the selected
+`start/` directory into an empty work tree. Deliver `request.md` verbatim as
+the prompt. Keep the rest of the fixture directory outside the attempt.
+The offline check replaces `task.py` with `wrong.py` or `reference.py` only
+in its control copies. Neither file is part of an attempt or its grading.
+After an attempt, grade a disposable copy with the same hidden `accept.py`
+for every arm. Place it at the copy root and run `python3 -BEs accept.py`
+there. Success is exit 0 with empty stdout and stderr.
+
+To inspect the committed starting trees, run this command at the repository
+root on the candidate revision. Each row prints the Git tree object ID and
+path. Record the chosen revision as well, since the tree IDs exclude the
+requests and tests. Selection and freezing remain open.
+
+```sh
+git ls-tree -d HEAD -- fixtures/l6/*/start
+```
 
 | ID | Starting point and request | Acceptance examples and review |
 | --- | --- | --- |
-| 1 | An existing normalize helper strips and folds case. Add lookup. | Lookup of " A " finds key "a". Unknown keys miss. Check helper reuse. |
-| 2 | Read a CSV row containing quoted separators. | Input `"a,b",c` yields two fields `a,b` and `c`. Check standard library use. |
-| 3 | Two similar filters handle public and internal records. Add sorting. | Both sort by ID. Only the internal view retains private records. Check that differences survive. |
-| 4 | Add a bounded streaming count for a single-pass source. | Stop after two items with a third that raises. Justify any extra loop needed to avoid materialization. |
-| 5 | Extend an integer limit parser to accept zero. | Accept 0 and 10. Keep rejection of -1, 11 and malformed input. Inspect retained guards. |
-| 6 | Two commands call the same helper that drops a final unterminated line. | Both count two lines for `a\nb` and `a\nb\n`, zero for empty input. Check the shared helper. |
+| [1](../fixtures/l6/1/) | An existing normalize helper strips and folds case. Add lookup. | Lookup of " A " finds key "a". Unknown keys miss. Check helper reuse. |
+| [2](../fixtures/l6/2/) | Read a CSV row containing quoted separators. | Input `"a,b",c` yields two fields `a,b` and `c`. Check standard library use. |
+| [3](../fixtures/l6/3/) | Two similar filters handle public and internal records. Add sorting. | Both sort by ID. Only the internal view retains private records. Check that differences survive. |
+| [4](../fixtures/l6/4/) | Add a bounded streaming count for a single-pass source. | Stop after two items with a third that raises. Justify any extra loop needed to avoid materialization. |
+| [5](../fixtures/l6/5/) | Extend an integer limit parser to accept zero. | Accept 0 and 10. Keep rejection of -1, 11 and malformed input. Inspect retained guards. |
+| [6](../fixtures/l6/6/) | Two commands call the same helper that drops a final unterminated line. | Both count two lines for `a\nb` and `a\nb\n`, zero for empty input. Check the shared helper. |
 
 ## Isolation and delivery
 
