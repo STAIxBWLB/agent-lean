@@ -81,11 +81,12 @@ remains a lower bound on actual callers.
 On `symbol-not-found`, `callers` and `callees` report a lower bound on call
 sites by name in the files read. For a qualified query this counts the member
 name across receivers. It does not establish which definition a call targets.
-For `callees --in` the search covers only the selected file. When time permits,
-the diagnostic suggests up to five distinct defined names within two character
-edits, ordered by distance then spelling. Suggestions use names of at most
-64 UTF-8 bytes. These stderr hints are for people and are outside the JSON
-contract. The reason and exit status (3) stay unchanged.
+For `callees --in` the search covers only the selected file. Suggestions
+have a 500 ms budget. On timeout only the count is shown. One-character queries get no
+suggestions, two to four characters allow one edit, and longer queries allow
+two. Up to five distinct defined names of at most 64 UTF-8 bytes are shown
+in order of edit distance then spelling. These stderr hints are for people
+and are outside the JSON contract. The reason and exit status (3) stay unchanged.
 
 `Owner.name`, `Owner::name` and `Owner#name` select the same single owner.
 `query.arg` keeps the input spelling. A leading `r#` belongs to a Rust raw

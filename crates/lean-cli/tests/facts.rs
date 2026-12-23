@@ -1065,11 +1065,14 @@ fn many_files_give_one_order() {
 fn symbol_miss_diagnostics() {
     let d = Dir::repo("miss-hint");
     d.write("defs.py", "def render(): pass\ndef lender(): pass\ndef tender(): pass\ndef sender(): pass\ndef vendor(): pass\ndef sender2(): pass\ndef vendor2(): pass\n");
-    d.write("other.py", "def sender(): pass\nexternal()\n");
+    d.write(
+        "other.py",
+        "def y(): pass\ndef sender(): pass\nexternal()\n",
+    );
     d.write("use.py", "external(); obj.external()\n");
     let head = d.commit();
     for verb in ["callers", "callees"] {
-        for (name, count) in [("vender", 0), ("external", 3), ("nowhere", 0)] {
+        for (name, count) in [("vender", 0), ("external", 3), ("nowhere", 0), ("x", 0)] {
             let disk = alean(&d.0, &[verb, name]);
             let rev = alean(&d.0, &[verb, name, "--rev", "HEAD"]);
             // Complete 0.6.0 miss, including field order and final newline.
