@@ -1,6 +1,10 @@
-//! Read a directory directly, including untracked test helpers.
+//! Read a directory from disk, including untracked test helpers. In a git work tree, git says
+//! which files are ignored; those are left out (#95).
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -8,7 +12,9 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use lean_code::Lang;
 use lean_code::clones::{Detector, Group, Report};
-use lean_core::MAX_FILE_BYTES;
+use lean_core::delta::local_git;
+use lean_core::{MAX_FILE_BYTES, git_reason, refusal_note};
+use lean_engine::capture::{Limits, Outcome, capture};
 use serde_json::json;
 
 #[derive(Args)]
@@ -34,51 +40,201 @@ struct Scan {
     report: Report,
 }
 
-fn scan(root: &Path) -> Result<Scan, &'static str> {
-    let until = Instant::now() + Duration::from_secs(30);
-    let root: PathBuf = root.components().collect();
-    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return Err("expected a readable directory");
-    }
+/// Most directory entries walked, or listed files looked at.
+const ENTRIES: usize = 200_000;
+/// Most bytes read from `git ls-files`.
+const LIST_BYTES: usize = 64 * 1024 * 1024;
+
+/// Directories never read below the scan root, whether git lists them or not.
+fn left_out(name: &OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(".git" | ".worktrees" | "target" | "node_modules" | ".venv" | "__pycache__")
+    )
+}
+
+/// Every regular file below `root`, relative to it.
+fn walk(root: &Path, until: Instant) -> Result<Vec<PathBuf>, String> {
     let mut pending = vec![PathBuf::new()];
-    let mut sources = Vec::new();
-    let mut scan = Scan::default();
-    let mut budget = 200_000;
+    let mut files = Vec::new();
+    let mut budget = ENTRIES;
     while let Some(dir) = pending.pop() {
         let entries = fs::read_dir(root.join(&dir)).map_err(|_| "cannot read directory")?;
         for entry in entries {
             if budget == 0 || Instant::now() >= until {
-                return Err("truncated");
+                return Err("truncated".into());
             }
             budget -= 1;
             let entry = entry.map_err(|_| "cannot list directory")?;
             let ty = entry.file_type().map_err(|_| "cannot read file type")?;
             let path = dir.join(entry.file_name());
             if ty.is_dir() {
-                if !matches!(
-                    entry.file_name().to_str(),
-                    Some(
-                        ".git" | ".worktrees" | "target" | "node_modules" | ".venv" | "__pycache__"
-                    )
-                ) {
+                if !left_out(&entry.file_name()) {
                     pending.push(path);
                 }
             } else if ty.is_file() {
-                let Some(name) = path.to_str() else {
-                    scan.skipped += 1;
-                    continue;
-                };
-                if let Some(lang) = Lang::of(name) {
-                    sources.push((name.to_owned(), lang));
-                }
+                files.push(path);
             }
+        }
+    }
+    Ok(files)
+}
+
+enum Git {
+    Done(Vec<u8>),
+    /// Exit 1 without a message: the answer "no" of `git check-ignore`.
+    No,
+    /// No git to start, or `root` is in no work tree.
+    Outside,
+}
+
+/// Whether git says that it found no work tree. A repository it found and cannot use, such as a
+/// `.git` file that names a missing directory, is a failure instead.
+fn outside(fatal: &str) -> bool {
+    fatal.starts_with("fatal: not a git repository (or any")
+        || fatal.starts_with("fatal: cannot use bare repository")
+        || fatal == "fatal: this operation must be run in a work tree"
+}
+
+fn git(root: &Path, args: &[&str], until: Instant) -> Result<Git, String> {
+    let mut cmd = local_git(root);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").args(args);
+    let limits = Limits {
+        time: until.saturating_duration_since(Instant::now()),
+        stdout_bytes: LIST_BYTES,
+        stderr_bytes: 64 * 1024,
+    };
+    match capture(cmd, limits) {
+        Outcome::Exited {
+            code: Some(0),
+            stdout,
+            ..
+        } => Ok(Git::Done(stdout)),
+        Outcome::Exited { code, stderr, .. } => {
+            let fatal = git_reason(&String::from_utf8_lossy(&stderr));
+            if code == Some(1) && fatal.is_empty() {
+                return Ok(Git::No);
+            }
+            if outside(&fatal) {
+                return Ok(Git::Outside);
+            }
+            if let Some(note) = refusal_note(&fatal) {
+                diag!("alean: {note}");
+            }
+            Err(match fatal.strip_prefix("fatal: ").unwrap_or(&fatal) {
+                "" => "git-failed: no message".into(),
+                why => format!("git-failed: {why}"),
+            })
+        }
+        Outcome::Timeout | Outcome::TooLarge => Err("truncated".into()),
+        Outcome::SpawnFailed(e) if e == io::ErrorKind::NotFound.to_string() => Ok(Git::Outside),
+        Outcome::SpawnFailed(e) => Err(format!("git-failed: cannot start git: {e}")),
+    }
+}
+
+/// The regular files below `root` that git tracks or does not ignore, relative to it. `None`
+/// where the directory is walked: without git, outside a work tree, or if `root` is ignored.
+fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
+    // --no-index: a tracked file in an ignored directory does not change that it is ignored.
+    match git(root, &["check-ignore", "-q", "--no-index", "."], until)? {
+        Git::No => {}
+        Git::Done(_) | Git::Outside => return Ok(None),
+    }
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    let list = match git(root, &args, until)? {
+        Git::Done(list) => list,
+        Git::Outside => return Ok(None),
+        Git::No => return Err("git-failed: no message".into()),
+    };
+    let mut files = Vec::new();
+    let mut plain = HashMap::new();
+    let mut budget = ENTRIES;
+    for path in list.split(|b| *b == 0) {
+        // A trailing slash marks a repository inside this one that is no submodule.
+        if path.is_empty() || path.ends_with(b"/") {
+            continue;
+        }
+        let path = Path::new(OsStr::from_bytes(path));
+        let dir = path.parent().unwrap_or(Path::new(""));
+        if dir.iter().any(left_out) {
+            continue;
+        }
+        if budget == 0 || Instant::now() >= until {
+            return Err("truncated".into());
+        }
+        budget -= 1;
+        // Not read: a link, a submodule, a tracked file that is gone, or one behind a link.
+        if plain_dir(root, dir, &mut plain)? && kind(&root.join(path))?.is_some_and(|t| t.is_file())
+        {
+            files.push(path.to_owned());
+        }
+    }
+    files.dedup(); // an unmerged path is listed once per stage
+    Ok(Some(files))
+}
+
+/// The type of an entry itself, a link not followed. `None`: there is none.
+fn kind(path: &Path) -> Result<Option<fs::FileType>, String> {
+    match path.symlink_metadata() {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(_) => Err("cannot inspect source".into()),
+    }
+}
+
+/// Whether every part of `dir` below `root` is a directory and no link.
+fn plain_dir(root: &Path, dir: &Path, seen: &mut HashMap<PathBuf, bool>) -> Result<bool, String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(true);
+    }
+    if let Some(&known) = seen.get(dir) {
+        return Ok(known);
+    }
+    let plain = plain_dir(root, dir.parent().unwrap_or(Path::new("")), seen)?
+        && kind(&root.join(dir))?.is_some_and(|t| t.is_dir());
+    seen.insert(dir.to_owned(), plain);
+    Ok(plain)
+}
+
+fn scan(root: &Path) -> Result<Scan, String> {
+    let until = Instant::now() + Duration::from_secs(30);
+    let root: PathBuf = root.components().collect();
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("expected a readable directory".into());
+    }
+    let files = match listed(&root, until)? {
+        Some(files) => files,
+        None => walk(&root, until)?,
+    };
+    let mut sources = Vec::new();
+    let mut scan = Scan::default();
+    for path in files {
+        let Some(name) = path.to_str() else {
+            scan.skipped += 1;
+            continue;
+        };
+        if let Some(lang) = Lang::of(name) {
+            sources.push((name.to_owned(), lang));
         }
     }
     sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut detector = Detector::default();
     for (name, lang) in sources {
         if Instant::now() >= until {
-            return Err("truncated");
+            return Err("truncated".into());
         }
         let path = root.join(&name);
         let meta = path
@@ -90,7 +246,9 @@ fn scan(root: &Path) -> Result<Scan, &'static str> {
         }
         let src = match fs::read_to_string(path) {
             Ok(s) if !s.contains(char::from(0)) => s,
-            Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err("cannot read source"),
+            Err(e) if e.kind() != io::ErrorKind::InvalidData => {
+                return Err("cannot read source".into());
+            }
             _ => {
                 scan.skipped += 1;
                 continue;
@@ -265,8 +423,45 @@ pub fn run(args: ClonesArgs, xml: bool) -> ExitCode {
                         "root":args.dir.to_string_lossy()})
                 );
             }
-            diag!("alean: {reason}. Check the directory or narrow the scan.");
+            let next = if reason.starts_with("git-failed") {
+                "Check the repository with git status"
+            } else {
+                "Check the directory or narrow the scan"
+            };
+            diag!("alean: {}. {next}.", printable(&reason));
             ExitCode::from(3)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_deadline_covers_the_git_call() {
+        // Never a walk instead: that answer would hold the ignored files.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(listed(root, Instant::now()), Err("truncated".into()));
+    }
+
+    #[test]
+    fn only_a_missing_work_tree_is_outside() {
+        for fatal in [
+            "fatal: not a git repository (or any of the parent directories): .git",
+            "fatal: not a git repository (or any parent up to mount point /mnt)",
+            "fatal: cannot use bare repository '/r.git' (safe.bareRepository is 'explicit')",
+            "fatal: this operation must be run in a work tree",
+        ] {
+            assert!(outside(fatal), "{fatal}");
+        }
+        for fatal in [
+            "",
+            "fatal: not a git repository: /gone/worktrees/x",
+            "fatal: detected dubious ownership in repository at '/r'",
+            "fatal: index file corrupt",
+        ] {
+            assert!(!outside(fatal), "{fatal}");
         }
     }
 }

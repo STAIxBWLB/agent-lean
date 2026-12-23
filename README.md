@@ -146,9 +146,12 @@ alean clones                         # search the current directory
 ```
 
 `test` is a directory. Use `tests` or another path if that is where the code
-lives. Both forms read the directory on disk, including untracked files. They
-need neither Git nor ripwire. Paths in the result are relative to that directory,
-with one-based lines. Use `--offset N` to skip groups. The default page and
+lives. Both forms read the directory on disk, including untracked files. In a
+Git work tree they leave out what the repository's ignore rules name; your
+global ignore file does not count. Name an ignored directory to scan it
+anyway. They need neither Git nor ripwire: outside a work tree, or without
+Git, ignored files are read too. Paths in the result are relative to that
+directory, with one-based lines. Use `--offset N` to skip groups. The default page and
 `--limit 0` show up to 80 groups. Totals cover the full scan.
 
 The detector reads named functions and methods in the same languages as
@@ -177,13 +180,14 @@ its idiom and exemption labels, use `alean rw test --clones` with the engine.
 
 The root must be a directory. Its parent path resolves normally. The scan
 rejects a symlink as the root and skips links inside it, along with directories named `.git`, `.worktrees`, `target`,
-`node_modules`, `.venv` and `__pycache__`. The `skipped` count includes invalid
+`node_modules`, `.venv` and `__pycache__`. In a Git work tree it also leaves out
+submodules and other repositories inside it. The `skipped` count includes invalid
 UTF-8 paths and supported files that contain a NUL, exceed 8 MiB or are not
 UTF-8. Counts are lower bounds. `capped` describes paging, while
 `type3_capped` means comparison work or the 10,000-pair limit cut the near
 search short. Narrow the directory in that case. Exact groups are still shown.
-A missing directory, read failure, parser limit or exhausted input budget
-(30 seconds, 200,000 directory entries or 4 million tokens) gives exit 3 and
+A missing directory, read failure, Git failure, parser limit or exhausted input
+budget (30 seconds, 200,000 entries or 4 million tokens) gives exit 3 and
 `unknown` in JSON. Both JSON answers include the requested `root`. A write
 failure also gives exit 3. Exit 0 includes scans with no matches. Invalid
 arguments give exit 2.

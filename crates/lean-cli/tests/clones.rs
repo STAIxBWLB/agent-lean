@@ -1,8 +1,11 @@
-//! Exercise both clone views in a plain directory with no Git or engine on PATH.
+//! Exercise both clone views in a plain directory with no Git or engine on PATH, and what is
+//! read in a git work tree (#95).
 mod common;
 
 use serde_json::Value;
 use std::{fs, os::unix::fs::symlink, path::PathBuf, process::Output};
+
+use common::{git_only_path, git_path};
 
 struct Dir(PathBuf);
 
@@ -24,6 +27,41 @@ impl Dir {
             .unwrap();
         assert_eq!(out.status.code(), Some(code), "{out:?}");
         out
+    }
+
+    /// Runs git in `dir` below the fixture.
+    fn git(&self, dir: &str, args: &[&str]) {
+        let out = common::command(git_path())
+            .arg("-C")
+            .arg(self.0.join(dir))
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    /// Writes a file with one function body, the same in every file.
+    fn copy(&self, path: &str) {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("function f(x) {{ {} }}", "ping(1);".repeat(12)),
+        )
+        .unwrap();
+    }
+
+    /// `clones dir --json` with git, and nothing else, on PATH.
+    fn clones(&self, dir: &str, code: i32) -> Value {
+        let out = common::command(env!("CARGO_BIN_EXE_alean"))
+            .current_dir(&self.0)
+            .env("PATH", git_only_path())
+            .args(["clones", dir, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 
     fn json(&self) -> Value {
@@ -275,4 +313,167 @@ fn declaration_comments_and_literal_values_do_not_change_groups() {
     assert_eq!(r["type2"], 2);
     assert_eq!(r["groups"][1]["tokens"], 40);
     d.run(&["--json", "--clones"], 2);
+}
+
+/// The files of the one group a report has.
+fn members(report: &Value) -> Vec<&str> {
+    assert_eq!(report["total"], 1, "{report}");
+    let members = report["groups"][0]["members"].as_array().unwrap();
+    assert_eq!(report["files"], members.len());
+    members
+        .iter()
+        .map(|m| m["path"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_work_tree_is_read_without_what_git_ignores() {
+    let d = Dir::new("ignored");
+    d.git("", &["init", "-q"]);
+    fs::write(d.0.join(".gitignore"), "/copies/\n*.gen.ts\n").unwrap();
+    d.copy("tracked.ts");
+    d.git("", &["add", "."]);
+    // Names that git quotes without -z.
+    d.copy("test/new \"file\"\n\u{e9}.ts");
+    d.copy("copies/checkout/a.ts");
+    d.copy("b.gen.ts");
+    let report = d.clones(".", 0);
+    assert_eq!(
+        members(&report),
+        ["test/new \"file\"\n\u{e9}.ts", "tracked.ts"]
+    );
+    assert_eq!(report["skipped"], 0);
+
+    // Without git the same tree is walked.
+    let out = d.run(&["clones", ".", "--json"], 0).stdout;
+    let walked: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        members(&walked),
+        [
+            "b.gen.ts",
+            "copies/checkout/a.ts",
+            "test/new \"file\"\n\u{e9}.ts",
+            "tracked.ts"
+        ]
+    );
+    // Outside a work tree too. The ignored target directory of this repository is around it.
+    fs::remove_dir_all(d.0.join(".git")).unwrap();
+    assert_eq!(d.clones(".", 0), walked);
+}
+
+#[test]
+fn a_named_ignored_directory_is_walked() {
+    let d = Dir::new("named");
+    d.git("", &["init", "-q"]);
+    fs::write(d.0.join(".gitignore"), "/copies/\n").unwrap();
+    d.copy("copies/deep/a.ts");
+    d.copy("copies/deep/b.ts");
+    assert_eq!(members(&d.clones("copies", 0)), ["deep/a.ts", "deep/b.ts"]);
+    assert_eq!(members(&d.clones("copies/deep", 0)), ["a.ts", "b.ts"]);
+    // A tracked file there does not hide the others.
+    d.git("", &["add", "-f", "copies/deep/a.ts"]);
+    assert_eq!(members(&d.clones("copies", 0)), ["deep/a.ts", "deep/b.ts"]);
+}
+
+#[test]
+fn a_directory_below_the_root_gives_paths_relative_to_it() {
+    let d = Dir::new("below");
+    d.git("", &["init", "-q"]);
+    fs::write(d.0.join(".gitignore"), "*.gen.ts\n").unwrap();
+    d.copy("outside.ts");
+    d.copy("target/src/a.ts");
+    d.copy("target/src/in/b.ts");
+    d.copy("target/src/in/c.gen.ts");
+    d.git("", &["add", "target/src/a.ts"]);
+    // A fixed name above the directory does not count.
+    assert_eq!(members(&d.clones("target/src", 0)), ["a.ts", "in/b.ts"]);
+}
+
+#[test]
+fn links_submodules_missing_files_and_fixed_names_are_not_read() {
+    let d = Dir::new("special");
+    d.git("", &["init", "-q"]);
+    for path in ["a.ts", "b.ts", "gone.ts", "moved/c.ts", "target/d.ts"] {
+        d.copy(path);
+    }
+    symlink("a.ts", d.0.join("link.ts")).unwrap();
+    // One repository recorded as a submodule, one that is only there.
+    for (dir, file) in [("sub", "sub/e.ts"), ("nested", "nested/f.ts")] {
+        d.copy(file);
+        d.git(dir, &["init", "-q"]);
+        d.git(dir, &["add", "."]);
+        d.git(dir, &["commit", "-qm", "x"]);
+    }
+    let tracked = ["a.ts", "gone.ts", "moved", "target", "link.ts", "sub"];
+    d.git("", &[&["add"][..], &tracked].concat());
+    fs::remove_file(d.0.join("gone.ts")).unwrap();
+    // The parent of a tracked file is now a link to a directory that has the file.
+    fs::rename(d.0.join("moved"), d.0.join("target/moved")).unwrap();
+    symlink("target/moved", d.0.join("moved")).unwrap();
+    let report = d.clones(".", 0);
+    assert_eq!(members(&report), ["a.ts", "b.ts"]);
+    assert_eq!(report["skipped"], 0);
+    // Named, a submodule is a work tree of its own.
+    assert_eq!(d.clones("sub", 0)["files"], 1);
+}
+
+#[test]
+fn an_unmerged_file_is_read_once() {
+    let d = Dir::new("unmerged");
+    d.git("", &["init", "-q"]);
+    d.git("", &["commit", "-qm", "base", "--allow-empty"]);
+    d.git("", &["checkout", "-qb", "one"]);
+    d.copy("a.ts");
+    d.git("", &["add", "a.ts"]);
+    d.git("", &["commit", "-qm", "one"]);
+    d.git("", &["checkout", "-q", "-b", "two", "HEAD~"]);
+    fs::write(d.0.join("a.ts"), "function g() {}").unwrap();
+    d.git("", &["add", "a.ts"]);
+    d.git("", &["commit", "-qm", "two"]);
+    let merge = common::command(git_path())
+        .current_dir(&d.0)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["merge", "-q", "one"])
+        .output()
+        .unwrap();
+    assert_eq!(merge.status.code(), Some(1), "{merge:?}");
+    assert_eq!(d.clones(".", 0)["files"], 1);
+}
+
+#[test]
+fn a_git_that_fails_is_unknown_and_never_a_walk() {
+    let d = Dir::new("failing");
+    d.git("", &["init", "-q"]);
+    d.copy("a.ts");
+    fs::write(d.0.join(".git/index"), "no index").unwrap();
+    // A repository that is named and gone, as after `git worktree prune`.
+    d.copy("test/b.ts");
+    fs::write(d.0.join("test/.git"), "gitdir: /nonexistent/worktrees/x\n").unwrap();
+    for dir in [".", "test"] {
+        let report = d.clones(dir, 3);
+        assert_eq!(report["status"], "unknown");
+        assert_eq!(report["root"], dir);
+        let reason = report["reason"].as_str().unwrap();
+        assert!(reason.starts_with("git-failed: "), "{reason}");
+        assert_eq!(report.as_object().unwrap().len(), 5, "{report}");
+    }
+}
+
+#[test]
+fn the_ignore_file_of_the_user_does_not_count() {
+    let d = Dir::new("user");
+    d.git("", &["init", "-q"]);
+    d.copy("a.ts");
+    fs::create_dir_all(d.0.join("home/.config/git")).unwrap();
+    fs::write(d.0.join("home/.config/git/ignore"), "*.ts\n").unwrap();
+    let out = common::command(env!("CARGO_BIN_EXE_alean"))
+        .current_dir(&d.0)
+        .env("PATH", git_only_path())
+        .env("HOME", d.0.join("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["clones", "--json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["files"], 1, "{report}");
 }
