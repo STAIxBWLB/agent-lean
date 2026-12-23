@@ -416,3 +416,130 @@ fn debt_age_in_a_partial_clone_does_not_fetch() {
     );
     assert!(!present(&old), "the old blob was fetched");
 }
+
+#[test]
+fn an_unrelated_trust_entry_keeps_other_sources_out() {
+    let (d, range) = fixture("refused");
+    let home = Dir::new("refused-home");
+    let trusted = home.0.join("trusted");
+    fs::write(&trusted, format!("[safe]\n directory = {}\n", quoted(&d.0))).unwrap();
+    if !ownership_testable(&d.0, trusted.to_str().unwrap()) {
+        return;
+    }
+    let refused = |settings: &[(&str, &str)]| {
+        let mut env = vec![OTHER, ("ALEAN_SAFE_DIRECTORY", home.0.to_str().unwrap())];
+        env.extend_from_slice(settings);
+        for (code, _, v) in runs(&d.0, &range, &env) {
+            assert_eq!(code, Some(3), "{env:?}: {v}");
+            assert_eq!(v["status"], "unknown", "{v}");
+            assert_dubious(&v);
+        }
+    };
+    let conditional = home.0.join("conditional");
+    fs::write(
+        &conditional,
+        format!(
+            "[includeIf \"gitdir:**/.git\"]\n path = {}\n",
+            quoted(&trusted)
+        ),
+    )
+    .unwrap();
+    let global = conditional.to_str().unwrap();
+    assert_eq!(
+        git(
+            &d.0,
+            &[
+                "config",
+                "--file",
+                global,
+                "--includes",
+                "--get",
+                "safe.directory"
+            ]
+        ),
+        d.0.to_str().unwrap()
+    );
+    refused(&[("GIT_CONFIG_GLOBAL", global)]);
+
+    let system = home.0.join("system");
+    fs::write(&system, "[safe]\n directory = *\n").unwrap();
+    let skipped = unreadable(&home.0, "skipped").unwrap_or_else(|| home.0.join("missing"));
+    refused(&[
+        ("GIT_CONFIG_SYSTEM", system.to_str().unwrap()),
+        ("GIT_CONFIG_NOSYSTEM", "0"),
+        ("GIT_CONFIG_GLOBAL", skipped.to_str().unwrap()),
+    ]);
+
+    git(&d.0, &["config", "--local", "safe.directory", "*"]);
+    refused(&[]);
+}
+
+#[test]
+fn a_later_git_that_cannot_start_keeps_its_reason() {
+    let (d, range) = fixture("spawn");
+    let bin = Dir::new("git");
+    let wrapper = bin.0.join("git");
+    // Let N calls succeed, then leave a non-executable git on PATH for the next call.
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+n=0
+if test -f "$0.count"; then read -r n < "$0.count"; fi
+n=$((n+1))
+echo "$n" > "$0.count"
+if test "$n" = "$ALLOW"; then /bin/chmod 600 "$0"; fi
+exec "$REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    let real = common::git_path();
+    let context = [
+        "facts",
+        "pr-context",
+        "HEAD~1",
+        "--rev",
+        "HEAD",
+        "--changed-lines",
+    ];
+    for (args, allow) in [
+        (&["debt", "--json", "--age"][..], 4),
+        (&["delta", &range, "--json"], 2),
+        (&["facts", "--rev", "HEAD", "at", "a.rs:2"], 3),
+        (&context, 8),
+    ] {
+        for n in 0..=allow {
+            fs::write(bin.0.join("git.count"), "0\n").unwrap();
+            fs::set_permissions(
+                &wrapper,
+                fs::Permissions::from_mode(if n == 0 { 0o600 } else { 0o755 }),
+            )
+            .unwrap();
+            let out = alean(
+                &d.0,
+                args,
+                &[
+                    ("PATH", bin.0.to_str().unwrap()),
+                    ("REAL_GIT", real.to_str().unwrap()),
+                    ("ALLOW", &n.to_string()),
+                ],
+            );
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let reason = if args[0] == "debt" && n >= 3 {
+                // A failed age lookup leaves the marker ledger available.
+                assert_eq!(out.status.code(), Some(0), "{v}");
+                &v["age_unknown"][0]["reason"]
+            } else {
+                assert_eq!(out.status.code(), Some(3), "{args:?} after {n}: {v}");
+                assert_eq!(v["status"], "unknown", "{v}");
+                &v["reason"]
+            };
+            assert!(
+                reason
+                    .as_str()
+                    .unwrap()
+                    .starts_with("git-failed: cannot start git: "),
+                "{args:?} after {n}: {v}"
+            );
+        }
+    }
+}

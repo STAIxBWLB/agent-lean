@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use lean_code::{Def, FILE_SCOPE, File, Lang, read};
-use lean_core::delta::{Isolated, is_blob_mode, is_object_id, local_git, read_blobs};
+use lean_core::delta::{GitError, Isolated, is_blob_mode, is_object_id, local_git, read_blobs};
 use lean_core::{MAX_FILE_BYTES, git_reason, not_a_work_tree, refusal_note};
 use serde::Serialize;
 
@@ -377,8 +377,31 @@ fn finish(mut f: Facts, mut answered: Result<Vec<Symbol>, String>, until: Instan
 const TRUNCATED: &str = "truncated";
 const NOT_FOUND: &str = "symbol-not-found";
 
-fn git_failed(stderr: &str) -> String {
-    let line = git_reason(stderr);
+// lean.facts/v1 includes missing git under git-failed.
+fn spawn_reason(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "git-failed: git not found".into()
+    } else {
+        lean_core::spawn_failure(&e)
+    }
+}
+
+fn diff_error(error: GitError) -> String {
+    match error {
+        GitError::Spawn(e) => spawn_reason(e),
+        GitError::Failed(_) => DIFF_FAILED.into(),
+    }
+}
+
+fn git_failed(error: GitError) -> String {
+    let stderr = match error {
+        GitError::Spawn(e) => return spawn_reason(e),
+        GitError::Failed(stderr) => stderr,
+    };
+    if not_a_work_tree(&stderr) {
+        return "not-a-git-work-tree".into();
+    }
+    let line = git_reason(&stderr);
     if let Some(note) = refusal_note(&line) {
         diag!("alean: {note}");
     }
@@ -389,23 +412,18 @@ fn git_failed(stderr: &str) -> String {
 }
 
 /// git in the user's repository. It may not take the index lock to store refreshed file times.
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let out = local_git(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args(args)
         .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "git-failed: git not found".to_string(),
-            _ => format!("git-failed: cannot start git: {e}"),
-        })?;
+        .map_err(GitError::Spawn)?;
     if out.status.success() {
         return Ok(out.stdout);
     }
-    let err = String::from_utf8_lossy(&out.stderr);
-    if not_a_work_tree(&err) {
-        return Err("not-a-git-work-tree".into());
-    }
-    Err(git_failed(&err))
+    Err(GitError::Failed(
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
 }
 
 /// The output without git's line end only: a path may end in whitespace.
@@ -416,11 +434,25 @@ fn line(out: &[u8]) -> &[u8] {
 fn commit(root: &Path, rev: &str) -> Result<String, String> {
     let spec = format!("{rev}^{{commit}}");
     let args = ["rev-parse", "--verify", "-q", "--end-of-options", &spec];
-    git(root, &args)
-        .ok()
-        .map(|id| String::from_utf8_lossy(line(&id)).into_owned())
-        .filter(|id| is_object_id(id))
-        .ok_or_else(|| format!("git-failed: {rev} is not a commit"))
+    object_id(root, &args, || format!("git-failed: {rev} is not a commit"))
+}
+
+fn object_id(
+    root: &Path,
+    args: &[&str],
+    failure: impl FnOnce() -> String,
+) -> Result<String, String> {
+    match git(root, args) {
+        Err(GitError::Spawn(e)) => return Err(spawn_reason(e)),
+        Ok(out) => {
+            let id = String::from_utf8_lossy(line(&out));
+            if is_object_id(&id) {
+                return Ok(id.into_owned());
+            }
+        }
+        Err(GitError::Failed(_)) => {}
+    }
+    Err(failure())
 }
 
 /// Where the source comes from: the files on disk, or the blobs of one commit.
@@ -468,7 +500,8 @@ impl Tree {
                 "--git-path",
                 "objects",
             ],
-        )?;
+        )
+        .map_err(git_failed)?;
         let at = out.iter().position(|b| *b == b'\n');
         let (format, objects) = out.split_at(at.ok_or("git-failed: no object format")?);
         let objects = Path::new(OsStr::from_bytes(line(&objects[1..])));
@@ -490,7 +523,7 @@ impl Tree {
         let mut sources = Vec::new();
         match self {
             Tree::Disk => {
-                let list = git(root, &["ls-files", "-z"])?;
+                let list = git(root, &["ls-files", "-z"]).map_err(git_failed)?;
                 let mut paths: Vec<_> = list.split(|b| *b == 0).filter(|p| wanted(p)).collect();
                 paths.dedup(); // unmerged paths appear once per stage
                 for result in each(&paths, until, |p| {
@@ -506,7 +539,7 @@ impl Tree {
             Tree::Commit { id, git } => {
                 let list = git
                     .run(&["ls-tree", "-r", "-z", "--full-tree", id])
-                    .map_err(|e| git_failed(&e))?;
+                    .map_err(git_failed)?;
                 let mut files = Vec::new();
                 for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
                     let tab = entry.iter().position(|b| *b == b'\t');
@@ -537,7 +570,7 @@ impl Tree {
                 }
                 let ids = files.iter().map(|f| f.2.to_owned()).collect();
                 let blobs: HashMap<_, _> = read_blobs(git, &ids, Some(until))
-                    .map_err(|e| git_failed(&e))?
+                    .map_err(git_failed)?
                     .into_iter()
                     .map(|(id, b)| {
                         (
@@ -563,7 +596,7 @@ impl Tree {
     }
 
     /// NUL-delimited paths or raw records, with the query's rename policy.
-    fn changed(&self, root: &Path, base: &str, options: &[&str]) -> Result<Vec<u8>, String> {
+    fn changed(&self, root: &Path, base: &str, options: &[&str]) -> Result<Vec<u8>, GitError> {
         let mut args = vec![
             "diff",
             "-z",
@@ -580,7 +613,7 @@ impl Tree {
             }
             Tree::Commit { id, git } => {
                 args.extend([id, "--"]);
-                git.run(&args).map_err(|e| git_failed(&e))
+                git.run(&args)
             }
         }
     }
@@ -602,11 +635,11 @@ impl Tree {
                 base,
                 &["--raw", "--no-abbrev", "-M100%", "--diff-filter=AMT"],
             )
-            .map_err(|_| DIFF_FAILED)?;
+            .map_err(diff_error)?;
         let mut skipped = Skipped::default();
         let files = head_files(&raw, &mut skipped)?;
         let ids = files.iter().map(|f| f.new.to_string()).collect();
-        let blobs = read_blobs(git, &ids, Some(until)).map_err(|_| DIFF_FAILED)?;
+        let blobs = read_blobs(git, &ids, Some(until)).map_err(diff_error)?;
         let old_sizes = old_blob_sizes(git, base, &files, until)?;
         let mut rows = BTreeMap::new();
         for HeadFile {
@@ -636,7 +669,7 @@ impl Tree {
                     let size = match old_sizes.get(id) {
                         Some(&size) => size,
                         None => {
-                            let out = git.run(&["cat-file", "-s", id]).map_err(|_| DIFF_FAILED)?;
+                            let out = git.run(&["cat-file", "-s", id]).map_err(diff_error)?;
                             std::str::from_utf8(line(&out))
                                 .ok()
                                 .and_then(|s| s.parse().ok())
@@ -660,7 +693,7 @@ impl Tree {
                             new,
                             "--",
                         ])
-                        .map_err(|_| DIFF_FAILED)?;
+                        .map_err(diff_error)?;
                     head_ranges(&patch, lines)?
                 }
             };
@@ -734,8 +767,10 @@ fn old_blob_sizes(
         args.extend_from_slice(batch);
         // Global pathspec settings can conflict with literal matching. Any uncached
         // size is checked by object id before diffing, independent of the file name.
-        let Ok(list) = git.run(&args) else {
-            break;
+        let list = match git.run(&args) {
+            Ok(list) => list,
+            Err(GitError::Failed(_)) => break,
+            Err(GitError::Spawn(e)) => return Err(spawn_reason(e)),
         };
         for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let tab = entry.iter().position(|b| *b == b'\t').ok_or(DIFF_FAILED)?;
@@ -1084,7 +1119,7 @@ fn answer(
         "--revs-only",
         "HEAD^{commit}",
     ];
-    let out = git(dir, &args)?;
+    let out = git(dir, &args).map_err(git_failed)?;
     let top = line(&out);
     let cut = top.iter().rposition(|b| *b == b'\n');
     let (top, head) = cut
@@ -1121,14 +1156,10 @@ fn answer(
                 .head
                 .as_deref()
                 .ok_or("git-failed: HEAD is not a commit")?;
-            let fork = git(root, &["merge-base", &commit(root, base)?, head])
-                .ok()
-                .map(|id| String::from_utf8_lossy(self::line(&id)).into_owned())
-                .filter(|id| is_object_id(id))
-                .ok_or_else(|| {
-                    let head = rev.unwrap_or("HEAD");
-                    format!("git-failed: no merge base of {base} and {head}")
-                })?;
+            let fork = object_id(root, &["merge-base", &commit(root, base)?, head], || {
+                let head = rev.unwrap_or("HEAD");
+                format!("git-failed: no merge base of {base} and {head}")
+            })?;
             if *changed_lines {
                 let (spans, skipped) = tree.changed_lines(root, &fork, until)?;
                 f.base = Some(fork);
@@ -1136,7 +1167,9 @@ fn answer(
                 f.skipped = Some(skipped);
                 return Ok(spans);
             }
-            let out = tree.changed(root, &fork, &["--name-only", "--no-renames"])?;
+            let out = tree
+                .changed(root, &fork, &["--name-only", "--no-renames"])
+                .map_err(git_failed)?;
             let changed = out.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
             f.base = Some(fork);
             let sources = tree.sources(root, Some(&changed), until, &mut Skipped::default())?;

@@ -224,8 +224,13 @@ each absolute path, or `*` for every repository, becomes a `safe.directory` entr
 of git's command-line configuration (a relative or empty entry is left out), and the
 variable itself does not pass on to git. A list too large for the system's limit on
 the environment leaves git unstarted: the reason is `git-failed: cannot start git:`
-with the system's error. git honors the entries from 2.38; on 2.35.2 to 2.37 the repository stays refused. From git
-2.38 a bare repository is used only when named (`safe.bareRepository=explicit`),
+with the system's error. Git honors the entries from 2.38. On 2.35.2 to 2.37
+the repository stays refused. Use the physical work tree root as shown by
+`git rev-parse --show-toplevel`, without a trailing slash.
+Git 2.38 through 2.46 compares the spelling, so a
+symlink component or trailing slash can cause a refusal. From Git 2.46,
+a trailing `/*` trusts a subtree. From Git 2.38 a bare repository is used
+only when named (`safe.bareRepository=explicit`),
 so discovery never opens one found inside a work tree: run in the work tree, or
 give that to `facts --root`. Since `HOME` points away from the
 user's files, a repository setting that names a file under `~` (such as
