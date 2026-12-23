@@ -7,6 +7,7 @@ unset $git_env GIT_DIR
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 cd "$(dirname "$0")/.."
 scripts/check-versions.sh
+scripts/test-l6.sh
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
