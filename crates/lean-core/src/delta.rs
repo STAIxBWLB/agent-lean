@@ -48,15 +48,34 @@ pub struct Range {
     pub head: String,
 }
 
+/// Check only the range syntax. Git interprets the pattern up to the last
+/// closing brace, so literal braces in the pattern need not balance.
+fn side_ok(mut side: &str) -> bool {
+    while let Some((prefix, search)) = side.rsplit_once("^{/") {
+        let Some((_, suffix)) = search.rsplit_once('}') else {
+            return false;
+        };
+        if suffix.contains("..") {
+            return false;
+        }
+        side = prefix;
+    }
+    !side.contains("..")
+}
+
 /// Parse `A..B`. `A...B` and a value without `..` are refused.
 pub fn parse_range(s: &str) -> Result<Range, String> {
-    if s.contains("...") {
-        return Err("A...B (a symmetric difference) is not supported; give A..B".into());
-    }
-    let Some((a, b)) = s.split_once("..") else {
+    let mut splits = s.match_indices("..").filter_map(|(i, _)| {
+        let (a, b) = (&s[..i], &s[i + 2..]);
+        (side_ok(a) && side_ok(b)).then_some((a, b))
+    });
+    let Some((a, b)) = splits.next() else {
         return Err("expected a range A..B".into());
     };
-    if b.contains("..") {
+    if a.ends_with('.') || b.starts_with('.') {
+        return Err("A...B (a symmetric difference) is not supported; give A..B".into());
+    }
+    if splits.next().is_some() {
         return Err("expected a range A..B".into());
     }
     if a.starts_with(":/") || b.starts_with(":/") {
@@ -896,7 +915,14 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         Err(e) => return empty.unknown(crate::spawn_failure(&e)),
         Ok(r) => r,
     };
-    let text = String::from_utf8_lossy(&parsed);
+    // The root is also passed to quality as a path. A replacement character
+    // could select a different repository or object store.
+    let Ok(text) = std::str::from_utf8(&parsed) else {
+        return empty.unknown(
+            "git-failed: non-UTF-8 repository path, use a UTF-8 work tree and object directory"
+                .into(),
+        );
+    };
     // Records end at LF alone: a path may hold a carriage return, which `lines` would drop.
     let lines: Vec<&str> = match text.strip_suffix('\n') {
         Some(t) => t.split('\n').collect(),

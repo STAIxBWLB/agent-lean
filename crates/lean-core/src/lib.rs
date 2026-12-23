@@ -214,7 +214,8 @@ pub(crate) fn git_notes(stderr: &str) -> Vec<String> {
 }
 
 fn trim_nl(mut v: Vec<u8>) -> Vec<u8> {
-    while v.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+    // Git adds one LF. Any preceding CR or LF belongs to the value.
+    if v.last() == Some(&b'\n') {
         v.pop();
     }
     v
