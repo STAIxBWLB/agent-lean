@@ -49,6 +49,12 @@ enum Verb {
         /// Only definitions in this repository-relative file. Callers can be anywhere.
         #[arg(long = "in", value_name = "FILE", value_parser = parse_file, allow_hyphen_values = true)]
         file: Option<String>,
+        /// Maximum ambiguous rows. Zero keeps only unambiguous callers.
+        #[arg(long, value_name = "N", default_value_t = 100, conflicts_with = "all")]
+        limit: usize,
+        /// Include every ambiguous caller.
+        #[arg(long)]
+        all: bool,
     },
     /// What a symbol calls directly.
     Callees {
@@ -81,6 +87,7 @@ enum Query {
     Callers {
         name: String,
         file: Option<String>,
+        limit: usize,
     },
     Callees {
         name: String,
@@ -97,7 +104,7 @@ impl Query {
     fn view(&self) -> QueryView {
         let (verb, arg, file, scope) = match self {
             Query::At { file, line } => ("at", format!("{file}:{line}"), None, None),
-            Query::Callers { name, file } => ("callers", name.clone(), file.clone(), None),
+            Query::Callers { name, file, .. } => ("callers", name.clone(), file.clone(), None),
             Query::Callees { name, file, .. } => ("callees", name.clone(), file.clone(), None),
             Query::PrContext {
                 base,
@@ -269,6 +276,8 @@ struct Facts {
     symbols: Option<Vec<Symbol>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     omitted: Vec<Omitted>,
+    #[serde(flatten)]
+    overflow: Option<CallerOverflow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     defs: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -281,10 +290,53 @@ struct Facts {
     skipped: Option<Skipped>,
 }
 
+#[derive(Serialize)]
+struct CallerOverflow {
+    total: usize,
+    has_more: bool,
+}
+
+impl Facts {
+    fn limit_callers(&mut self, limit: usize) {
+        let Some(rows) = &mut self.symbols else {
+            return;
+        };
+        let total = rows.len();
+        if total <= limit {
+            return;
+        }
+        // Rows has already merged repeated calls and sorted by path and line.
+        let mut ambiguous = 0;
+        rows.retain(|row| {
+            ambiguous += usize::from(row.ambiguous);
+            !row.ambiguous || ambiguous <= limit
+        });
+        if rows.len() < total {
+            self.overflow = Some(CallerOverflow {
+                total,
+                has_more: true,
+            });
+            diag!(
+                "alean: left out {} ambiguous caller rows. Use --all to see every row.",
+                total - rows.len()
+            );
+        }
+    }
+}
+
 pub fn run(args: FactsArgs) -> ExitCode {
     let query = match args.verb {
         Verb::At { at } => at,
-        Verb::Callers { symbol, file } => Query::Callers { name: symbol, file },
+        Verb::Callers {
+            symbol,
+            file,
+            limit,
+            all,
+        } => Query::Callers {
+            name: symbol,
+            file,
+            limit: if all { usize::MAX } else { limit },
+        },
         Verb::Callees { symbol, file, all } => Query::Callees {
             name: symbol,
             file,
@@ -323,7 +375,11 @@ pub fn run(args: FactsArgs) -> ExitCode {
 fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts {
     let mut f = pending(dir, query);
     let answered = answer(dir, query, rev, until, &mut f);
-    finish(f, answered, until)
+    let mut f = finish(f, answered, until);
+    if let Query::Callers { limit, .. } = query {
+        f.limit_callers(*limit);
+    }
+    f
 }
 
 fn pending(dir: &Path, query: &Query) -> Facts {
@@ -338,6 +394,7 @@ fn pending(dir: &Path, query: &Query) -> Facts {
         engine: concat!("native ", env!("CARGO_PKG_VERSION")),
         symbols: None,
         omitted: Vec::new(),
+        overflow: None,
         defs: None,
         definitions: None,
         floor: None,
@@ -1185,7 +1242,7 @@ fn answer(
                 }
             }
         }
-        Query::Callers { name, file } | Query::Callees { name, file, .. } => {
+        Query::Callers { name, file, .. } | Query::Callees { name, file, .. } => {
             let (owner, name) = qualified(name);
             let lookup = Lookup {
                 owner,
