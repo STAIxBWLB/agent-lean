@@ -898,3 +898,491 @@ fn comments_report_fallback_paths_before_cancelling_marker_texts() {
     );
     assert_eq!(v["markers"]["removed"], serde_json::json!([]));
 }
+
+#[test]
+fn worktree_is_read_only_for_delta_and_both_contexts() {
+    // Include the index, refs, object store and ignored paths, not just git status.
+    fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut result = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                result.extend(snapshot(&path));
+            } else if entry.file_type().unwrap().is_symlink() {
+                result.insert(
+                    path.clone(),
+                    fs::read_link(path)
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes(),
+                );
+            } else {
+                result.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+        result
+    }
+    let d = Dir::new("disk");
+    let r = &d.0;
+    git(r, &["init", "-q"]);
+    write(r, ".gitignore", b"ignored.rs\n");
+    write(r, "old.rs", RENAMED.as_bytes());
+    write(r, "removed.rs", b"fn gone() {}\n");
+    write(r, "edit.rs", b"// ponytail: before\n");
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "base"]);
+    let base = git(r, &["rev-parse", "HEAD"]);
+    git(r, &["mv", "old.rs", "new name.rs"]);
+    fs::remove_file(r.join("removed.rs")).unwrap();
+    write(r, "staged.rs", b"fn stage() {}\n");
+    write(r, "edit.rs", b"// ponytail: staged\n");
+    git(r, &["add", "edit.rs", "staged.rs"]);
+    write(r, "edit.rs", b"// ponytail: disk\n");
+    write(r, "ignored.rs", b"// ponytail: ignored\n");
+    write(r, "새 파일\n.rs", b"// ponytail: new\n");
+    write(r, "package.json", br#"{"dependencies":{"example":"1"}}"#);
+    std::os::unix::fs::symlink("ignored.rs", r.join("link.rs")).unwrap();
+    let before = snapshot(r);
+    let out = alean(r, &["delta", &base, "--worktree", "--json"]);
+    let v = json(&out);
+    assert!(out.status.success(), "{v}");
+    assert_eq!(v["worktree"], true);
+    assert_eq!(v["head"], "WORKTREE");
+    assert_eq!(v["base"], base);
+    assert_eq!(v["quality"]["reason"], "not-computed");
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 7, "{v}");
+    for (path, change) in [
+        ("edit.rs", "modified"),
+        ("new name.rs", "renamed"),
+        ("removed.rs", "deleted"),
+        ("staged.rs", "added"),
+        ("새 파일\n.rs", "added"),
+        ("package.json", "added"),
+        ("link.rs", "added"),
+    ] {
+        assert!(
+            files
+                .iter()
+                .any(|f| f["path"] == path && f["change"] == change),
+            "{v}"
+        );
+    }
+    assert_eq!(v["dependencies"]["added"][0]["name"], "example");
+    assert_eq!(v["markers"]["added"][0]["text"], "disk");
+    assert_eq!(v["markers"]["added"][1]["text"], "new");
+    assert_eq!(v["markers"]["removed"][0]["text"], "before");
+    assert!(snapshot(r) == before);
+    for args in [
+        &["facts", "pr-context", "HEAD"][..],
+        &["facts", "pr-context", "HEAD", "--changed-lines"],
+    ] {
+        let out = alean(r, args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(snapshot(r) == before, "{args:?}");
+    }
+    let bad = alean(r, &["delta", "HEAD", "--worktree", "--quality"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let reason = String::from_utf8_lossy(&bad.stderr);
+    assert!(reason.contains("--worktree") && reason.contains("--quality"));
+    assert_eq!(
+        alean(r, &["delta", "HEAD..HEAD", "--worktree"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(
+        json(&alean(r, &["delta", "HEAD..HEAD", "--json"]))
+            .get("worktree")
+            .is_none()
+    );
+}
+
+fn disk_repo(name: &str) -> Dir {
+    let d = Dir::new(name);
+    git(&d.0, &["init", "-q"]);
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-qm", "base"]);
+    d
+}
+
+fn disk_answers(d: &Dir, env: &[(&str, &Path)]) -> [serde_json::Value; 3] {
+    [
+        &["delta", "HEAD", "--worktree", "--json"][..],
+        &["facts", "pr-context", "HEAD"],
+        &["facts", "pr-context", "HEAD", "--changed-lines"],
+    ]
+    .map(|args| {
+        let out = alean_env(&d.0, args, env);
+        let v = json(&out);
+        assert!(out.status.success(), "{args:?}: {v}");
+        v
+    })
+}
+
+fn assert_clean(d: &Dir) {
+    assert_eq!(git(&d.0, &["status", "--porcelain"]), "");
+    let [delta, plain, lines] = disk_answers(d, &[]);
+    assert_eq!(delta["files"], serde_json::json!([]));
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn disk_respects_checkout_conversions() {
+    for mode in ["attributes", "autocrlf", "input", "filter"] {
+        let d = disk_repo(mode);
+        let r = &d.0;
+        match mode {
+            "attributes" => write(r, ".gitattributes", b"*.rs text eol=crlf\n"),
+            "autocrlf" | "input" => {
+                let value = if mode == "input" { "input" } else { "true" };
+                git(r, &["config", "core.autocrlf", value]);
+            }
+            _ => {
+                write(r, ".gitattributes", b"*.rs filter=example\n");
+                git(r, &["config", "filter.example.clean", "sed s/expanded/a/"]);
+                git(r, &["config", "filter.example.smudge", "sed s/a/expanded/"]);
+            }
+        }
+        git(r, &["add", "."]);
+        git(r, &["commit", "--allow-empty", "-qm", "conversion"]);
+        fs::remove_file(r.join("a.rs")).unwrap();
+        // Do not override the repository's autocrlf setting for checkout or status.
+        let run = |args: &[&str]| {
+            let out = command("git").current_dir(r).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            out.stdout
+        };
+        run(&["checkout", "--", "a.rs"]);
+        assert!(run(&["status", "--porcelain"]).is_empty());
+        let [delta, plain, lines] = disk_answers(&d, &[]);
+        assert_eq!(delta["files"], serde_json::json!([]), "{mode}");
+        assert_eq!(plain["symbols"], serde_json::json!([]));
+        assert_eq!(lines["symbols"], serde_json::json!([]));
+        if mode == "filter" {
+            // Change ctime without changing the content or executable bit.
+            use std::os::unix::fs::PermissionsExt;
+            git(r, &["config", "core.trustctime", "false"]);
+            fs::set_permissions(r.join("a.rs"), fs::Permissions::from_mode(0o600)).unwrap();
+            assert_clean(&d);
+            // Minimal stat comparison ignores inode changes with the same
+            // size and mtime. Keep trustctime off across this replacement.
+            git(r, &["config", "core.checkStat", "minimal"]);
+            let path = r.join("a.rs");
+            let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+            let copy = r.join("copy");
+            fs::copy(&path, &copy).unwrap();
+            fs::File::open(&copy).unwrap().set_modified(mtime).unwrap();
+            fs::rename(copy, path).unwrap();
+            assert_clean(&d);
+            // Change only the timestamp. Even a clean status must not refresh
+            // the index here, or it would conceal the stat mismatch.
+            let path = r.join("a.rs");
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            fs::File::open(&path).unwrap().set_modified(old).unwrap();
+            let index = fs::read(r.join(".git/index")).unwrap();
+            assert!(run(&["--no-optional-locks", "status", "--porcelain"]).is_empty());
+            assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+            let uncertain = || {
+                let index = fs::read(r.join(".git/index")).unwrap();
+                git(r, &["config", "filter.example.clean", "touch ran; cat"]);
+                for args in [
+                    &["delta", "HEAD", "--worktree", "--json"][..],
+                    &["facts", "pr-context", "HEAD"],
+                    &["facts", "pr-context", "HEAD", "--changed-lines"],
+                ] {
+                    let out = alean(r, args);
+                    let v = json(&out);
+                    assert_eq!(out.status.code(), Some(3), "{args:?}: {v}");
+                    assert_eq!(v["status"], "unknown");
+                    let reason = v["reason"].as_str().unwrap();
+                    for expected in [r#"filtered file "a.rs""#, "git status", "git add"] {
+                        assert!(reason.contains(expected), "{reason}");
+                    }
+                    assert!(v.get("symbols").is_none());
+                    if args[0] == "delta" {
+                        assert_eq!(v["files"], serde_json::json!([]));
+                    }
+                }
+                assert_eq!(fs::read(r.join(".git/index")).unwrap(), index);
+                assert!(!r.join("ran").exists());
+                git(r, &["config", "filter.example.clean", "sed s/expanded/a/"]);
+            };
+            uncertain();
+            // Normal status refreshes the unchanged entry. The reader never does.
+            assert_clean(&d);
+            write(r, "a.rs", b"fn expanded() {}\nfn changed() {}\n");
+            uncertain();
+            run(&["add", "--", "a.rs"]);
+            let [delta, plain, lines] = disk_answers(&d, &[]);
+            assert_eq!(delta["files"][0]["added"], 1);
+            assert_eq!(plain["symbols"][0]["name"], "a");
+            assert_eq!(lines["symbols"].as_array().unwrap().len(), 1);
+            assert_eq!(lines["symbols"][0]["name"], "changed");
+            fs::remove_file(path).unwrap();
+            let [delta, _, _] = disk_answers(&d, &[]);
+            assert_eq!(delta["files"][0]["change"], "deleted");
+            assert!(!r.join("ran").exists());
+        } else {
+            let eol = if mode == "input" { "\r\n" } else { "\n" };
+            write(
+                r,
+                "a.rs",
+                format!("fn a() {{}}{eol}fn changed() {{}}{eol}").as_bytes(),
+            );
+            write(r, "new.rs", format!("fn fresh() {{}}{eol}").as_bytes());
+            assert_eq!(run(&["status", "--porcelain"]), b" M a.rs\n?? new.rs\n");
+            let [delta, plain, lines] = disk_answers(&d, &[]);
+            assert_eq!(delta["files"][0]["added"], 1, "{mode}");
+            assert_eq!(delta["files"][0]["removed"], 1);
+            assert_eq!(delta["files"][1]["added"], 1);
+            assert_eq!(plain["symbols"].as_array().unwrap().len(), 3);
+            assert_eq!(lines["symbols"].as_array().unwrap().len(), 2);
+            assert_eq!(lines["symbols"][0]["name"], "changed");
+            assert_eq!(lines["symbols"][1]["name"], "fresh");
+        }
+    }
+}
+
+#[test]
+fn changed_lines_keeps_long_filter_diagnostic_on_stderr() {
+    let d = disk_repo("long-filter");
+    let name = format!("{} name\n.rs", "x".repeat(160));
+    write(&d.0, ".gitattributes", b"*.rs filter=example\n");
+    write(&d.0, &name, b"fn old() {}\n");
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-qm", "long path"]);
+    write(&d.0, &name, b"fn changed() {}\n");
+    let out = alean(&d.0, &["facts", "pr-context", "HEAD", "--changed-lines"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(json(&out)["reason"].as_str().unwrap().len() <= 256);
+    let note = String::from_utf8(out.stderr).unwrap();
+    assert!(note.contains(&format!("{name:?}")), "{note}");
+    assert!(note.contains("git status") && note.contains("git add"));
+}
+
+#[test]
+fn disk_respects_plain_file_symlink_checkout() {
+    let d = disk_repo("plain-link");
+    let r = &d.0;
+    std::os::unix::fs::symlink("a.rs", r.join("link.rs")).unwrap();
+    git(r, &["add", "link.rs"]);
+    git(r, &["commit", "-qm", "link"]);
+    git(r, &["config", "core.symlinks", "false"]);
+    fs::remove_file(r.join("link.rs")).unwrap();
+    git(r, &["checkout", "--", "link.rs"]);
+    assert!(r.join("link.rs").is_file() && !r.join("link.rs").is_symlink());
+    assert_clean(&d);
+    write(r, "link.rs", b"fn not_source() {}\n");
+    assert_eq!(git(r, &["status", "--porcelain"]), "M link.rs");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["change"], "modified");
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"], serde_json::json!([]));
+        assert_eq!(v["skipped"]["unsupported_kind"], 1);
+    }
+}
+
+#[test]
+fn disk_respects_repository_filemode() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = disk_repo("filemode");
+    let path = d.0.join("a.rs");
+    git(&d.0, &["config", "core.fileMode", "false"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_clean(&d);
+
+    git(&d.0, &["config", "core.fileMode", "true"]);
+    assert_eq!(git(&d.0, &["status", "--porcelain"]), "M a.rs");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["change"], "modified");
+    assert_eq!(delta["files"][0]["added"], 0);
+    assert_eq!(plain["symbols"].as_array().unwrap().len(), 2);
+    assert_eq!(lines["symbols"], serde_json::json!([]));
+
+    git(&d.0, &["add", "a.rs"]);
+    git(&d.0, &["commit", "-qm", "executable"]);
+    git(&d.0, &["config", "core.fileMode", "false"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_clean(&d);
+
+    // Reverting only the staged text on disk must recover the executable
+    // HEAD entry even though the filesystem mode says non-executable.
+    write(&d.0, "a.rs", b"fn staged() {}\n");
+    git(&d.0, &["add", "a.rs"]);
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    assert_eq!(git(&d.0, &["status", "--porcelain"]), "MM a.rs");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"], serde_json::json!([]));
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"], serde_json::json!([]));
+    }
+    write(&d.0, "a.rs", b"fn changed() {}\nfn b() {}\n");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["added"], 1);
+    assert_eq!(plain["symbols"].as_array().unwrap().len(), 2);
+    assert_eq!(lines["symbols"][0]["name"], "changed");
+}
+
+#[test]
+fn disk_respects_sparse_and_index_flags() {
+    let d = disk_repo("sparse");
+    let r = &d.0;
+    write(r, "outside/x.rs", b"fn outside() {}\n");
+    write(r, "inside/y.rs", b"fn inside() {}\n");
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "dirs"]);
+    git(r, &["sparse-checkout", "set", "--cone", "inside"]);
+    assert!(!r.join("outside/x.rs").exists());
+    assert_clean(&d);
+    git(r, &["sparse-checkout", "disable"]);
+    git(r, &["update-index", "--skip-worktree", "outside/x.rs"]);
+    git(r, &["update-index", "--assume-unchanged", "a.rs"]);
+    write(r, "a.rs", b"fn assumed() {}\n");
+    write(r, "outside/x.rs", b"fn skipped() {}\n");
+    assert_clean(&d);
+}
+
+#[test]
+fn disk_skips_nested_repositories() {
+    let d = disk_repo("nested");
+    git(&d.0, &["init", "-q", "sub"]);
+    git(&d.0, &["worktree", "add", "-q", "--detach", "linked"]);
+    write(&d.0, "local.rs", b"fn local() {}\n");
+    assert_eq!(
+        git(&d.0, &["status", "--porcelain"]),
+        "?? linked/\n?? local.rs\n?? sub/"
+    );
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"].as_array().unwrap().len(), 1);
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"][0]["name"], "local");
+        assert_eq!(v["skipped"]["unsupported_kind"], 2);
+    }
+}
+
+#[test]
+fn disk_file_replaced_by_directory() {
+    let d = disk_repo("directory");
+    fs::remove_file(d.0.join("a.rs")).unwrap();
+    write(&d.0, "a.rs/d.rs", b"fn fresh() {}\n");
+    assert_eq!(
+        git(&d.0, &["status", "--porcelain", "-uall"]),
+        "D a.rs\n?? a.rs/d.rs"
+    );
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["change"], "deleted");
+    assert_eq!(delta["files"][1]["change"], "added");
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"][0]["path"], "a.rs/d.rs");
+    }
+}
+
+#[test]
+fn disk_global_ignore_only() {
+    let d = disk_repo("global-ignore");
+    let home = Dir::new("ignore-home");
+    let config = home.0.join("global");
+    write(&home.0, "ignore", b"settings.rs\n");
+    fs::write(
+        &config,
+        "[core]\nexcludesFile = ~/ignore\nfsmonitor = touch ran\n",
+    )
+    .unwrap();
+    write(&d.0, "settings.rs", b"fn hidden() {}\n");
+    write(&d.0, "local.rs", b"fn local() {}\n");
+    let out = command("git")
+        .current_dir(&d.0)
+        .env("HOME", &home.0)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .args(["-c", "core.fsmonitor=false", "status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"?? local.rs\n");
+    let [delta, plain, lines] =
+        disk_answers(&d, &[("HOME", &home.0), ("GIT_CONFIG_GLOBAL", &config)]);
+    assert!(!d.0.join("ran").exists());
+    assert_eq!(delta["files"].as_array().unwrap().len(), 1);
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"].as_array().unwrap().len(), 1);
+        assert_eq!(v["symbols"][0]["name"], "local");
+    }
+}
+
+#[test]
+fn disk_excludes_only_its_own_scratch_directory() {
+    let d = disk_repo("scratch");
+    write(&d.0, "temp/alean-delta-real/a.rs", b"fn real() {}\n");
+    let tmp = d.0.join("temp");
+    let [delta, plain, lines] = disk_answers(&d, &[("TMPDIR", &tmp)]);
+    assert_eq!(delta["files"].as_array().unwrap().len(), 1, "{delta}");
+    assert_eq!(delta["files"][0]["path"], "temp/alean-delta-real/a.rs");
+    for v in [plain, lines] {
+        assert_eq!(v["skipped"]["unsupported_kind"], 0);
+        assert_eq!(v["skipped"]["unsupported_language"], 0);
+        assert_eq!(v["symbols"][0]["name"], "real");
+    }
+    assert_eq!(fs::read_dir(tmp).unwrap().count(), 1);
+}
+
+#[test]
+fn disk_ignore_precedence_and_pinned_isolation() {
+    let d = disk_repo("ignore-precedence");
+    let home = Dir::new("ignore-precedence-home");
+    let xdg = home.0.join("xdg");
+    let global = home.0.join("global");
+    let system = home.0.join("system");
+    write(&home.0, ".config/git/ignore", b"home.rs\n");
+    write(&xdg, "git/ignore", b"xdg.rs\n");
+    write(&home.0, "global-ignore", b"global.rs\n");
+    write(&home.0, "repo-ignore", b"repo.rs\n");
+    fs::write(&system, "[core]\nexcludesFile = ~/global-ignore\n").unwrap();
+    for name in ["home.rs", "xdg.rs", "global.rs", "repo.rs"] {
+        write(&d.0, name, b"fn entry() {}\n");
+    }
+    let check = |xdg: &Path, omitted: &str| {
+        let env = [
+            ("HOME", home.0.as_path()),
+            ("XDG_CONFIG_HOME", xdg),
+            ("GIT_CONFIG_GLOBAL", &global),
+            ("GIT_CONFIG_SYSTEM", &system),
+        ];
+        let [delta, plain, lines] = disk_answers(&d, &env);
+        for rows in [&delta["files"], &plain["symbols"], &lines["symbols"]] {
+            let rows = rows.as_array().unwrap();
+            assert_eq!(rows.len(), 3, "{rows:?}");
+            assert!(rows.iter().all(|r| r["path"] != omitted), "{rows:?}");
+        }
+    };
+    check(Path::new(""), "home.rs");
+    check(&xdg, "xdg.rs");
+    fs::write(&global, "[core]\nexcludesFile = ~/global-ignore\n").unwrap();
+    check(&xdg, "global.rs");
+    git(&d.0, &["config", "core.excludesFile", "~/repo-ignore"]);
+    check(&xdg, "repo.rs");
+
+    // A broken user config makes an accidental global lookup observable.
+    fs::write(&global, "[invalid").unwrap();
+    for args in [
+        &["delta", "HEAD..HEAD", "--json"][..],
+        &["facts", "pr-context", "HEAD", "--rev", "HEAD"],
+        &[
+            "facts",
+            "pr-context",
+            "HEAD",
+            "--rev",
+            "HEAD",
+            "--changed-lines",
+        ],
+    ] {
+        let original = alean(&d.0, args);
+        let out = alean_env(&d.0, args, &[("GIT_CONFIG_GLOBAL", &global)]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, original.stdout);
+    }
+}

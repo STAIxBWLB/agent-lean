@@ -130,9 +130,10 @@ and exit codes for each command that returns a versioned answer.
 | `alean version` | Prints the version and exits 0. |
 | `alean clones [DIR] [--json] [--limit N] [--offset N]` | Finds duplicate and similar functions without an engine. `alean DIR --clones` gives the XML view. |
 | `alean debt [--comments] [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
+| `alean delta A --worktree [--comments] [--json]` | Compares commit A directly with files on disk, including nonignored untracked files. |
 | `alean delta A..B [--comments] [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
 | `alean facts at <file>:<line> \| callers <symbol> [--in FILE] [--limit N \| --all] \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
-| `alean facts pr-context BASE --rev HEAD --changed-lines [--root DIR]` | Definitions spanning an added or replaced line in the specified commit, compared with the merge base. |
+| `alean facts pr-context BASE [--rev HEAD] --changed-lines [--root DIR]` | Definitions spanning an added or replaced line on disk or at the specified commit, compared with the merge base. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
 | `alean rw <arguments>` | Runs the engine, once installed, with the arguments unchanged and returns its exit code. |
@@ -245,6 +246,20 @@ are empty, the known ledger exits 3. Otherwise a known ledger exits 0.
 
 ### `alean delta`
 
+Run `alean delta HEAD --worktree` to review local changes. The comparison
+uses the staged blob for paths Git considers unchanged, including sparse
+paths, and reads edits and nonignored untracked files from disk. Nested
+untracked repositories are left out. Built-in line ending conversion applies.
+External filters never run. If a tracked file with a filter loses its index
+stat match, even a timestamp change can require cleaning to distinguish it
+from an edit. The snapshot returns `unknown` and names the first such file.
+Run `git status` to refresh an unchanged file. If you intend to stage an
+edit, run `git add -- <file>`. Retry the query to read the indexed blob.
+See the [snapshot rules](docs/contracts.md#leandelta).
+It uses a disposable index and object store. Only this mode emits
+`worktree: true` and sets `head` to `WORKTREE`. It skips the quality cache
+and rejects `--quality`. Use a committed range for engine quality.
+
 `alean delta A..B --comments` applies the same scan to changed blobs on
 both sides. It lists fallback paths from either revision even when the
 marker text is unchanged. Only `--comments` adds the coverage object.
@@ -255,10 +270,13 @@ work tree nor the user's git configuration changes the result: the diff and the
 blob reads run in a scratch git directory that borrows only the repository's
 objects, so no configuration, gitattributes file, replace ref or promisor fetch
 applies. The `rev-parse` that resolves the range also runs without replace refs,
-a legacy graft file or lazy fetch. Like every git call alean makes itself in
-`debt`, `delta` and `facts`, it runs without the system and global git configuration and without
-configuration from the environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`),
-so an unreadable file or include there changes nothing. None of its
+a legacy graft file or lazy fetch. Git calls in `debt`, `delta` and `facts`
+ignore system and global configuration and environment settings
+(`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`) with one exception. Disk
+snapshots for `delta --worktree` and unpinned `pr-context` consult global
+configuration only to locate `core.excludesFile`. The repository setting
+takes precedence. If neither sets it, Git uses `$XDG_CONFIG_HOME/git/ignore`
+or `~/.config/git/ignore`. A failed lookup yields `unknown`. No global
 `safe.directory` entries pass on: on a git with the ownership check (2.35.2
 and later, or one with it backported) a repository owned by another user that git
 finds by discovery fails the check, and the command reports `unknown`, unless git
@@ -371,11 +389,16 @@ imports or distinguish overloads by signature.
 
 These queries report `skipped` counts even on `symbol-not-found`. A zero
 match is `unknown`. Check the counts for unread files before interpreting
-an absence. A bare name without `--in` keeps the 0.4.0 response unchanged.
+an absence. A bare name without `--in` omits `owner`,
+`definitions` and `skipped`. A bounded caller result can still include
+`total` and `has_more`.
 
-For line-level review, run `alean facts pr-context BASE --rev HEAD --changed-lines`.
-Pass both revisions explicitly. The command reads Git objects and compares the
-merge base with the resolved head using zero lines of context and exact rename
+For line-level review, run `alean facts pr-context BASE --changed-lines`.
+Both this and plain `pr-context` compare the merge base of BASE and HEAD
+with files on disk, including nonignored untracked files. Both report
+`skipped` on disk. Add `--rev COMMIT` to use that commit instead of HEAD
+and its committed files instead of disk. The line filter uses zero lines
+of context and exact rename
 detection (`-M100%`). An added file or a rename with edits counts as new content.
 Exact renames, deleted files and deletion-only hunks contribute no lines.
 
@@ -420,7 +443,8 @@ Only known answers to `callers`, `callees` and `pr-context --changed-lines`
 carry `floor = true`. Rows can be missing, so an empty list cannot prove absence.
 Every facts answer identifies the reader in `engine` as `"native <version>"`.
 
-The files are those git tracks, as they are on disk; `head` is the commit checked
+Except for `pr-context` and explicit `at` paths, disk queries use tracked files.
+`head` is the commit checked
 out, not a promise that the tree is clean. With `--rev COMMIT` they are the files
 of that commit, read from git's objects, and the work tree is neither read nor
 written. Left out are symlinks, files over 8 MiB, files whose text or name is not

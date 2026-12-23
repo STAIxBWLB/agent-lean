@@ -53,7 +53,7 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
-| `skipped` | Known `pr-context --changed-lines` and completed `at`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
+| `skipped` | Known disk `pr-context`, known `pr-context --changed-lines` and completed `at`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
 | `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules, or tracked paths missing on disk |
 | `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
 | `skipped.size` | With `skipped` | File over 8 MiB, including an oversized old blob for `--changed-lines` |
@@ -91,8 +91,14 @@ edge queries count skips across tracked paths in the selected tree.
 These lookups keep `skipped` on `symbol-not-found` and `at` also keeps it
 on `file-not-read`. An incomplete scan or failed revision lookup omits it.
 
+Both forms of `pr-context BASE` without `--rev` compare the merge base of
+BASE and HEAD with the disk snapshot described under [lean.delta](#leandelta).
+`head` identifies HEAD. Both return `skipped` for changed destination paths.
+With `--rev COMMIT`, the comparison uses the merge base with COMMIT and
+the committed files only. Plain pinned queries omit `skipped`.
+
 Plain `pr-context` includes all definitions in changed files. `--changed-lines`
-requires `--rev` and selects definitions spanning added or replaced head
+selects definitions spanning added or replaced head
 lines since the merge base. The zero-context diff uses `-M100%`. Edited
 renames count as new files. Exact renames, mode-only changes, deletions and
 edits outside definitions contribute no rows. Nested spans can both match.
@@ -170,6 +176,44 @@ within that text are returned.
 
 ## lean.delta
 
+`alean delta A --worktree --json` compares A directly with a temporary
+tree using the same disk selection as unpinned `pr-context`. The snapshot
+has a 30-second budget, shared with the query deadline for facts. It uses
+a private index and object store and leaves the source index, files and
+objects unchanged. Keep files stable during capture.
+
+- Reuse staged modes and blobs for stat-clean, skip-worktree and
+  assume-unchanged entries. With repository `core.fileMode=false`, ignore
+  executable-bit changes on disk and retain the indexed mode across content
+  edits. Honor repository `core.trustctime` and `core.checkStat` for stat
+  comparisons. Sparse paths outside the checkout remain in the comparison.
+  Submodules use staged gitlinks. Unmerged entries yield `unknown`.
+- Apply tracked deletions and edits, including file-to-directory changes.
+  Add untracked files under `git ls-files --others --exclude-standard`
+  with the user's ignore file. Exclude the snapshot's own scratch directory.
+  Untracked nested repositories are omitted from delta. Each adds one to
+  `skipped.unsupported_kind` in both disk context views.
+- With `core.symlinks=false`, tracked links checked out as plain files
+  remain link entries even after edits. Git's built-in conversions, including
+  local `core.autocrlf` and in-tree line ending attributes, apply to disk
+  content. The private snapshot disables `core.safecrlf` round-trip
+  warnings because it never checks out files.
+  External filters never run. For filtered files with matching index stat
+  data, trust the index even when timestamps coincide. An edit that
+  preserves all stat data can therefore be missed. A tracked filtered file
+  with mismatched stat data makes the snapshot `unknown` (exit 3). Without
+  running the filter, raw bytes cannot distinguish a timestamp change from
+  a real edit. The reason quotes the first affected path. If it exceeds
+  the changed-lines JSON limit, read the full message on stderr. Run `git status`
+  to refresh an unchanged entry or `git add -- <file>` to stage an intended
+  edit. Once stat data matches, retrying reads the clean indexed blob.
+  Deletions remain observable. New untracked files use content
+  before external cleaning, which can differ from the blob Git would stage.
+
+Normal diff, rename, size and
+encoding rules apply. Quality stays `not-computed`. Requesting `--quality`
+with `--worktree` is a usage error (exit 2).
+
 `alean delta A..B --json` compares two commits. Either empty side means
 `HEAD`. Exit 0 means a known delta. Exit 3 means an unknown delta or an
 explicit `--quality` request with unknown quality. Check both statuses.
@@ -186,7 +230,8 @@ to `not-computed`. All file paths are repository-relative.
 | `reason` | Unknown | `git-not-found`, `not-a-git-work-tree`, `unknown-revision: <side>` or `git-failed: <detail>` |
 | `root` | Always | Repository top directory, or starting directory if resolution failed |
 | `base` | Always | Full left commit ID, or input revision if resolution failed |
-| `head` | Always | Full right commit ID, or input revision if resolution failed |
+| `head` | Always | `WORKTREE` with `--worktree`, otherwise full right commit ID or input revision if resolution failed |
+| `worktree` | Only with `--worktree` | Always `true`, including unknown answers |
 | `files` | Always | Array of changed paths |
 | `files[].path` | Each file | Destination path, original path for a deletion |
 | `files[].old_path` | Renames | Original path |

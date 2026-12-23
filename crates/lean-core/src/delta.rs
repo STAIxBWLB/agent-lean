@@ -1,15 +1,17 @@
-//! `lean.delta/v1`: facts about a committed range, read from the two trees only.
+//! `lean.delta/v1`: facts about two trees, including an optional disk snapshot.
 //!
-//! Three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
+//! For committed ranges, three git calls: one `rev-parse`, one `diff --raw --numstat -z -M` and one
 //! `cat-file --batch`. The work tree and the user's git configuration do not change the result:
 //! the diff and the blob reads run against a scratch git directory that borrows only the
 //! repository's object store (see [`Isolated`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -260,6 +262,10 @@ pub struct Isolated {
     root: PathBuf,
 }
 
+fn scratch_error(e: std::io::Error) -> GitError {
+    GitError::Failed(format!("scratch tree: {e}"))
+}
+
 impl Isolated {
     pub fn new(objects: &Path, format: &str, root: &Path) -> Result<Self, String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -277,7 +283,12 @@ impl Isolated {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&dir).map_err(|e| format!("scratch git dir: {e}"))?;
+        // The scratch object store may contain uncommitted file contents.
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("scratch git dir: {e}"))?;
         let iso = Isolated {
             dir,
             objects,
@@ -328,6 +339,311 @@ impl Isolated {
             .args(["-c", &format!("core.attributesFile={NULL_DEVICE}")])
             .args(["-c", "core.bigFileThreshold=512m"]);
         c
+    }
+
+    /// Capture into private files so a full pipe cannot block the deadline check.
+    fn capture(
+        &self,
+        command: &mut Command,
+        until: Instant,
+        optional: bool,
+    ) -> Result<Vec<u8>, GitError> {
+        if Instant::now() >= until {
+            return Err(GitError::Failed("work tree snapshot timed out".into()));
+        }
+        let stdout = self.dir.join("out");
+        let stderr = self.dir.join("err");
+        let mut child = command
+            .stdout(std::fs::File::create(&stdout).map_err(scratch_error)?)
+            .stderr(std::fs::File::create(&stderr).map_err(scratch_error)?)
+            .spawn()
+            .map_err(GitError::Spawn)?;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(scratch_error)? {
+                break status;
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GitError::Failed("work tree snapshot timed out".into()));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let err = std::fs::read(stderr).map_err(scratch_error)?;
+        if !err.is_empty() || !(status.success() || optional && status.code() == Some(1)) {
+            return Err(GitError::Failed(if err.is_empty() {
+                format!("snapshot command exited with {status}")
+            } else {
+                String::from_utf8_lossy(&err).into_owned()
+            }));
+        }
+        std::fs::read(stdout).map_err(scratch_error)
+    }
+
+    // Use isolated configuration even when Git checks a racy stat match
+    // against the file contents. No external clean filter may run.
+    fn diff_files(
+        &self,
+        index: &OsStr,
+        until: Instant,
+    ) -> Result<BTreeMap<Vec<u8>, bool>, GitError> {
+        let out = self.capture(
+            self.command()
+                .env("GIT_WORK_TREE", &self.root)
+                .env("GIT_INDEX_FILE", index)
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .args([
+                    "-c",
+                    "core.bare=false",
+                    "diff-files",
+                    "-z",
+                    "--name-status",
+                    "--no-renames",
+                    "--ignore-submodules=all",
+                ]),
+            until,
+            false,
+        )?;
+        let mut files = BTreeMap::new();
+        let mut records = out.split(|&b| b == 0).filter(|r| !r.is_empty());
+        while let Some(status) = records.next() {
+            let path = records
+                .next()
+                .ok_or_else(|| GitError::Failed("missing changed path".into()))?;
+            files.insert(path.to_vec(), status == b"D");
+        }
+        Ok(files)
+    }
+
+    fn modified(&self, index: &OsStr, until: Instant) -> Result<BTreeMap<Vec<u8>, bool>, GitError> {
+        let mut files = self.diff_files(index, until)?;
+        if files.is_empty() {
+            return Ok(files);
+        }
+        let mut names = Vec::new();
+        for path in files.keys() {
+            names.extend_from_slice(path);
+            names.push(0);
+        }
+        let input = self.dir.join("names");
+        std::fs::write(&input, names).map_err(scratch_error)?;
+        let attrs = self.capture(
+            self.command()
+                .env("GIT_WORK_TREE", &self.root)
+                .env("GIT_INDEX_FILE", index)
+                .args([
+                    "-c",
+                    "core.bare=false",
+                    "check-attr",
+                    "-z",
+                    "--stdin",
+                    "filter",
+                ])
+                .stdin(std::fs::File::open(input).map_err(scratch_error)?),
+            until,
+            false,
+        )?;
+        let fields: Vec<_> = attrs.split(|&b| b == 0).collect();
+        let filtered: Vec<_> = fields
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|a| !matches!(a[2], b"unspecified" | b"unset"))
+            .map(|a| a[0])
+            .collect();
+        if !filtered.is_empty() {
+            // A freshly smudged file may have the same timestamp as the index.
+            // Git then compares content even if all stat fields match. Without
+            // the clean filter this is a false change. Ask Git for stat-only
+            // changes using a later timestamp on a private index copy. Never
+            // relax the racy check on ordinary files, including same-size edits.
+            let copy = self.dir.join("stat-index");
+            std::fs::copy(index, &copy).map_err(scratch_error)?;
+            let later = std::time::SystemTime::now() + Duration::from_secs(2);
+            std::fs::File::open(&copy)
+                .and_then(|f| f.set_modified(later))
+                .map_err(scratch_error)?;
+            let stat = self.diff_files(copy.as_os_str(), until)?;
+            for path in filtered {
+                if !stat.contains_key(path) {
+                    files.remove(path);
+                } else if files.get(path) == Some(&false) {
+                    // Raw smudged bytes cannot tell a touch from an edit.
+                    // A deletion has no content to clean and remains knowable.
+                    return Err(GitError::Failed(format!(
+                        "cannot verify filtered file {:?} after a stat change. Run git status to refresh an unchanged file or git add to stage an edit",
+                        OsStr::from_bytes(path)
+                    )));
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// Use index mode and blob for clean paths. Only changed and untracked paths
+    /// need conversion and hashing. Return the tree and the nested repositories skipped.
+    pub fn worktree(&mut self, until: Instant) -> Result<(String, usize), GitError> {
+        let local = || {
+            let mut c = local_git(&self.root);
+            c.env("GIT_OPTIONAL_LOCKS", "0")
+                .args(["-c", "core.fsmonitor=false"]);
+            c
+        };
+        // Apply only checkout metadata settings to both diff-files and
+        // update-index. Git normalizes boolean values. No checkout happens
+        // here, so suppress round-trip warnings, not other diagnostics.
+        let flags = self.capture(
+            local().args([
+                "config",
+                "--bool",
+                "--get-regexp",
+                r"^core\.(filemode|symlinks|trustctime)$",
+            ]),
+            until,
+            true,
+        )?;
+        let stat = self.capture(
+            local().args(["config", "--get", "core.checkStat"]),
+            until,
+            true,
+        )?;
+        let mut settings = String::from("[core]\nsafecrlf = false\n");
+        for line in String::from_utf8_lossy(&flags).lines() {
+            let Some((key, value)) = line.strip_prefix("core.").and_then(|s| s.split_once(' '))
+            else {
+                return Err(GitError::Failed("invalid checkout setting".into()));
+            };
+            if !matches!(key, "filemode" | "symlinks" | "trustctime")
+                || !matches!(value, "true" | "false")
+            {
+                return Err(GitError::Failed("unexpected checkout setting".into()));
+            }
+            settings.push_str(&format!("{key} = {value}\n"));
+        }
+        if stat.eq_ignore_ascii_case(b"minimal\n") {
+            settings.push_str("checkStat = minimal\n");
+        }
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.dir.join("config"))
+            .and_then(|mut config| config.write_all(settings.as_bytes()))
+            .map_err(scratch_error)?;
+        let mut excludes = std::ffi::OsString::from("core.excludesFile=");
+        let value = self.capture(&mut excludes_query(&self.root), until, true)?;
+        excludes.push(excludes_path(&value));
+        let others = self.capture(
+            local().arg("-c").arg(excludes).args([
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-standard",
+            ]),
+            until,
+            false,
+        )?;
+        let mut paths = Vec::new();
+        let mut skipped = 0;
+        let scratch = self.dir.canonicalize().map_err(scratch_error)?;
+        let root = self.root.canonicalize().map_err(scratch_error)?;
+        for path in others.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+            if root.join(OsStr::from_bytes(path)).starts_with(&scratch) {
+                continue;
+            }
+            if path.ends_with(b"/") {
+                skipped += 1;
+                continue;
+            }
+            paths.extend_from_slice(path);
+            paths.push(0);
+        }
+
+        let index = self.capture(
+            local().args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+            until,
+            false,
+        )?;
+        let index = OsStr::from_bytes(index.strip_suffix(b"\n").unwrap_or(&index));
+        let modified = self.modified(index, until)?;
+        for (path, deleted) in &modified {
+            if !deleted {
+                paths.extend_from_slice(path);
+                paths.push(0);
+            }
+        }
+
+        let tracked = self.capture(local().args(["ls-files", "--stage", "-z"]), until, false)?;
+        let mut cached = Vec::new();
+        for record in tracked.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+            let tab = record
+                .iter()
+                .position(|&b| b == b'\t')
+                .ok_or_else(|| GitError::Failed("invalid staged path".into()))?;
+            if !record[..tab].ends_with(b" 0") {
+                return Err(GitError::Failed(
+                    "unmerged index, resolve conflicts first".into(),
+                ));
+            }
+            // Seed modified entries too: with fileMode off Git needs the old
+            // index mode when updating content. Omit deletions before additions.
+            if modified.get(&record[tab + 1..]) != Some(&true) {
+                cached.extend_from_slice(record);
+                cached.push(0);
+            }
+        }
+        let autocrlf = self.capture(
+            local().args(["config", "--get", "core.autocrlf"]),
+            until,
+            true,
+        )?;
+        let autocrlf = std::str::from_utf8(&autocrlf).unwrap_or("").trim();
+        let autocrlf = if autocrlf.is_empty() {
+            "false"
+        } else {
+            autocrlf
+        };
+        let source = std::mem::replace(&mut self.objects, self.dir.join("objects"));
+        std::fs::create_dir(self.dir.join("info")).map_err(scratch_error)?;
+        std::fs::write(self.dir.join("info/attributes"), b"* -filter\n").map_err(scratch_error)?;
+        let input = self.dir.join("paths");
+        for (data, args) in [
+            (cached, &["-z", "--index-info"][..]),
+            (paths, &["--add", "--remove", "-z", "--stdin"][..]),
+        ] {
+            if data.is_empty() {
+                continue;
+            }
+            std::fs::write(&input, data).map_err(scratch_error)?;
+            self.capture(
+                self.command()
+                    .env("GIT_WORK_TREE", &self.root)
+                    .args([
+                        "-c",
+                        "core.bare=false",
+                        "-c",
+                        &format!("core.autocrlf={autocrlf}"),
+                        "update-index",
+                    ])
+                    .args(args)
+                    .stdin(std::fs::File::open(&input).map_err(scratch_error)?),
+                until,
+                false,
+            )?;
+        }
+        // The cached blobs live in the original store. Attach it only after writes.
+        let tree = self.capture(
+            self.command().args(["write-tree", "--missing-ok"]),
+            until,
+            false,
+        )?;
+        let info = self.objects.join("info");
+        std::fs::create_dir_all(&info).map_err(scratch_error)?;
+        std::os::unix::fs::symlink(source, self.dir.join("source")).map_err(scratch_error)?;
+        std::fs::write(info.join("alternates"), b"../source\n").map_err(scratch_error)?;
+        let id = String::from_utf8_lossy(&tree).trim().to_owned();
+        if !is_object_id(&id) {
+            return Err(GitError::Failed("invalid work tree id".into()));
+        }
+        Ok((id, skipped))
     }
 
     pub fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
@@ -474,6 +790,54 @@ fn is_partial_clone(objects: &Path) -> bool {
 
 pub fn is_object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Query only the effective user ignore path, with repository settings taking
+/// precedence. Run under the caller's deadline after isolated repository discovery.
+/// Exit 1 with no diagnostic means unset. Never pass this environment to a listing.
+pub fn excludes_query(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    // Reset global ownership exceptions before with_config adds explicit trust.
+    without_replacements(with_config(
+        &mut c,
+        &[NO_REPLACE_REFS, ("safe.directory", "")],
+    ))
+    .env("LC_ALL", "C")
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .arg("-C")
+    .arg(dir)
+    .args([
+        "-c",
+        "core.fsmonitor=false",
+        "config",
+        "-z",
+        "--path",
+        "--get",
+        "core.excludesFile",
+    ]);
+    if let Some(file) = std::env::var_os("GIT_CONFIG_GLOBAL") {
+        c.env("GIT_CONFIG_GLOBAL", file);
+    } else {
+        c.env_remove("GIT_CONFIG_GLOBAL");
+    }
+    c
+}
+
+/// Decode the NUL-terminated query result, or Git's default for an unset key.
+/// Supply this path as core.excludesFile only to isolated work-tree listings.
+pub fn excludes_path(stdout: &[u8]) -> PathBuf {
+    if let Some(path) = stdout.strip_suffix(&[0]) {
+        return PathBuf::from(OsStr::from_bytes(path));
+    }
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        });
+    config_home.map_or_else(|| PathBuf::from(NULL_DEVICE), |p| p.join("git/ignore"))
 }
 
 /// git in the user's repository: no replace refs and no user configuration (and so no lazy fetch
@@ -905,6 +1269,20 @@ fn partial_hint(mut d: Delta, objects: &str, base: &str, head: &str) -> Delta {
 
 /// Build `lean.delta/v1` for `range` in the repository containing `cwd`.
 pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
+    compare(cwd, range, comments, false)
+}
+
+pub fn worktree_delta(cwd: &Path, base: &str, comments: bool) -> Delta {
+    let range = Range {
+        base: base.into(),
+        head: base.into(),
+    };
+    let mut d = compare(cwd, &range, comments, true);
+    d.head = "WORKTREE".into();
+    d
+}
+
+fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
     let cwd_s = cwd.to_string_lossy().into_owned();
     let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone(), comments);
     let base_rev = format!("{}^{{commit}}", range.base);
@@ -987,11 +1365,22 @@ pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
         head.to_string(),
         comments,
     );
-    let git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
+    let mut git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
         Ok(g) => g,
         Err(e) => return d.unknown(format!("git-failed: {e}")),
     };
 
+    let snapshot;
+    let head = if worktree {
+        snapshot = match git.worktree(Instant::now() + Duration::from_secs(30)) {
+            Ok((id, _)) => id,
+            Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+            Err(GitError::Failed(e)) => return d.git_failed(&e),
+        };
+        &snapshot
+    } else {
+        head
+    };
     let diff = match git.run(&[
         "diff",
         "--raw",
@@ -1010,6 +1399,7 @@ pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
         "--",
     ]) {
         Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+        Err(GitError::Failed(e)) if worktree => return d.git_failed(&e),
         Err(GitError::Failed(e)) => return partial_hint(d.git_failed(&e), objects, base, head),
         Ok(out) => out,
     };
@@ -1033,6 +1423,7 @@ pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
     let blobs = match read_blobs(&git, &ids, None) {
         Ok(b) => b,
         Err(GitError::Spawn(e)) => return d.unknown(crate::spawn_failure(&e)),
+        Err(GitError::Failed(e)) if worktree => return d.git_failed(&e),
         Err(GitError::Failed(e)) => return partial_hint(d.git_failed(&e), objects, base, head),
     };
     let side = |mode: &str, id: &str| -> Side {
@@ -1188,6 +1579,14 @@ pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_worktree_deadline_refuses_the_snapshot() {
+        let root = std::env::temp_dir();
+        let mut git = Isolated::new(&root, "sha1", &root).unwrap();
+        let result = git.worktree(Instant::now());
+        assert!(matches!(result, Err(GitError::Failed(s)) if s.contains("timed out")));
+    }
 
     #[cfg(unix)]
     #[test]

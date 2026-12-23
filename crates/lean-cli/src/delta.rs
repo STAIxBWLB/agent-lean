@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use clap::Args;
-use lean_core::delta::{Change, Delta, Range, Status, parse_range};
+use lean_core::delta::{Change, Delta, Status, parse_range};
 use lean_engine::capture::QUALITY_LIMITS;
 use lean_engine::quality::{Options, Quality, cache_dir, quality};
 use lean_engine::{Context, PIN};
@@ -13,8 +13,11 @@ use serde::Serialize;
 #[derive(Args)]
 pub struct DeltaArgs {
     /// The range A..B; an empty side is HEAD. A...B is refused.
-    #[arg(value_name = "A..B", value_parser = parse_range, allow_hyphen_values = true)]
-    range: Range,
+    #[arg(value_name = "A..B|A", allow_hyphen_values = true)]
+    range: String,
+    /// Compare one commit A with files on disk, including nonignored untracked files.
+    #[arg(long, conflicts_with = "quality")]
+    worktree: bool,
     /// Print the lean.delta/v1 JSON contract instead of a table.
     #[arg(long)]
     json: bool,
@@ -52,6 +55,8 @@ struct ContractFields<'a> {
     root: &'a str,
     base: &'a str,
     head: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree: Option<bool>,
     files: &'a [lean_core::delta::FileChange],
     dependencies: &'a lean_core::delta::Dependencies,
     markers: &'a lean_core::delta::Markers,
@@ -61,7 +66,7 @@ struct ContractFields<'a> {
     comments: Option<&'a lean_core::Comments>,
 }
 
-fn contract<'a>(d: &'a Delta, quality: &'a Quality) -> ContractFields<'a> {
+fn contract<'a>(d: &'a Delta, quality: &'a Quality, worktree: bool) -> ContractFields<'a> {
     ContractFields {
         v: d.v,
         kind: d.kind,
@@ -70,6 +75,7 @@ fn contract<'a>(d: &'a Delta, quality: &'a Quality) -> ContractFields<'a> {
         root: &d.root,
         base: &d.base,
         head: &d.head,
+        worktree: worktree.then_some(true),
         files: &d.files,
         dependencies: &d.dependencies,
         markers: &d.markers,
@@ -180,14 +186,29 @@ fn table(d: &Delta) -> String {
 
 pub fn run(args: DeltaArgs) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-    let d = lean_core::delta::delta(&cwd, &args.range, args.comments);
+    let d = if args.worktree {
+        if args.range.is_empty() || parse_range(&format!("{}..", args.range)).is_err() {
+            diag!("alean: --worktree requires one base commit, for example HEAD");
+            return ExitCode::from(2);
+        }
+        lean_core::delta::worktree_delta(&cwd, &args.range, args.comments)
+    } else {
+        let range = match parse_range(&args.range) {
+            Ok(range) => range,
+            Err(reason) => {
+                diag!("alean: {reason}");
+                return ExitCode::from(2);
+            }
+        };
+        lean_core::delta::delta(&cwd, &range, args.comments)
+    };
     if let Some(reason) = &d.reason {
         diag!("alean: {reason}");
         for note in &d.notes {
             diag!("alean: {note}");
         }
     }
-    let q = if d.status == Status::Known {
+    let q = if !args.worktree && d.status == Status::Known {
         let opts = Options {
             cache_dir: cache_dir(),
             compute: args.quality,
@@ -205,7 +226,8 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         Quality::unknown("not-computed")
     };
     let out = if args.json {
-        let mut s = serde_json::to_string_pretty(&contract(&d, &q)).expect("delta serializes");
+        let mut s = serde_json::to_string_pretty(&contract(&d, &q, args.worktree))
+            .expect("delta serializes");
         s.push('\n');
         s
     } else if d.status == Status::Known {
