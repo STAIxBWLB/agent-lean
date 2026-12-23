@@ -8,6 +8,13 @@ METRICS = ("success", "regressions", "unnecessary_lines", "unnecessary_dependenc
            "changed_lines", "retries", "elapsed_s", "tokens", "billed_usd")
 
 
+def unique(pairs):
+    # json keeps the last of repeated keys, which would hide the first value.
+    if len(dict(pairs)) != len(pairs):
+        sys.exit("Repeated object key. Keep each key once per object.")
+    return dict(pairs)
+
+
 def score(rows):
     pairs = {}
     attempts = []
@@ -67,7 +74,7 @@ def score(rows):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(score(json.load(sys.stdin)), allow_nan=False))
+        print(json.dumps(score(json.load(sys.stdin, object_pairs_hook=unique)), allow_nan=False))
     except (ValueError, RecursionError):
         sys.exit("Invalid JSON. Supply a well-formed JSON array of attempts.")
     except OverflowError:

@@ -47,9 +47,12 @@ Use the same tests in every arm. Inspect design choices separately from behavior
 `scripts/l6-preflight.py` reads one JSON object from stdin. The builder in
 `scripts/test-l6.sh` is the runnable example. Supply only disposable paths.
 
-- `root` is a fresh canonical absolute directory. `production` maps `default`
-  and `orca` to disjoint canonical fixture directories outside it. These stand
-  in for protected locations. Never supply real profile paths.
+- `root` is a fresh canonical absolute directory. No directory above it may
+  hold `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `.claude`. The check looks
+  only at whether such an entry exists and never reads it. A home directory
+  usually has `.claude`, so place root outside it. `production` maps
+  `default` and `orca` to disjoint canonical fixture directories outside root.
+  These stand in for protected locations. Never supply real profile paths.
 - `profiles` maps each arm below to four absolute paths. For each of `HOME`,
   `CLAUDE_CONFIG_DIR`, `cache` and `work`, use an empty direct child named
   `<arm>-<key>` under root. No other entries, links or inherited instruction
@@ -68,7 +71,8 @@ Use the same tests in every arm. Inspect design choices separately from behavior
 | all-off | `[]` | None, retain mandatory checks |
 
 This is an empty-tree check plus a synthetic delivery audit. It cannot attest
-to a running process, external ancestors, mount namespaces or later changes.
+to a running process, mount namespaces, later changes or instructions above
+root under other names. Both scripts refuse an object that repeats a key.
 Before any authorized launch, verify the effective environment from an
 allowlist, isolate user configuration and all writable state (settings, hooks,
 plugin data, sessions, history, memory and caches), and inspect resolved
@@ -108,7 +112,9 @@ measure waste or savings.
 
 A failed or interrupted task scores zero success. A pass requires zero new
 regressions for success, with unknown regression count leaving success unknown.
-Missing measurements stay null. Report coverage and reasons for missing data.
+Missing measurements stay null. The score sheet has no field for reasons. With
+the execution receipt, record for each arm and metric how many of all attempts
+have a value, and a sanitized reason for each missing one by case, repeat and arm.
 Show every attempt and each all-on minus lean-off difference by case and
 repeat. A missing or invalid primary arm leaves the whole difference null.
 Otherwise only metrics observed on both sides contribute. Report all-off as
