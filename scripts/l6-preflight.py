@@ -48,10 +48,11 @@ def isolation_error(data):
     production = data.get("production")
     if not isinstance(production, dict):
         sys.exit("Missing production map. Supply default and orca fixture directories.")
-    live = {name: directory(production.get(name), f"production.{name}")
-            for name in ("default", "orca")}
-    for name, folder in live.items():
-        if overlaps(root, folder):
+    live = {}
+    for name in ("default", "orca"):
+        live[name] = directory(production.get(name), f"production.{name}")
+        # Before the next path is resolved: an unavailable orca must not hide this overlap.
+        if overlaps(root, live[name]):
             return f"production.{name} overlaps root. Separate the fixture trees."
     if overlaps(live["default"], live["orca"]):
         return "production.default overlaps production.orca. Separate the fixture trees."

@@ -103,18 +103,19 @@ fn write_exec(path: &Path, bytes: &[u8], mode: &str) {
 /// A new directory only this user can enter. A path that exists, whoever made it, is neither
 /// used nor removed: the tests run a file from here, and the temporary directory may be shared.
 fn private_dir(name: &str) -> PathBuf {
+    // TMPDIR may be relative. `alean` ignores a relative XDG_DATA_HOME and would then look for
+    // the engine under the real HOME. Resolved, as a `..` left in the path can make it look
+    // like one inside this repository.
+    let tmp = std::env::temp_dir().canonicalize().unwrap();
     for n in 0..64 {
-        let dir = std::env::temp_dir().join(format!("alean-rw-{name}-{}-{n}", std::process::id()));
+        let dir = tmp.join(format!("alean-rw-{name}-{}-{n}", std::process::id()));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return dir,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => panic!("creating {}: {e}", dir.display()),
         }
     }
-    panic!(
-        "no free name for {name} in {}",
-        std::env::temp_dir().display()
-    );
+    panic!("no free name for {name} in {}", tmp.display());
 }
 
 /// A temporary `XDG_DATA_HOME` whose installed engine is `bytes`. The file is recorded as
