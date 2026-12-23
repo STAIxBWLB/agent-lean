@@ -580,3 +580,95 @@ fn the_repository_of_a_hook_does_not_count() {
         }
     }
 }
+
+#[test]
+fn one_file_under_two_names_is_read_once() {
+    let d = Dir::new("case");
+    d.git("", &["init", "-q"]);
+    d.copy("Src/A.ts");
+    // A hard link is a file of its own to the reader, as in a plain directory.
+    fs::hard_link(d.0.join("Src/A.ts"), d.0.join("Src/hard.ts")).unwrap();
+    d.git("", &["add", "."]);
+    d.git("", &["commit", "-qm", "x"]);
+    let ignores_case = d.0.join("Src/a.ts").exists();
+    if !ignores_case {
+        fs::create_dir(d.0.join("src")).unwrap();
+        for name in ["Src/a.ts", "src/A.ts"] {
+            fs::hard_link(d.0.join("Src/A.ts"), d.0.join(name)).unwrap();
+        }
+    }
+    for name in ["Src/a.ts", "src/A.ts"] {
+        let entry = format!("100644,{},{name}", "0".repeat(39) + "1");
+        let add = [
+            "update-index",
+            "--add",
+            "--info-only",
+            "--cacheinfo",
+            &entry,
+        ];
+        d.git("", &[&["-c", "core.ignorecase=false"][..], &add].concat());
+    }
+    let report = d.clones(".", 0);
+    let want: &[&str] = if ignores_case {
+        &["Src/A.ts", "Src/hard.ts"]
+    } else {
+        &["Src/A.ts", "Src/a.ts", "Src/hard.ts", "src/A.ts"]
+    };
+    assert_eq!(members(&report), want);
+    assert_eq!(report["files"], want.len());
+}
+
+/// `clones --json` with a `git` on PATH that runs `script`.
+fn with_fake_git(d: &Dir, script: &str) -> Output {
+    let bin = d.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Written by a child: a descriptor open here could leak into another test's child (#42).
+    let out = common::command("/bin/sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\n%s\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+            "sh",
+        ])
+        .arg(bin.join("git"))
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    common::command(env!("CARGO_BIN_EXE_alean"))
+        .current_dir(&d.0)
+        .env("PATH", &bin)
+        .args(["clones", "--json"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_git_of_macos_without_developer_tools_is_no_git() {
+    let d = Dir::new("stub");
+    d.copy("a.ts");
+    for message in [
+        "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)",
+        "xcode-select: note: No developer tools were found, requesting install.",
+    ] {
+        let out = with_fake_git(&d, &format!("echo '{message}' >&2; exit 1"));
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["files"], 1);
+    }
+    // Any other failure stays one.
+    let out = with_fake_git(&d, "echo 'error: xcrun: error: no' >&2; exit 1");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+}
+
+#[test]
+fn the_monitor_of_the_repository_is_not_started() {
+    let d = Dir::new("monitor");
+    d.git("", &["init", "-q"]);
+    d.copy("a.ts");
+    d.git("", &["add", "."]);
+    let ran = d.0.join("ran");
+    let hook = format!("touch '{}'; false", ran.display());
+    d.git("", &["config", "core.fsmonitor", &hook]);
+    assert_eq!(d.clones(".", 0)["files"], 1);
+    assert!(!ran.exists());
+}

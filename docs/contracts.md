@@ -333,9 +333,12 @@ means `unknown` or a write failure. Without
 In a git work tree the scan reads the tracked files below the directory and
 the untracked ones that git does not ignore. Submodules, other repositories
 inside the work tree and tracked files missing on disk are not read, and
-`skipped` does not count them. The rules are the repository's own (`.gitignore`,
+`skipped` does not count them. Two tracked names that differ only in case are
+one file where the file system ignores case, read under its name on disk.
+Hard links are separate files. The rules are the repository's own (`.gitignore`,
 `.git/info/exclude` and a `core.excludesFile` in its configuration). The
-user's global ignore file is not read. Without git on `PATH`, outside a work
+user's global ignore file is not read. Without git on `PATH` (or with
+the macOS `git` that only asks for the developer tools), outside a work
 tree, or when the directory itself is ignored, the scan walks the directory
 and reads ignored files too. A rule for the contents alone, such as `*` in the
 directory's own `.gitignore`, does not make the directory itself ignored. The

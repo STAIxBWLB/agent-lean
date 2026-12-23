@@ -1,6 +1,6 @@
 //! Read a directory from disk, including untracked test helpers. In a git work tree, git says
 //! which files are ignored; those are left out (#95).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
@@ -111,12 +111,21 @@ fn outside(fatal: &str) -> bool {
         || fatal == "fatal: this operation must be run in a work tree"
 }
 
+/// Whether macOS answered in place of git: its `git` only starts the one of the developer tools,
+/// and exits 1 without them.
+fn stub(message: &str) -> bool {
+    message.starts_with("xcrun: error: ") || message.starts_with("xcode-select: ")
+}
+
 fn git<S: AsRef<OsStr>>(root: &Path, args: &[S], until: Instant) -> Result<Git, String> {
     let mut cmd = local_git(root);
     for name in GIT_ELSEWHERE {
         cmd.env_remove(name);
     }
-    cmd.env("GIT_OPTIONAL_LOCKS", "0").args(args);
+    // The repository's fsmonitor may be a program: listing files must not start it.
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args);
     let limits = Limits {
         time: until.saturating_duration_since(Instant::now()),
         stdout_bytes: LIST_BYTES,
@@ -133,7 +142,7 @@ fn git<S: AsRef<OsStr>>(root: &Path, args: &[S], until: Instant) -> Result<Git, 
             if code == Some(1) && (fatal.is_empty() || fatal.starts_with("warning: ")) {
                 return Ok(Git::No);
             }
-            if outside(&fatal) {
+            if outside(&fatal) || (code == Some(1) && stub(&fatal)) {
                 return Ok(Git::Outside);
             }
             if let Some(note) = refusal_note(&fatal) {
@@ -209,7 +218,59 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
         }
     }
     files.dedup(); // an unmerged path is listed once per stage
-    Ok(Some(files))
+    Ok(Some(one_per_entry(root, files)?))
+}
+
+/// Leaves out a second name for one file: git can track names that differ only in case, and a
+/// file system that ignores case finds the same file for each. The name on disk is kept. Where
+/// case counts, each name is on disk, hard links too, and all are kept.
+fn one_per_entry(root: &Path, files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    let fold = |path: &Path| path.to_string_lossy().to_lowercase();
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for path in &files {
+        *names.entry(fold(path)).or_default() += 1;
+    }
+    let mut dirs = HashMap::new();
+    let mut on_disk = Vec::with_capacity(files.len());
+    for path in &files {
+        on_disk.push(names[&fold(path)] == 1 || spelled(root, path, &mut dirs)?);
+    }
+    let mut done: HashSet<String> = files
+        .iter()
+        .zip(&on_disk)
+        .filter(|(_, exact)| **exact)
+        .map(|(path, _)| fold(path))
+        .collect();
+    // If no listed name is the one on disk, the first stands for the file.
+    Ok(files
+        .into_iter()
+        .zip(on_disk)
+        .filter(|(path, exact)| *exact || done.insert(fold(path)))
+        .map(|(path, _)| path)
+        .collect())
+}
+
+/// Whether each part of `path` has this very spelling in its directory.
+fn spelled(
+    root: &Path,
+    path: &Path,
+    dirs: &mut HashMap<PathBuf, HashSet<OsString>>,
+) -> Result<bool, String> {
+    for part in path.ancestors() {
+        let (Some(dir), Some(name)) = (part.parent(), part.file_name()) else {
+            break;
+        };
+        if !dirs.contains_key(dir) {
+            let names = fs::read_dir(root.join(dir))
+                .and_then(|entries| entries.map(|e| e.map(|e| e.file_name())).collect())
+                .map_err(|_| "cannot read directory")?;
+            dirs.insert(dir.to_owned(), names);
+        }
+        if !dirs[dir].contains(name) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Fails if git warned that it could not read a directory or an ignore file: it leaves the
