@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Output,
 };
 
@@ -579,4 +579,127 @@ fn the_repository_of_a_hook_does_not_count() {
             assert_eq!(report["files"], files, "{name}={value:?} {dir}: {report}");
         }
     }
+}
+
+/// Tracks `names`, whatever is on disk.
+fn track(d: &Dir, names: &[&str]) {
+    for name in names {
+        let entry = format!("100644,{},{name}", "0".repeat(39) + "1");
+        let add = [
+            "update-index",
+            "--add",
+            "--info-only",
+            "--cacheinfo",
+            &entry,
+        ];
+        d.git("", &[&["-c", "core.ignorecase=false"][..], &add].concat());
+    }
+}
+
+#[test]
+fn one_file_under_two_names_is_read_once() {
+    let d = Dir::new("case");
+    d.git("", &["init", "-q"]);
+    d.copy("Src/A.ts");
+    let names = ["Src/A.ts", "Src/a.ts", "src/A.ts"];
+    track(&d, &names);
+    if d.0.join("Src/a.ts").exists() {
+        // A file with a body of its own does not match itself.
+        let report = d.clones(".", 0);
+        assert_eq!(report["files"], 1);
+        assert_eq!(report["total"], 0, "{report}");
+    } else {
+        // Where case counts these are three files.
+        d.copy("Src/a.ts");
+        d.copy("src/A.ts");
+        assert_eq!(members(&d.clones(".", 0)), names);
+    }
+}
+
+#[test]
+fn hard_links_are_files_of_their_own() {
+    let d = Dir::new("links");
+    d.git("", &["init", "-q"]);
+    d.copy("a.ts");
+    fs::hard_link(d.0.join("a.ts"), d.0.join("b.ts")).unwrap();
+    d.git("", &["add", "a.ts"]);
+    assert_eq!(members(&d.clones(".", 0)), ["a.ts", "b.ts"]);
+}
+
+/// Writes a program that runs `script`, from a child: a descriptor open here could leak into
+/// another test's child (#42).
+fn program(path: &Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"";
+    let out = common::command("/bin/sh")
+        .args(["-c", write, "sh"])
+        .arg(path)
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// `clones --json` with a `git` on PATH that runs `script`.
+fn with_fake_git(d: &Dir, script: &str) -> Output {
+    program(&d.0.join("bin/git"), script);
+    common::command(env!("CARGO_BIN_EXE_alean"))
+        .current_dir(&d.0)
+        .env("PATH", d.0.join("bin"))
+        .args(["clones", "--json"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_git_of_macos_without_developer_tools_is_no_git() {
+    let d = Dir::new("stub");
+    d.copy("a.ts");
+    for message in [
+        "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)",
+        "xcode-select: note: No developer tools were found, requesting install.",
+    ] {
+        let out = with_fake_git(&d, &format!("echo '{message}' >&2; exit 1"));
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["files"], 1);
+    }
+    // Any other failure stays one.
+    let out = with_fake_git(&d, "echo 'error: xcrun: error: no' >&2; exit 1");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+}
+
+#[test]
+fn the_monitor_of_the_repository_is_not_started() {
+    let d = Dir::new("monitor");
+    d.git("", &["init", "-q"]);
+    d.copy("a.ts");
+    d.git("", &["add", "."]);
+    let ran = d.0.join("ran");
+    let monitor = d.0.join("monitor.sh");
+    // A builtin: only git is on PATH.
+    program(&monitor, &format!(": > '{}'", ran.display()));
+    d.git("", &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+    d.git("", &["ls-files", "--others"]);
+    assert!(ran.exists(), "this git does not start the monitor");
+    fs::remove_file(&ran).unwrap();
+    assert_eq!(d.clones(".", 0)["files"], 1);
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_second_name_is_one_by_the_rules_of_the_file_system() {
+    let d = Dir::new("fold");
+    d.git("", &["init", "-q"]);
+    d.copy("Stra\u{df}e.ts");
+    d.copy("Foo.ts");
+    if !d.0.join("FOO.ts").exists() || !d.0.join("STRASSE.ts").exists() {
+        return; // this file system does not fold names so
+    }
+    // Neither tracked name of the second file is the one on disk.
+    d.git("", &["config", "core.ignorecase", "true"]);
+    track(&d, &["Stra\u{df}e.ts", "STRASSE.ts", "FOO.ts", "foo.ts"]);
+    let report = d.clones(".", 0);
+    assert_eq!(report["files"], 2);
+    assert_eq!(members(&report), ["FOO.ts", "STRASSE.ts"]);
 }

@@ -1,10 +1,11 @@
 //! Read a directory from disk, including untracked test helpers. In a git work tree, git says
 //! which files are ignored; those are left out (#95).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -111,12 +112,21 @@ fn outside(fatal: &str) -> bool {
         || fatal == "fatal: this operation must be run in a work tree"
 }
 
+/// Whether macOS answered in place of git: its `git` only starts the one of the developer tools,
+/// and exits 1 without them.
+fn stub(message: &str) -> bool {
+    message.starts_with("xcrun: error: ") || message.starts_with("xcode-select: ")
+}
+
 fn git<S: AsRef<OsStr>>(root: &Path, args: &[S], until: Instant) -> Result<Git, String> {
     let mut cmd = local_git(root);
     for name in GIT_ELSEWHERE {
         cmd.env_remove(name);
     }
-    cmd.env("GIT_OPTIONAL_LOCKS", "0").args(args);
+    // The repository's fsmonitor may be a program: listing files must not start it.
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args);
     let limits = Limits {
         time: until.saturating_duration_since(Instant::now()),
         stdout_bytes: LIST_BYTES,
@@ -133,7 +143,7 @@ fn git<S: AsRef<OsStr>>(root: &Path, args: &[S], until: Instant) -> Result<Git, 
             if code == Some(1) && (fatal.is_empty() || fatal.starts_with("warning: ")) {
                 return Ok(Git::No);
             }
-            if outside(&fatal) {
+            if outside(&fatal) || (code == Some(1) && stub(&fatal)) {
                 return Ok(Git::Outside);
             }
             if let Some(note) = refusal_note(&fatal) {
@@ -187,6 +197,7 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
     };
     let mut files = Vec::new();
     let mut plain = HashMap::new();
+    let mut seen = HashSet::new();
     let mut budget = ENTRIES;
     for path in list.split(|b| *b == 0) {
         // A trailing slash marks a repository inside this one that is no submodule.
@@ -203,8 +214,18 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
         }
         budget -= 1;
         // Not read: a link, a submodule, a tracked file that is gone, or one behind a link.
-        if plain_dir(root, dir, &mut plain)? && kind(&root.join(path))?.is_some_and(|t| t.is_file())
+        if plain_dir(root, dir, &mut plain)?
+            && let Some(meta) = inspect(&root.join(path))?
+            && meta.is_file()
         {
+            // Git can track two names that the file system takes for one, as those that differ only
+            // in case on macOS. A file with one link has one directory entry, so its inode seen
+            // again is such a name.
+            // ponytail: a hard-linked file under two spellings is read twice; telling a spelling
+            // from a link would need its directory.
+            if meta.nlink() == 1 && !seen.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
             files.push(path.to_owned());
         }
     }
@@ -237,10 +258,10 @@ fn unread(stderr: &[u8], prefix: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The type of an entry itself, a link not followed. `None`: there is none.
-fn kind(path: &Path) -> Result<Option<fs::FileType>, String> {
+/// The metadata of an entry itself, a link not followed. `None`: there is none.
+fn inspect(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match path.symlink_metadata() {
-        Ok(m) => Ok(Some(m.file_type())),
+        Ok(m) => Ok(Some(m)),
         Err(e)
             if matches!(
                 e.kind(),
@@ -262,7 +283,7 @@ fn plain_dir(root: &Path, dir: &Path, seen: &mut HashMap<PathBuf, bool>) -> Resu
         return Ok(known);
     }
     let plain = plain_dir(root, dir.parent().unwrap_or(Path::new("")), seen)?
-        && kind(&root.join(dir))?.is_some_and(|t| t.is_dir());
+        && inspect(&root.join(dir))?.is_some_and(|m| m.is_dir());
     seen.insert(dir.to_owned(), plain);
     Ok(plain)
 }
