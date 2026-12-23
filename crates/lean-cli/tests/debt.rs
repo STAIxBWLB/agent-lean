@@ -384,3 +384,26 @@ fn branch_ref_holding_garbage_is_git_failed() {
         "{v}"
     );
 }
+
+#[test]
+fn a_trailing_carriage_return_belongs_to_the_work_tree() {
+    let d = Dir::new("carriage-return");
+    let sibling = d.0.join("tree");
+    let wt = d.0.join("tree\r");
+    fs::create_dir(&sibling).unwrap();
+    git(&sibling, &["init", "-q"]);
+    fs::write(sibling.join("a.rs"), "// ponytail: sibling\n").unwrap();
+    git(&sibling, &["add", "a.rs"]);
+    git(&sibling, &["commit", "-qm", "base"]);
+    git(
+        &sibling,
+        &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+    );
+    fs::write(wt.join("a.rs"), "// ponytail: linked\n").unwrap();
+
+    let out = alean(&wt, &["debt", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["root"], wt.to_str().unwrap());
+    assert_eq!(v["markers"][0]["text"], "linked");
+}

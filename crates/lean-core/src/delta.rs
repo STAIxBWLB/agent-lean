@@ -50,15 +50,31 @@ pub struct Range {
 
 /// Parse `A..B`. `A...B` and a value without `..` are refused.
 pub fn parse_range(s: &str) -> Result<Range, String> {
-    if s.contains("...") {
-        return Err("A...B (a symmetric difference) is not supported; give A..B".into());
+    let mut separator = None;
+    let mut depth = 0;
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if depth > 0 {
+            // A search may contain regex repetitions such as {2} and escaped braces.
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        } else if s[i..].starts_with("^{/") {
+            depth = 1;
+            chars.next(); // opening brace
+        } else if s[i..].starts_with("...") {
+            return Err("A...B (a symmetric difference) is not supported; give A..B".into());
+        } else if s[i..].starts_with("..") && separator.replace(i).is_some() {
+            return Err("expected a range A..B".into());
+        }
     }
-    let Some((a, b)) = s.split_once("..") else {
-        return Err("expected a range A..B".into());
-    };
-    if b.contains("..") {
-        return Err("expected a range A..B".into());
-    }
+    let i = separator.ok_or("expected a range A..B")?;
+    let (a, b) = (&s[..i], &s[i + 2..]);
     if a.starts_with(":/") || b.starts_with(":/") {
         return Err("a :/text side is not supported; give HEAD^{/text}".into());
     }
@@ -896,7 +912,14 @@ pub fn delta(cwd: &Path, range: &Range) -> Delta {
         Err(e) => return empty.unknown(crate::spawn_failure(&e)),
         Ok(r) => r,
     };
-    let text = String::from_utf8_lossy(&parsed);
+    // The root is also passed to quality as a path. A replacement character
+    // could select a different repository or object store.
+    let Ok(text) = std::str::from_utf8(&parsed) else {
+        return empty.unknown(
+            "git-failed: non-UTF-8 repository path, use a UTF-8 work tree and object directory"
+                .into(),
+        );
+    };
     // Records end at LF alone: a path may hold a carriage return, which `lines` would drop.
     let lines: Vec<&str> = match text.strip_suffix('\n') {
         Some(t) => t.split('\n').collect(),

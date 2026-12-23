@@ -776,3 +776,46 @@ fn quoted_alternates_with_a_colon_are_left_to_git() {
         assert_eq!(json(&out)["totals"]["added"], 1, "{entry}");
     }
 }
+
+#[test]
+fn message_search_dots_on_either_side_are_not_separators() {
+    let (d, first) = one_commit("search-dots", &[("a.rs", b"one\n")]);
+    write(&d.0, "a.rs", b"two\n");
+    let second = commit_all(&d.0, "text with main..HEAD");
+    let search = "HEAD^{/text with main..HEAD}";
+    for (range, base, head) in [
+        (format!("{search}..HEAD~1"), &second, &first),
+        (format!("HEAD~1..{search}"), &first, &second),
+        (format!("{search}..HEAD^{{/main...EAD}}"), &second, &second),
+    ] {
+        let out = alean(&d.0, &["delta", &range, "--json"]);
+        assert!(out.status.success(), "{range}: {out:?}");
+        let v = json(&out);
+        assert_eq!(v["base"], base.as_str());
+        assert_eq!(v["head"], head.as_str());
+    }
+    for range in ["a..b..c", "a...b", search, "HEAD^{/x..y}..b..c"] {
+        assert_eq!(alean(&d.0, &["delta", range]).status.code(), Some(2));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn delta_refuses_a_non_utf8_root_before_using_a_lossy_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = Dir::new("non-utf8");
+    let root = d.0.join(std::ffi::OsStr::from_bytes(&[255]));
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "--allow-empty", "-qm", "base"]);
+    let out = alean(&root, &["delta", "HEAD..HEAD", "--json"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let v = json(&out);
+    assert_eq!(v["status"], "unknown");
+    assert!(
+        v["reason"]
+            .as_str()
+            .unwrap()
+            .contains("non-UTF-8 repository path")
+    );
+}

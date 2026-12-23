@@ -131,7 +131,7 @@ within that text are returned.
 | `age_unknown` | `--age` with any missing ages | Array of markers without attribution |
 | `age_unknown[].path` | Each missing age | Marker path |
 | `age_unknown[].line` | Each missing age | Marker line |
-| `age_unknown[].reason` | Each missing age | `no-commits`, `uncommitted`, `not-attributed`, `shallow-boundary`, `git-failed: <detail>` or `blame-failed: <detail>` |
+| `age_unknown[].reason` | Each missing age | `no-commits`, `uncommitted`, `not-attributed`, `shallow-boundary`, `git-not-found`, `git-failed: <detail>` or `blame-failed: <detail>` |
 | `mentions` | Always | Array of matching lines without a marker |
 | `mentions[].path` | Each mention | Repository-relative path |
 | `mentions[].line` | Each mention | Occurrence line |
