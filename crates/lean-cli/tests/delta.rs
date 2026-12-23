@@ -1080,6 +1080,47 @@ fn disk_respects_checkout_conversions() {
 }
 
 #[test]
+fn disk_respects_repository_filemode() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = disk_repo("filemode");
+    let path = d.0.join("a.rs");
+    git(&d.0, &["config", "core.fileMode", "false"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_clean(&d);
+
+    git(&d.0, &["config", "core.fileMode", "true"]);
+    assert_eq!(git(&d.0, &["status", "--porcelain"]), "M a.rs");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["change"], "modified");
+    assert_eq!(delta["files"][0]["added"], 0);
+    assert_eq!(plain["symbols"].as_array().unwrap().len(), 2);
+    assert_eq!(lines["symbols"], serde_json::json!([]));
+
+    git(&d.0, &["add", "a.rs"]);
+    git(&d.0, &["commit", "-qm", "executable"]);
+    git(&d.0, &["config", "core.fileMode", "false"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_clean(&d);
+
+    // Reverting only the staged text on disk must recover the executable
+    // HEAD entry even though the filesystem mode says non-executable.
+    write(&d.0, "a.rs", b"fn staged() {}\n");
+    git(&d.0, &["add", "a.rs"]);
+    write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");
+    assert_eq!(git(&d.0, &["status", "--porcelain"]), "MM a.rs");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"], serde_json::json!([]));
+    for v in [plain, lines] {
+        assert_eq!(v["symbols"], serde_json::json!([]));
+    }
+    write(&d.0, "a.rs", b"fn changed() {}\nfn b() {}\n");
+    let [delta, plain, lines] = disk_answers(&d, &[]);
+    assert_eq!(delta["files"][0]["added"], 1);
+    assert_eq!(plain["symbols"].as_array().unwrap().len(), 2);
+    assert_eq!(lines["symbols"][0]["name"], "changed");
+}
+
+#[test]
 fn disk_respects_sparse_and_index_flags() {
     let d = disk_repo("sparse");
     let r = &d.0;

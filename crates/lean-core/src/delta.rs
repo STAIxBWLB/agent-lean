@@ -482,6 +482,27 @@ impl Isolated {
                 .args(["-c", "core.fsmonitor=false"]);
             c
         };
+        // Use the repository's executable-bit policy both when detecting
+        // changes and when adding changed files to the private index.
+        let filemode = self.capture(
+            local().args([
+                "config",
+                "--bool",
+                "--default",
+                "true",
+                "--get",
+                "core.fileMode",
+            ]),
+            until,
+            false,
+        )?;
+        if filemode == b"false\n" {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(self.dir.join("config"))
+                .and_then(|mut config| config.write_all(b"[core]\nfileMode = false\n"))
+                .map_err(scratch_error)?;
+        }
         let mut excludes = std::ffi::OsString::from("core.excludesFile=");
         let value = self.capture(&mut excludes_query(&self.root), until, true)?;
         excludes.push(excludes_path(&value));
@@ -537,7 +558,9 @@ impl Isolated {
                     "unmerged index, resolve conflicts first".into(),
                 ));
             }
-            if !modified.contains_key(&record[tab + 1..]) {
+            // Seed modified entries too: with fileMode off Git needs the old
+            // index mode when updating content. Omit deletions before additions.
+            if modified.get(&record[tab + 1..]) != Some(&true) {
                 cached.extend_from_slice(record);
                 cached.push(0);
             }

@@ -183,7 +183,9 @@ a private index and object store and leaves the source index, files and
 objects unchanged. Keep files stable during capture.
 
 - Reuse staged modes and blobs for stat-clean, skip-worktree and
-  assume-unchanged entries. Sparse paths outside the checkout remain in
+  assume-unchanged entries. With repository `core.fileMode=false`, ignore
+  executable-bit changes on disk and retain the indexed mode across content
+  edits. Sparse paths outside the checkout remain in
   the comparison. Submodules use staged gitlinks. Unmerged entries yield
   `unknown`.
 - Apply tracked deletions and edits, including file-to-directory changes.
