@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Output,
 };
 
@@ -618,25 +618,26 @@ fn one_file_under_two_names_is_read_once() {
     assert_eq!(report["files"], want.len());
 }
 
-/// `clones --json` with a `git` on PATH that runs `script`.
-fn with_fake_git(d: &Dir, script: &str) -> Output {
-    let bin = d.0.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    // Written by a child: a descriptor open here could leak into another test's child (#42).
+/// Writes a program that runs `script`, from a child: a descriptor open here could leak into
+/// another test's child (#42).
+fn program(path: &Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"";
     let out = common::command("/bin/sh")
-        .args([
-            "-c",
-            "printf '#!/bin/sh\n%s\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
-            "sh",
-        ])
-        .arg(bin.join("git"))
+        .args(["-c", write, "sh"])
+        .arg(path)
         .arg(script)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+}
+
+/// `clones --json` with a `git` on PATH that runs `script`.
+fn with_fake_git(d: &Dir, script: &str) -> Output {
+    program(&d.0.join("bin/git"), script);
     common::command(env!("CARGO_BIN_EXE_alean"))
         .current_dir(&d.0)
-        .env("PATH", &bin)
+        .env("PATH", d.0.join("bin"))
         .args(["clones", "--json"])
         .output()
         .unwrap()
@@ -667,8 +668,12 @@ fn the_monitor_of_the_repository_is_not_started() {
     d.copy("a.ts");
     d.git("", &["add", "."]);
     let ran = d.0.join("ran");
-    let hook = format!("touch '{}'; false", ran.display());
-    d.git("", &["config", "core.fsmonitor", &hook]);
+    let monitor = d.0.join("monitor.sh");
+    program(&monitor, &format!("touch '{}'", ran.display()));
+    d.git("", &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+    d.git("", &["ls-files", "--others"]);
+    assert!(ran.exists(), "this git does not start the monitor");
+    fs::remove_file(&ran).unwrap();
     assert_eq!(d.clones(".", 0)["files"], 1);
     assert!(!ran.exists());
 }
