@@ -338,10 +338,30 @@ fn rust_comments(bytes: &[u8], mut visit: impl FnMut(usize, usize)) {
             // A quote inside a character or byte character cannot open a string.
             // Do not search ahead for a closing apostrophe across a lifetime.
             b'\'' => {
-                i += match bytes.get(i + 1..) {
-                    Some([b'\\', _, b'\'', ..]) => 4,
-                    Some([_, b'\'', ..]) => 3,
+                let body = &bytes[i + 1..];
+                let len = match body {
+                    [b'\\', b'x', _, _, ..] => 4,
+                    [b'\\', b'u', b'{', tail @ ..] => {
+                        let digits = tail
+                            .iter()
+                            .take_while(|&&b| b.is_ascii_hexdigit() || b == b'_')
+                            .count();
+                        if tail.get(digits) != Some(&b'}') {
+                            i += 1;
+                            continue;
+                        }
+                        4 + digits
+                    }
+                    [b'\\', _, ..] => 2,
+                    [first, ..] if (2..=4).contains(&first.leading_ones()) => {
+                        first.leading_ones() as usize
+                    }
                     _ => 1,
+                };
+                i += if body.get(len) == Some(&b'\'') {
+                    len + 2
+                } else {
+                    1
                 };
             }
             b'"' => {
@@ -621,6 +641,30 @@ let x = 1;/* tag: first */ /* tag: last */
                 (16, "first")
             ]
         );
+    }
+
+    #[test]
+    fn adjacent_char_literals_do_not_hide_empty_comments() {
+        for code in [
+            r#"let a = ['\x41','"'];"#,
+            r#"let a = ['\u{41}','"'];"#,
+            r#"let a = ['é','"'];"#,
+            r#"matches!(c, 'é'|'"');"#,
+            r#"let a = ['é', '"'];"#,
+            r#"let a = ['한','"'];"#,
+            r#"let a = ['🦀','"'];"#,
+            r#"let a = [b'\x41',b'"'];"#,
+        ] {
+            let src = format!("{code}\n// tag:\nlet s = \"// tag: lit\";\n");
+            let hits = scan_path(src.as_bytes(), "tag", "sample.rs", true);
+            assert_eq!(hits.len(), 2, "{code}");
+            assert_eq!(
+                (hits[0].line, hits[0].marker.as_deref()),
+                (2, Some("")),
+                "{code}"
+            );
+            assert_eq!((hits[1].line, &hits[1].marker), (3, &None), "{code}");
+        }
     }
 
     #[test]
