@@ -465,22 +465,56 @@ fn a_git_that_fails_is_unknown_and_never_a_walk() {
 }
 
 #[test]
-fn the_ignore_file_of_the_user_does_not_count() {
+fn the_ignore_file_of_the_user_counts_and_no_other_setting() {
     let d = Dir::new("user");
     d.git("", &["init", "-q"]);
     d.copy("a.ts");
+    d.copy("b.mine.ts");
+    d.copy("mine/c.ts");
+    let rules = "*.mine.ts\n/mine/\n";
+    let ran = d.0.join("ran");
+    program(&d.0.join("monitor.sh"), &format!(": > '{}'", ran.display()));
     fs::create_dir_all(d.0.join("home/.config/git")).unwrap();
-    fs::write(d.0.join("home/.config/git/ignore"), "*.ts\n").unwrap();
-    let out = common::command(env!("CARGO_BIN_EXE_alean"))
-        .current_dir(&d.0)
-        .env("PATH", git_only_path())
-        .env("HOME", d.0.join("home"))
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["clones", "--json"])
-        .output()
-        .unwrap();
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["files"], 1, "{report}");
+    fs::write(d.0.join("home/rules"), rules).unwrap();
+    let files = |dir: &str, config: Option<&str>| {
+        let mut c = common::command(env!("CARGO_BIN_EXE_alean"));
+        c.current_dir(&d.0)
+            .env("PATH", git_only_path())
+            .env("HOME", d.0.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .args(["clones", dir, "--json"]);
+        if let Some(text) = config {
+            fs::write(d.0.join("home/config"), text).unwrap();
+            c.env("GIT_CONFIG_GLOBAL", d.0.join("home/config"));
+        }
+        let out = c.output().unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        match report["status"].as_str() {
+            Some("known") => Ok(report["files"].as_u64().unwrap()),
+            _ => Err(report["reason"].as_str().unwrap().to_owned()),
+        }
+    };
+    assert_eq!(files(".", None), Ok(3));
+    let monitor = d.0.join("monitor.sh");
+    let config = format!(
+        "[core]\n\texcludesFile = ~/rules\n\tfsmonitor = {}\n",
+        monitor.display()
+    );
+    assert_eq!(files(".", Some(&config)), Ok(1));
+    assert!(!ran.exists());
+    // A directory that only the user ignores is walked when named.
+    assert_eq!(files("mine", Some(&config)), Ok(1));
+    // Git's default place.
+    fs::write(d.0.join("home/.config/git/ignore"), rules).unwrap();
+    assert_eq!(files(".", None), Ok(1));
+    // A setting of the repository wins, as in git.
+    d.git("", &["config", "core.excludesFile", "/dev/null"]);
+    assert_eq!(files(".", Some(&config)), Ok(3));
+    d.git("", &["config", "--unset", "core.excludesFile"]);
+    // A configuration that git cannot read is no empty one.
+    let reason = files(".", Some("[core\n")).unwrap_err();
+    assert!(reason.starts_with("git-failed: bad config"), "{reason}");
 }
 
 #[test]

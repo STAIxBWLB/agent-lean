@@ -7,13 +7,13 @@ use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use clap::Args;
 use lean_code::Lang;
 use lean_code::clones::{Detector, Group, Report};
-use lean_core::delta::local_git;
+use lean_core::delta::{excludes_path, excludes_query, local_git};
 use lean_core::{MAX_FILE_BYTES, git_reason, refusal_note};
 use lean_engine::capture::{Limits, Outcome, capture};
 use serde_json::json;
@@ -120,13 +120,16 @@ fn stub(message: &str) -> bool {
 
 fn git<S: AsRef<OsStr>>(root: &Path, args: &[S], until: Instant) -> Result<Git, String> {
     let mut cmd = local_git(root);
+    // The repository's fsmonitor may be a program: listing files must not start it.
+    cmd.args(["-c", "core.fsmonitor=false"]).args(args);
+    answer(cmd, until)
+}
+
+fn answer(mut cmd: Command, until: Instant) -> Result<Git, String> {
     for name in GIT_ELSEWHERE {
         cmd.env_remove(name);
     }
-    // The repository's fsmonitor may be a program: listing files must not start it.
-    cmd.env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["-c", "core.fsmonitor=false"])
-        .args(args);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     let limits = Limits {
         time: until.saturating_duration_since(Instant::now()),
         stdout_bytes: LIST_BYTES,
@@ -169,24 +172,37 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
         Git::No => return Err("git-failed: no message".into()),
     };
     prefix.pop(); // the newline
+    // Of the user's configuration only the ignore file counts, as for `git status`.
+    let mut excludes = OsString::from("core.excludesFile=");
+    excludes.push(match answer(excludes_query(root), until)? {
+        Git::Done(out, _) => excludes_path(&out),
+        Git::No => excludes_path(b""), // not set
+        Git::Outside => return Ok(None),
+    });
+    let with_excludes = |args: &[&str]| {
+        let mut all = vec![OsString::from("-c"), excludes.clone()];
+        all.extend(args.iter().map(OsString::from));
+        all
+    };
     // The top of a work tree is never ignored. Any other directory is asked for by its path from
     // there: `.` would also match a rule for the contents alone, such as `*` or `/src/*`.
     if let Some(dir) = prefix.strip_suffix(b"/") {
         let path = OsString::from_vec([b":(top)", dir].concat());
         // --no-index: a tracked file in an ignored directory does not change that it is ignored.
-        let args = ["check-ignore", "-q", "--no-index", "--"].map(OsString::from);
-        match git(root, &[&args[..], &[path]].concat(), until)? {
+        let mut args = with_excludes(&["check-ignore", "-q", "--no-index", "--"]);
+        args.push(path);
+        match git(root, &args, until)? {
             Git::No => {}
             Git::Done(..) | Git::Outside => return Ok(None),
         }
     }
-    let args = [
+    let args = with_excludes(&[
         "ls-files",
         "-z",
         "--cached",
         "--others",
         "--exclude-standard",
-    ];
+    ]);
     let list = match git(root, &args, until)? {
         Git::Done(list, warnings) => {
             unread(&warnings, &prefix)?;
