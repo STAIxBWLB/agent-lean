@@ -279,9 +279,12 @@ pub fn parse_report(
     // A report the engine narrowed is never a full answer, whatever its counts say.
     // Per the pinned engine's legend each of these means that kinds or history were left out.
     // `memory_pressure`, `memory_need` and `kinds_next` only come with one of them. The others
-    // do not narrow the answer: they describe the range (stale_tree, renames_window_truncated,
-    // churn), count what makes no row (coupling_changes), or name what a kind never reads
-    // (unscanned_langs, on every range with Rust, api-unread, shell_cut, ratchet_unread).
+    // are accepted: they describe the range (stale_tree, renames_window_truncated, churn), count
+    // what makes no row (coupling_changes), or name a limit of one kind that the engine itself
+    // does not call partial. Those are languages a kind has no reader for (unscanned_langs, on
+    // every range with Rust, api-unread), shell files nested too deep for defect-shape
+    // (shell_cut) and versions the ratchet could not measure (ratchet_unread). Rows of that kind
+    // may be missing there; docs/contracts.md says so.
     if [
         "kinds_skipped",
         "skipped_why",
@@ -472,6 +475,13 @@ pub fn quality(
     lean_core::delta::engine_git_env(&mut cmd);
     for k in ["TAR_OPTIONS", "TAR_READER_OPTIONS", "TAR_WRITER_OPTIONS"] {
         cmd.env_remove(k);
+    }
+    // The engine's own variables go too: RIPWIRE_CACHE_DIR would win over the TMPDIR set below,
+    // RIPWIRE_QUALITY_OFF drops rows without a word in the report, and the cache key holds none.
+    for (k, _) in std::env::vars_os() {
+        if k.as_encoded_bytes().starts_with(b"RIPWIRE_") {
+            cmd.env_remove(k);
+        }
     }
     cmd.current_dir(root);
     // The engine keeps its base snapshots under TMPDIR, where `alean rw` leaves its own, made

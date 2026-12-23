@@ -258,11 +258,20 @@ engine on a miss. A complete report requires engine exit 0 or 2.
 The rows are those of ripwire 0.7.3. A `coupling` row is a new import cycle
 between two areas of the tree and never gates. Earlier engines also gave a
 `coupling` row for every file, class or directory whose dependencies rose.
-Those rows are gone, and `regressions` and `minor` no longer count them. The
-engine now only counts them (`coupling_changes`), and that count is not
-carried over. Its report-only sections (improvements, functions with similar
+Those rows are gone, and `regressions` and `minor` no longer count them. In
+0.7.1 a new import cycle outside test files gated. It no longer does, so
+`gating` can drop too, and a new cycle inside one area, or one that already
+crossed areas at the base, gives no row at all. The engine only counts what
+it left out (`coupling_changes`, `coupling_cycles_folded`), and those counts
+are not carried over. Its report-only sections (improvements, functions with similar
 names, assertion grades of tests, dependency changes) are not carried over
 either.
+
+A known report can still lack rows of one kind where the engine has a limit
+that it does not treat as a partial answer: `defect-shape` reads only C, C++,
+Python, Bash and Markdown and skips a shell file nested deeper than 64 levels,
+and `api-surface` does not read every language. The engine's own `RIPWIRE_*`
+variables do not reach it for this report.
 
 Unknown quality carries one of these reasons.
 
