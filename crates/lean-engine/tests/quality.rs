@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lean_engine::capture::{Limits, QUALITY_LIMITS};
-use lean_engine::quality::{Options, Quality, quality};
+use lean_engine::quality::{Options, Quality, Refused, Report, parse_report, quality};
 use lean_engine::{Context, PinTable, PlatformPin};
 use sha2::{Digest, Sha256};
 
@@ -300,10 +300,14 @@ fn a_changed_acks_file_another_engine_or_a_damaged_entry_is_a_miss() {
 }
 
 #[test]
-fn a_report_cached_under_the_v1_contract_is_not_read() {
-    // The key as v1 wrote it. The contract is spelled out, not taken from `CONTRACT`: the test
-    // must fail when that is set back (#79).
-    const V1: &str = "lean.delta.quality/v1";
+fn a_report_cached_under_an_older_contract_is_not_read() {
+    older_contract_is_a_miss("v1-entry", "lean.delta.quality/v1");
+    older_contract_is_a_miss("v2-entry", "lean.delta.quality/v2");
+}
+
+fn older_contract_is_a_miss(case: &str, old: &str) {
+    // The key as that version wrote it. The contract is spelled out, not taken from `CONTRACT`:
+    // the test must fail when that is set back (#79).
     let key = |contract: &str, fields: &serde_json::Value| -> String {
         let f = |k: &str| fields[k].as_str().unwrap().to_string();
         let text = format!(
@@ -318,7 +322,7 @@ fn a_report_cached_under_the_v1_contract_is_not_read() {
             .map(|b| format!("{b:02x}"))
             .collect()
     };
-    let s = setup("v1-entry", &good(), 0);
+    let s = setup(case, &good(), 0);
 
     // An entry of this engine and range, written to another directory by the current writer.
     let other = Options {
@@ -336,17 +340,17 @@ fn a_report_cached_under_the_v1_contract_is_not_read() {
         .path();
     let mut entry: serde_json::Value =
         serde_json::from_slice(&fs::read(&written).unwrap()).unwrap();
-    // `key` is the product's recipe, so the v1 entry below lies where v1 looked for it.
+    // `key` is the product's recipe, so the old entry below lies where that version looked for it.
     let contract = entry["fields"]["contract"].as_str().unwrap().to_string();
     assert_eq!(entry["key"], key(&contract, &entry["fields"]));
 
-    // The same entry under v1: only the contract, and with it the key, differs.
-    let v1_key = key(V1, &entry["fields"]);
-    entry["fields"]["contract"] = V1.into();
-    entry["key"] = v1_key.clone().into();
+    // The same entry under the old one: only the contract, and with it the key, differs.
+    let old_key = key(old, &entry["fields"]);
+    entry["fields"]["contract"] = old.into();
+    entry["key"] = old_key.clone().into();
     let cache = s.tmp.0.join("cache");
     fs::create_dir_all(&cache).unwrap();
-    fs::write(cache.join(format!("{v1_key}.json")), entry.to_string()).unwrap();
+    fs::write(cache.join(format!("{old_key}.json")), entry.to_string()).unwrap();
 
     let before = s.runs();
     assert_eq!(reason(&s.run(false)), "not-computed");
@@ -514,4 +518,86 @@ fn a_cache_entry_that_fails_the_report_checks_is_a_miss() {
         fs::write(&p, v.to_string()).unwrap();
     }
     assert_eq!(reason(&s.run(false)), "not-computed");
+}
+
+/// Reports of the pinned engine for three ranges of this repository, as it printed them.
+const RECORDED: [&str; 3] = [
+    include_str!("fixtures/quality-0.7.3-74cad2a..70b2e04.xml"),
+    include_str!("fixtures/quality-0.7.3-9a9070e..74cad2a.xml"),
+    include_str!("fixtures/quality-0.7.3-4dacbdd..9a9070e.xml"),
+];
+
+fn parse(text: &str) -> Result<Report, Refused> {
+    let id = |name: &str| {
+        let rest = text.split_once(&format!(" {name}=\"")).unwrap().1;
+        rest[..40].to_string()
+    };
+    parse_report(text.as_bytes(), &id("base_ref"), &id("target_ref"), "e")
+}
+
+#[test]
+fn recorded_reports_of_the_pinned_engine_are_read() {
+    let counts = RECORDED.map(|text| {
+        let r = parse(text).unwrap();
+        (r.regressions, r.gating, r.minor, r.rows.len())
+    });
+    assert_eq!(counts, [(4, 1, 0, 4), (16, 3, 5, 16), (16, 2, 10, 16)]);
+    // The recordings hold the new root count and two of the new sections.
+    assert!(RECORDED[0].contains(" coupling_changes=\"19\""));
+    assert!(RECORDED[1].contains("<namesakes ") && RECORDED[1].contains("<ta "));
+}
+
+/// `text` with `new` before the closing tag of the report.
+fn with_element(text: &str, new: &str) -> String {
+    let (head, tail) = text.rsplit_once("</quality-delta>").unwrap();
+    format!("{head}{new}</quality-delta>{tail}")
+}
+
+#[test]
+fn report_only_sections_are_skipped_and_other_elements_refused() {
+    for text in RECORDED {
+        let plain = parse(text).unwrap();
+        for section in [
+            "<deps n=\"1\"><dep change=\"add\" pkg=\"x\" now=\"1\" p=\"Cargo.toml:9\" table=\"dependencies\"/></deps>",
+            "<namesakes new_fns=\"1\" n=\"1\" expected=\"0.0\"><nn sym=\"f\"/></namesakes>",
+        ] {
+            assert_eq!(
+                parse(&with_element(text, section)).as_ref(),
+                Ok(&plain),
+                "{section}"
+            );
+        }
+        for element in [
+            "<invented/>",
+            "<verdict v=\"pass\"/>",
+            "<out-of-scope n=\"0\"></out-of-scope>",
+            "<ta p=\"a.rs:1\"/>",
+        ] {
+            let got = parse(&with_element(text, element));
+            assert_eq!(got, Err(Refused::Unexpected), "{element}");
+        }
+    }
+}
+
+#[test]
+fn every_narrowing_attribute_is_refused() {
+    for (attr, why) in [
+        ("kinds_skipped=\"duplication\"", "unstated"),
+        ("skipped_why=\"selector,memory\"", "selectormemory"),
+        ("ingest_scope=\"changed-files\"", "unstated"),
+        ("memory_stop=\"crawl\"", "memory"),
+        ("memory_skipped=\"duplication\"", "unstated"),
+        ("unread_history=\"churn-tree\"", "unread-history"),
+        ("also_skipped=\"stale-acks\"", "also-skipped"),
+    ] {
+        for text in RECORDED {
+            let narrowed = text.replacen(" regressions=\"", &format!(" {attr} regressions=\""), 1);
+            assert_ne!(narrowed, text);
+            assert_eq!(
+                parse(&narrowed),
+                Err(Refused::Partial(why.into())),
+                "{attr}"
+            );
+        }
+    }
 }

@@ -42,7 +42,7 @@ fn missing_engine_reports_the_pin_and_exits_3() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["v"], 1);
     assert_eq!(v["kind"], "lean.engine");
-    assert_eq!(v["pin"]["version"], "0.7.1");
+    assert_eq!(v["pin"]["version"], "0.7.3");
     assert!(v.get("path").is_none());
     assert_eq!(v["rejected"][0]["reason"], "not-found");
     assert!(

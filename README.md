@@ -432,7 +432,7 @@ a control character is a usage error. Exit 0 known, 3 unknown, 2 usage error.
 
 ### `alean engine status`
 
-The engine is ripwire 0.7.1, pinned by the sha256 of its upstream release
+The engine is ripwire 0.7.3, pinned by the sha256 of its upstream release
 archive and of the `ripwire` binary, for macOS arm64, Linux x64 and Linux arm64.
 Candidates are the data-directory binary (`$XDG_DATA_HOME/alean/bin/ripwire` or
 `~/.local/share/alean/bin/ripwire`), then `ripwire` on `PATH`. A candidate is

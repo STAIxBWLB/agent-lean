@@ -17,8 +17,9 @@ use crate::capture::{Limits, Outcome, capture};
 use crate::{Context, PinTable, Status as EngineState, engine_command, resolve};
 
 /// The version of the cached quality part; part of the cache key. v2: reports computed with
-/// the engine's git and scratch directory kept apart from the user's (#69).
-pub const CONTRACT: &str = "lean.delta.quality/v2";
+/// the engine's git and scratch directory kept apart from the user's (#69). v3: the report of
+/// ripwire 0.7.3, where `coupling` keeps only new import cycles between areas (#95).
+pub const CONTRACT: &str = "lean.delta.quality/v3";
 /// The file the engine applies to its report; its content is part of the cache key.
 pub const ACKS_FILE: &str = ".ripwire_quality_acks";
 /// Most cache entries kept; the oldest are removed above it.
@@ -276,8 +277,11 @@ pub fn parse_report(
     let doc = roxmltree::Document::parse(text).map_err(|_| Refused::Unexpected)?;
     let r = doc.root_element();
     // A report the engine narrowed is never a full answer, whatever its counts say.
-    // Per the pinned engine's legend each of these means rows or acks may be missing;
-    // other root attributes (stale_tree, renames_window_truncated, churn) are harmless.
+    // Per the pinned engine's legend each of these means that kinds or history were left out.
+    // `memory_pressure`, `memory_need` and `kinds_next` only come with one of them. The others
+    // do not narrow the answer: they describe the range (stale_tree, renames_window_truncated,
+    // churn), count what makes no row (coupling_changes), or name what a kind never reads
+    // (unscanned_langs, on every range with Rust, api-unread, shell_cut, ratchet_unread).
     if [
         "kinds_skipped",
         "skipped_why",
@@ -325,8 +329,9 @@ fn check_report(r: roxmltree::Node, base: &str, head: &str, engine: &str) -> Opt
     for c in r.children().filter(|c| c.is_element()) {
         match c.tag_name().name() {
             "r" => {}
-            // Acked and stale-ack rows, and what got better, never count.
-            "sa" | "improved" => continue,
+            // Acked and stale-ack rows, what got better, and the report-only sections of 0.7.3
+            // never count. `verdict` and `out-of-scope` belong to calls that are not made here.
+            "sa" | "improved" | "namesakes" | "asserts" | "deps" => continue,
             _ => return None,
         }
         let symbol = c.attribute("sym").or_else(|| c.attribute("members"))?;

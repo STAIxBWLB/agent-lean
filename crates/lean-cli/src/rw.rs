@@ -87,7 +87,7 @@ mod tests {
             v: 1,
             kind: "lean.engine",
             pin: PinView {
-                version: "0.7.1".into(),
+                version: "0.7.3".into(),
                 platform: "macos-x64".into(),
             },
             status,

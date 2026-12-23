@@ -254,6 +254,16 @@ Quality uses a cached report when available. The cache keeps up to 512
 entries keyed by both commits, engine hash, quality contract version and
 the hash or absence of `.ripwire_quality_acks`. Only `--quality` runs the
 engine on a miss. A complete report requires engine exit 0 or 2.
+
+The rows are those of ripwire 0.7.3. A `coupling` row is a new import cycle
+between two areas of the tree and never gates. Earlier engines also gave a
+`coupling` row for every file, class or directory whose dependencies rose.
+Those rows are gone, and `regressions` and `minor` no longer count them. The
+engine now only counts them (`coupling_changes`), and that count is not
+carried over. Its report-only sections (improvements, functions with similar
+names, assertion grades of tests, dependency changes) are not carried over
+either.
+
 Unknown quality carries one of these reasons.
 
 - `not-computed`, `engine-missing` or `acks-unreadable: <detail>`
