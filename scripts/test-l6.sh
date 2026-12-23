@@ -1,8 +1,11 @@
 #!/bin/sh
+# L6_TMP_PARENT: an existing absolute directory for the fixtures instead of /tmp, for a machine
+# with an instruction entry (CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude) in /tmp or above.
 set -eu
 cd "$(dirname "$0")"
 python3 -I - <<'PY'
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +16,7 @@ def run(script, data, ok=True, reason=None, error=None):
     """data: a value, or a string of raw JSON. reason: refused without a sheet. error: with one."""
     text = data if isinstance(data, str) else json.dumps(data) if data is not None else "{"
     result = subprocess.run([sys.executable, "-I", script], input=text, capture_output=True, text=True)
-    assert result.returncode == (0 if ok else 1), (script, result.returncode)
+    assert result.returncode == (0 if ok else 1), (script, result.returncode, result.stderr)
     assert "private-marker" not in result.stderr + result.stdout
     assert "Traceback" not in result.stderr
     if reason:
@@ -27,7 +30,10 @@ def run(script, data, ok=True, reason=None, error=None):
 run("l6-preflight.py", None, False, "Invalid JSON. Supply a well-formed fixture object.")
 run("l6-preflight.py", {}, False, "Missing or invalid root. Supply an absolute directory.")
 # Not TMPDIR: it may lie below a home directory, whose own .claude refuses every root there.
-with TemporaryDirectory(dir="/tmp") as tmp:
+chosen = os.environ.get("L6_TMP_PARENT")
+if chosen and not (os.path.isabs(chosen) and os.path.isdir(chosen)):
+    sys.exit("Unusable L6_TMP_PARENT. Set it to an existing absolute directory.")
+with TemporaryDirectory(dir=chosen or "/tmp") as tmp:
     base = Path(tmp).resolve()
     live = {name: str(base / name) for name in ("default", "orca")}
     for folder in live.values():
@@ -68,6 +74,28 @@ with TemporaryDirectory(dir="/tmp") as tmp:
             counts = record["counts"][role]
             for rule in ("alean", "ponytail-full"):
                 assert counts[rule] == rules[record["arm"]].count(rule)
+
+    def rehearse(parent):
+        env = dict(os.environ, L6_TMP_PARENT=str(parent), L6_NESTED="1")
+        return subprocess.run(["sh", "test-l6.sh"], env=env, capture_output=True, text=True)
+
+    # A chosen parent is used, and the ancestor check stays on there. A nested run skips this, or
+    # it would start itself without end if the check were broken.
+    if "L6_NESTED" not in os.environ:
+        clean, dirty = base / "clean", base / "dirty"
+        clean.mkdir()
+        os.utime(clean, (0, 0))
+        passed = rehearse(clean)
+        assert passed.returncode == 0, passed.stderr
+        # Its own directory was made and removed there.
+        assert clean.stat().st_mtime > 0 and not any(clean.iterdir())
+        dirty.mkdir()
+        (dirty / "AGENTS.md").touch()
+        refused = rehearse(dirty)
+        assert refused.returncode and "Instruction entry above root." in refused.stderr, refused.stderr
+        refused = rehearse("relative")
+        assert refused.returncode and refused.stderr.startswith("Unusable L6_TMP_PARENT."), refused.stderr
+
     run("l6-preflight.py", dict(data, production=dict(live, orca=str(base / "private-marker"))),
         False, "Unavailable production.orca. Supply an existing canonical directory.")
     root = Path(data["root"])
@@ -78,6 +106,9 @@ with TemporaryDirectory(dir="/tmp") as tmp:
     for folder in protected:
         data["production"] = dict(live, orca=str(folder))
         check(error="production.orca overlaps root. Separate the fixture trees.")
+    # An overlap is reported with its records even if the other path is unavailable.
+    data["production"] = dict(default=str(base), orca=str(base / "private-marker"))
+    check(error="production.default overlaps root. Separate the fixture trees.")
     # The two production stand-ins are compared with each other as well.
     outer = base / "outer"
     inner = outer / "inner"
@@ -119,7 +150,6 @@ with TemporaryDirectory(dir="/tmp") as tmp:
     # A binary on PATH cannot supply delivery evidence.
     binary = base / "alean"
     binary.touch(mode=0o755)
-    import os
     os.environ["PATH"] = str(base)
     data["delivery"]["all-on"]["parent"] = []
     check(arm="all-on")
