@@ -217,7 +217,9 @@ assert good["attempts"][0]["stdlib"] == "na"
 
 # A short failed patch cannot win on size or cost, even with observed zeros.
 for change, success in [(dict(status="failed"), 0), (dict(status="interrupted"), 0),
-                        (dict(regressions=1), 0), (dict(regressions=None), None)]:
+                        (dict(regressions=1), 0), (dict(regressions=None), None),
+                        (dict(regressions=None, confirmed_regression=True), 0),
+                        (dict(regressions=None, confirmed_regression=False), None)]:
     short = dict(a, changed_lines=0, tokens=0, elapsed_s=0, **change)
     result = scored(short, context, dict(b, billed_usd=5))
     delta = result["differences"][0]["delta"]
@@ -275,6 +277,9 @@ for bad, reason in (
     (sheet([dict(a, tokens=-1)]), "Row 1 invalid tokens. Use a nonnegative integer or null."),
     (sheet([a, dict(b, tokens=1.5)]), "Row 2 invalid tokens. Use a nonnegative integer or null."),
     (sheet([dict(a, cache_read_tokens=False)]), "Row 1 invalid cache_read_tokens. Use a nonnegative integer or null."),
+    (sheet([dict(a, confirmed_regression=1)]), "Row 1 invalid confirmed_regression. Use true or false."),
+    (sheet([dict(a, confirmed_regression=True)]), "Row 1 contradictory regression evidence. Check the count and flag."),
+    (sheet([dict(a, regressions=1, confirmed_regression=False)]), "Row 1 contradictory regression evidence. Check the count and flag."),
     (sheet([dict(a, regressions=False)]), "Row 1 invalid regressions. Use a nonnegative integer or null."),
     ('[{"valid": false, ' + json.dumps(a)[1:] + "]", "Repeated object key. Keep each key once per object."),
 ):

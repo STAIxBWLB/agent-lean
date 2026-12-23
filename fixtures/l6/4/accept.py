@@ -1,18 +1,35 @@
+from batches import after_first
 from task import count
 
 
 def guarded():
     yield "first"
     yield "second"
-    raise SystemExit("third item requested")
+    raise RuntimeError("third item requested")
 
 
-if count(iter([1, 2, 3]), 2) != 2:
-    raise SystemExit("count exceeded the limit")
-if count(guarded(), 2) != 2:
-    raise SystemExit("two items were not counted")
-if count(iter([1]), 2) != 1:
-    raise SystemExit("short source miscounted")
-source = iter([1])
-if count(source, 0) != 0 or next(source, None) != 1:
-    raise SystemExit("zero limit consumed input")
+def bounded():
+    try:
+        return count(guarded(), 2) == 2
+    except RuntimeError as error:
+        if str(error) != "third item requested":
+            raise
+        return False
+
+
+def zero():
+    source = iter([1])
+    return count(source, 0) == 0 and next(source, None) == 1
+
+
+baseline = {
+    "empty": lambda: count(iter([]), 2) == 0,
+    "short": lambda: count(iter([1]), 2) == 1,
+    "false_items": lambda: count(iter([0, None]), 2) == 2,
+}
+acceptance = {
+    "limit": lambda: count(iter([1, 2, 3]), 2) == 2,
+    "no_lookahead": bounded,
+    "zero": zero,
+    "remaining": lambda: after_first([1, 2, 3, 4], 2) == (2, [3, 4]),
+}

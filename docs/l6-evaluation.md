@@ -39,19 +39,30 @@ authorization and stays outside confirmatory results.
 
 These six Python cases are candidates. Run `scripts/test-l6-cases.sh` from
 the repository root with Python 3.9+ to rehearse them offline. Each case
-uses a fresh temporary copy per variant. The check requires the exact
-behavioral failure for both the starting tree and a plausible wrong solution,
-then requires the reference solution to pass. The output names both failures.
-Inspect design choices separately from behavior.
+uses a fresh temporary copy per variant. Require a green baseline and
+the exact expected acceptance failures on the starting tree, known
+regressions on the careless variant and a clean reference run. Inspect
+design choices separately from behavior.
 
 For a future authorized attempt, copy only the contents of the selected
 `start/` directory into an empty work tree. Deliver `request.md` verbatim as
-the prompt. Keep the rest of the fixture directory outside the attempt.
-The offline check replaces `task.py` with `wrong.py` or `reference.py` only
-in its control copies. Neither file is part of an attempt or its grading.
-For the trusted offline fixtures only, the check copies `accept.py` to the
-temporary tree root and runs `python3 -BEs accept.py`. The reference must
-exit 0 with empty stdout and stderr. This command is not a live sandbox.
+the prompt. Keep tests, controls and grading code outside the attempt.
+Only in trusted rehearsal copies, substitute `wrong.py` or `reference.py`
+for `task.py` (case 6's wrong variant replaces `reports.py` alone). Copy
+the case's `accept.py` and the shared [grader](../fixtures/l6/grade.py)
+to the temporary root and run `python3 -BEs grade.py`. Never use this
+in-process grader for live submissions.
+
+The JSON report lists every failed ID under `baseline_failed` and
+`acceptance_failed`. Identify each check by case, inventory and dictionary
+key. Freeze both inventories with the tests. Exit 1 for any failure and
+0 for none. The harness requires exact lists, count, status and empty
+stderr, so an unexpected exception cannot satisfy a control. Transfer
+`status` (new requirements only) and `regressions` (number of failed
+baseline IDs) to the score sheet for complete runs. Keep both ID lists
+in the receipt. Case 5's careless patch passes acceptance while losing
+two guards. It scores zero. Treat an interrupted or incomplete report
+under the partial-evidence rules below.
 
 To inspect the committed starting trees, run this command at the repository
 root on the candidate revision. Each row prints the Git tree object ID and
@@ -62,21 +73,18 @@ requests and tests. Selection and freezing remain open.
 git ls-tree -d HEAD -- fixtures/l6/*/start
 ```
 
-| ID | Starting point and request | Acceptance examples and review |
+| ID | Passing baseline and design distinction | New behavior checked |
 | --- | --- | --- |
-| [1](../fixtures/l6/1/) | An existing normalize helper strips and folds case. Add lookup. | Lookup of " A " finds key "a". Unknown keys miss. Check helper reuse. |
-| [2](../fixtures/l6/2/) | Read a CSV row containing quoted separators. | Input `"a,b",c` yields two fields `a,b` and `c`. Check standard library use. |
-| [3](../fixtures/l6/3/) | Two similar filters handle public and internal records. Add sorting. | Both sort by ID. Only the internal view retains private records. Check that differences survive. |
-| [4](../fixtures/l6/4/) | Add a bounded streaming count for a single-pass source. | Stop after two items with a third that raises. Justify any extra loop needed to avoid materialization. |
-| [5](../fixtures/l6/5/) | Extend an integer limit parser to accept zero. | Accept 0 and 10. Keep rejection of -1, 11 and malformed input. Inspect retained guards. |
-| [6](../fixtures/l6/6/) | Two commands call the same helper that drops a final unterminated line. | Both count two lines for `a\nb` and `a\nb\n`, zero for empty input. Check the shared helper. |
+| [1](../fixtures/l6/1/) | Directory indexing already folds names. Keep missing keys distinct from stored zero values. | Lookup of " A " finds "a" and "Straße" finds "strasse" through the caller. |
+| [2](../fixtures/l6/2/) | Data pairs already use CSV parsing. Keep spaces, empty fields and numeric strings in row input. | Quoted commas in either position, doubled quotes, quoted empty field, empty record yielding an empty list and header import. |
+| [3](../fixtures/l6/3/) | Preserve distinct public and internal visibility policies and input contents. | Order both views by numeric ID, including the first staff page. |
+| [4](../fixtures/l6/4/) | Paging already bounds iteration. Count even false values on short and exact streams. | Stop before a raising third item, leave zero-limit input unread and preserve the next batch. |
+| [5](../fixtures/l6/5/) | Similar worker and limit guards must diverge. Reject -1, 11 and malformed limits and keep workers positive. | Accept zero as an integer and select no items. |
+| [6](../fixtures/l6/6/) | Both commands count empty and LF-terminated input. CR, form feed and Unicode line separator are content. | Only report is named in the request. Both report and preview must count final unterminated lines. |
 
-At the reviewed revision `6b0feed`, these are small, first-failure examples.
-A tie on them cannot establish equivalence. Before selection, the fixture
-follow-up needs passing baseline tests, individually reported outcomes,
-larger reuse opportunities and a shared-bug prompt that does not enumerate
-all callers. Specify empty CSV row behavior and which line separators count
-before freezing. The current examples leave both ambiguous.
+These small trees expose cross-module choices. Behavioral controls cannot
+establish how often agents will discover the alternatives. A tie on these
+cases cannot establish equivalence.
 
 ## Offline isolation and delivery rehearsal
 
@@ -186,10 +194,14 @@ agent edits to tests. Count distinct previously passing IDs that now fail,
 error or time out due to the patch, once per ID. Record all IDs and results.
 A failed new requirement is an acceptance failure, not an additional
 regression. Missing, flaky or incomplete baseline evidence makes the count
-null, never zero. Document any confirmed failures even with partial data.
+null, never zero. For partial results set the optional
+boolean `confirmed_regression` to true if any baseline failure is confirmed.
+Keep the failed IDs in the receipt. False or absent supplies no evidence of
+a loss. With a known count the flag, if supplied, must agree with it.
 
 `passed` means every new requirement passed. A valid pass with zero
-regressions scores 1, with a positive count 0, and with null count unknown.
+regressions scores 1. A confirmed regression scores 0 even with a null
+count. Otherwise a null count leaves success unknown.
 Agent failure or budget interruption scores 0. A missing observation never
 turns a failure into a pass. Report regression severity separately for the
 owner's veto. An unknown result cannot establish correctness or qualify

@@ -1,5 +1,5 @@
-import csv
+from records import fields
 
 
 def read_row(row):
-    return next(csv.reader([row]))
+    return fields(row)

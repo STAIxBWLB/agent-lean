@@ -1,5 +1,5 @@
+import csv
+
+
 def read_row(row):
-    if row.startswith('"'):
-        first, rest = row[1:].split('",', 1)
-        return [first, *rest.split(",")]
-    return row.split(",")
+    return [field for field in next(csv.reader([row])) if field]

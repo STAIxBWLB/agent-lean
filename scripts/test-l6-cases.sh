@@ -2,38 +2,48 @@
 set -eu
 cd "$(dirname "$0")/.."
 python3 -IB - <<'PY'
+import json
 from pathlib import Path
 from shutil import copyfile, copytree
 from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
 
-# A crash, failed import or different behavioral failure must fail this check.
-reasons = {
-    1: ("padded uppercase key missed", "equivalent name missed"),
-    2: ("quoted comma split the first field", "later quoted field or empty field lost"),
-    3: ("public view out of order", "private record exposed"),
-    4: ("count exceeded the limit", "third item requested"),
-    5: ("valid limit 0 rejected", "invalid limit '-1' accepted"),
-    6: (r"report miscounted 'a\nb'", r"preview miscounted 'a\nb'"),
+# Exact failures in order: unmet on start, lost on wrong, unmet on wrong.
+expected = {
+    1: (["padded", "equivalent"], ["zero_value", "missing_list"], ["padded", "equivalent"]),
+    2: (["quoted_first", "quoted_later", "escaped_quote", "empty_row", "quoted_empty", "header"],
+        ["empty_fields"], ["quoted_later", "quoted_empty"]),
+    3: (["public_order", "internal_order", "staff_page"], ["public_visibility"], ["public_order"]),
+    4: (["limit", "no_lookahead", "zero", "remaining"],
+        ["false_items"], ["no_lookahead", "zero", "remaining"]),
+    5: (["zero", "disabled"], ["negative", "overflow"], []),
+    6: (["report_tail", "report_single", "preview_tail", "preview_single"],
+        ["report_form_feed", "report_carriage", "report_unicode"], ["preview_tail", "preview_single"]),
 }
 
-for number, (baseline, wrong) in reasons.items():
+for number, (initial, lost, unmet) in expected.items():
     case = Path("fixtures/l6") / str(number)
     if not (case / "request.md").read_text(encoding="utf-8").strip():
         sys.exit(f"Case {number} has no request. Supply the task text.")
-    for variant, reason in [("start", baseline), ("wrong", wrong), ("reference", None)]:
+    for variant, regressions, failures in [
+        ("start", [], initial), ("wrong", lost, unmet), ("reference", [], []),
+    ]:
         with TemporaryDirectory() as tmp:
             tree = copytree(case / "start", Path(tmp) / "tree")
             if variant != "start":
-                copyfile(case / f"{variant}.py", tree / "task.py")
+                target = "reports.py" if (number, variant) == (6, "wrong") else "task.py"
+                copyfile(case / f"{variant}.py", tree / target)
             copyfile(case / "accept.py", tree / "accept.py")
-            result = run([sys.executable, "-BEs", "accept.py"], cwd=tree,
+            copyfile(case.parent / "grade.py", tree / "grade.py")
+            result = run([sys.executable, "-BEs", "grade.py"], cwd=tree,
                          text=True, capture_output=True, timeout=15)
-            code, error = (1, reason + "\n") if reason else (0, "")
-            if (result.returncode, result.stdout, result.stderr) != (code, "", error):
-                sys.exit(f"Case {number} {variant} expected {code} and {error!r}, "
+            report = dict(baseline_failed=regressions, acceptance_failed=failures,
+                          regressions=len(regressions), status="failed" if failures else "passed")
+            code = int(bool(regressions or failures))
+            if (result.returncode, result.stdout, result.stderr) != (code, json.dumps(report) + "\n", ""):
+                sys.exit(f"Case {number} {variant} expected {code} and {report}, "
                          f"got {result.returncode}, {result.stdout!r}, {result.stderr!r}. "
-                         "Check the fixture and its acceptance test.")
-    print(f"Case {number} passed (start: {baseline}, wrong: {wrong}, reference: accepted)")
+                         "Check the fixture and its grading inventory.")
+            print(f"Case {number} {variant}: {result.stdout.strip()}")
 PY
