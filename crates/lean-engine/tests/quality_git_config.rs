@@ -241,7 +241,7 @@ fn an_uncached_report_ignores_the_users_git_configuration() {
     let script = format!(
         "#!/bin/sh\n[ \"$GIT_ATTR_NOSYSTEM\" = 1 ] || exit {ATTRIBUTE}\n\
          [ -z \"${{TAR_OPTIONS+set}}${{TAR_READER_OPTIONS+set}}\" ] || exit {ATTRIBUTE}\n\
-         env | grep '^RIPWIRE_' | grep -Eqv '^RIPWIRE_(MAX_MEMORY|MEM_BUDGET_MB)=' && exit {ENGINE}\n\
+         env | grep -a '^RIPWIRE_' | grep -Eaqv '^RIPWIRE_(MAX_MEMORY|MEM_BUDGET_MB)=' && exit {ENGINE}\n\
          [ \"$RIPWIRE_MAX_MEMORY$RIPWIRE_MEM_BUDGET_MB\" = 1G900 ] || exit {ENGINE}\n\
          git rev-parse --short HEAD >/dev/null || exit {SETTING}\n\
          [ -z \"${{ALEAN_SAFE_DIRECTORY+set}}\" ] || exit {ENTRY}\n\
