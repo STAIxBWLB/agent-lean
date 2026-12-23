@@ -669,7 +669,8 @@ fn the_monitor_of_the_repository_is_not_started() {
     d.git("", &["add", "."]);
     let ran = d.0.join("ran");
     let monitor = d.0.join("monitor.sh");
-    program(&monitor, &format!("touch '{}'", ran.display()));
+    // A builtin: only git is on PATH.
+    program(&monitor, &format!(": > '{}'", ran.display()));
     d.git("", &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
     d.git("", &["ls-files", "--others"]);
     assert!(ran.exists(), "this git does not start the monitor");
