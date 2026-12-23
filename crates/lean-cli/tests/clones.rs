@@ -3,7 +3,12 @@
 mod common;
 
 use serde_json::Value;
-use std::{fs, os::unix::fs::symlink, path::PathBuf, process::Output};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+    process::Output,
+};
 
 use common::{git_only_path, git_path};
 
@@ -476,4 +481,102 @@ fn the_ignore_file_of_the_user_does_not_count() {
         .unwrap();
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["files"], 1, "{report}");
+}
+
+#[test]
+fn a_rule_for_the_contents_does_not_make_the_directory_ignored() {
+    // An allowlist at the top.
+    let d = Dir::new("allowlist");
+    d.git("", &["init", "-q"]);
+    fs::write(d.0.join(".gitignore"), "*\n!*/\n!*.ts\n").unwrap();
+    d.copy("a.ts");
+    d.copy("src/b.ts");
+    d.copy("src/ignored.js");
+    assert_eq!(members(&d.clones(".", 0)), ["a.ts", "src/b.ts"]);
+    assert_eq!(d.clones("src", 0)["files"], 1);
+
+    // One inside the directory, and a rule above it for its contents.
+    let d = Dir::new("contents");
+    d.git("", &["init", "-q"]);
+    fs::write(d.0.join(".gitignore"), "/src/*\n!/src/app/\n").unwrap();
+    d.copy("src/app/a.ts");
+    d.copy("src/app/b.ts");
+    d.copy("src/copies/c.ts");
+    assert_eq!(members(&d.clones("src", 0)), ["app/a.ts", "app/b.ts"]);
+    // What the rule does name is still walked when asked for.
+    assert_eq!(d.clones("src/copies", 0)["files"], 1);
+    d.copy("own/a.ts");
+    d.copy("own/b.js");
+    fs::write(d.0.join("own/.gitignore"), "*\n!*.ts\n").unwrap();
+    assert_eq!(d.clones("own", 0)["files"], 1);
+}
+
+#[test]
+fn what_git_cannot_read_is_unknown() {
+    let d = Dir::new("unreadable");
+    d.git("", &["init", "-q"]);
+    d.copy("a.ts");
+    d.copy("new/locked/b.ts");
+    d.copy("rules/c.ts");
+    fs::write(d.0.join("rules/.gitignore"), "*.js\n").unwrap();
+    d.copy("node_modules/d.ts");
+    let mode = |path: &str, mode| {
+        fs::set_permissions(d.0.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode("new/locked", 0);
+    if fs::read_dir(d.0.join("new/locked")).is_ok() {
+        mode("new/locked", 0o755);
+        return; // root reads everything
+    }
+    let top = d.clones(".", 3);
+    let below = d.clones("new", 3);
+    mode("new/locked", 0o755);
+    assert_eq!(top["reason"], "cannot read directory");
+    assert_eq!(below["reason"], "cannot read directory");
+
+    mode("rules/.gitignore", 0);
+    let rules = d.clones(".", 3);
+    mode("rules/.gitignore", 0o644);
+    let reason = rules["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("git-failed: unable to access 'rules/.gitignore'"),
+        "{reason}"
+    );
+
+    // A directory that is never read may be unreadable, and a linked .gitignore holds no rules.
+    mode("node_modules", 0);
+    symlink("../rules/.gitignore", d.0.join("new/.gitignore")).unwrap();
+    let known = d.clones(".", 0);
+    let linked = d.clones("new", 0);
+    mode("node_modules", 0o755);
+    assert_eq!(known["files"], 3);
+    assert_eq!(linked["files"], 1);
+}
+
+#[test]
+fn the_repository_of_a_hook_does_not_count() {
+    let d = Dir::new("hook");
+    d.git("", &["init", "-q"]);
+    fs::write(d.0.join(".gitignore"), "/test/copies/\n").unwrap();
+    d.copy("test/a.ts");
+    d.copy("test/copies/b.ts");
+    let git_dir = d.0.join(".git");
+    for (name, value) in [
+        ("GIT_DIR", git_dir.as_os_str()),
+        ("GIT_DIR", ".git".as_ref()),
+        ("GIT_INDEX_FILE", "/nonexistent/dir/index".as_ref()),
+        ("GIT_LITERAL_PATHSPECS", "1".as_ref()),
+    ] {
+        for (dir, files) in [("test", 1), ("test/copies", 1)] {
+            let out = common::command(env!("CARGO_BIN_EXE_alean"))
+                .current_dir(&d.0)
+                .env("PATH", git_only_path())
+                .env(name, value)
+                .args(["clones", dir, "--json"])
+                .output()
+                .unwrap();
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["files"], files, "{name}={value:?} {dir}: {report}");
+        }
+    }
 }

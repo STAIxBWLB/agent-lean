@@ -324,7 +324,12 @@ inside the work tree and tracked files missing on disk are not read, and
 `.git/info/exclude` and a `core.excludesFile` in its configuration). The
 user's global ignore file is not read. Without git on `PATH`, outside a work
 tree, or when the directory itself is ignored, the scan walks the directory
-and reads ignored files too. If git fails, the answer is `unknown`, never a walk.
+and reads ignored files too. A rule for the contents alone, such as `*` in the
+directory's own `.gitignore`, does not make the directory itself ignored. The
+repository is the one around the directory: an inherited `GIT_DIR`,
+`GIT_WORK_TREE` or `GIT_INDEX_FILE` does not count. If git fails, or warns that
+it cannot read a directory or an ignore file, the answer is `unknown`, never a
+walk.
 
 The scan uses the languages of `facts`. It ignores symlinks, other
 extensions and, below the scan directory, directories named `.git`,

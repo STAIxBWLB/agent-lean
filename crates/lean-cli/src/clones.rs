@@ -1,10 +1,10 @@
 //! Read a directory from disk, including untracked test helpers. In a git work tree, git says
 //! which files are ignored; those are left out (#95).
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -44,6 +44,20 @@ struct Scan {
 const ENTRIES: usize = 200_000;
 /// Most bytes read from `git ls-files`.
 const LIST_BYTES: usize = 64 * 1024 * 1024;
+/// Most bytes kept of what git writes to stderr.
+const STDERR_BYTES: usize = 64 * 1024;
+/// Variables that would make git answer for another repository than the one around the
+/// directory, as a hook inherits them, or read `:(top)` as part of a name.
+const GIT_ELSEWHERE: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
 
 /// Directories never read below the scan root, whether git lists them or not.
 fn left_out(name: &OsStr) -> bool {
@@ -81,8 +95,9 @@ fn walk(root: &Path, until: Instant) -> Result<Vec<PathBuf>, String> {
 }
 
 enum Git {
-    Done(Vec<u8>),
-    /// Exit 1 without a message: the answer "no" of `git check-ignore`.
+    /// Exit 0: stdout and stderr.
+    Done(Vec<u8>, Vec<u8>),
+    /// Exit 1 without an error: the answer "no" of `git check-ignore`.
     No,
     /// No git to start, or `root` is in no work tree.
     Outside,
@@ -96,23 +111,26 @@ fn outside(fatal: &str) -> bool {
         || fatal == "fatal: this operation must be run in a work tree"
 }
 
-fn git(root: &Path, args: &[&str], until: Instant) -> Result<Git, String> {
+fn git<S: AsRef<OsStr>>(root: &Path, args: &[S], until: Instant) -> Result<Git, String> {
     let mut cmd = local_git(root);
+    for name in GIT_ELSEWHERE {
+        cmd.env_remove(name);
+    }
     cmd.env("GIT_OPTIONAL_LOCKS", "0").args(args);
     let limits = Limits {
         time: until.saturating_duration_since(Instant::now()),
         stdout_bytes: LIST_BYTES,
-        stderr_bytes: 64 * 1024,
+        stderr_bytes: STDERR_BYTES,
     };
     match capture(cmd, limits) {
         Outcome::Exited {
             code: Some(0),
             stdout,
-            ..
-        } => Ok(Git::Done(stdout)),
+            stderr,
+        } => Ok(Git::Done(stdout, stderr)),
         Outcome::Exited { code, stderr, .. } => {
             let fatal = git_reason(&String::from_utf8_lossy(&stderr));
-            if code == Some(1) && fatal.is_empty() {
+            if code == Some(1) && (fatal.is_empty() || fatal.starts_with("warning: ")) {
                 return Ok(Git::No);
             }
             if outside(&fatal) {
@@ -135,10 +153,22 @@ fn git(root: &Path, args: &[&str], until: Instant) -> Result<Git, String> {
 /// The regular files below `root` that git tracks or does not ignore, relative to it. `None`
 /// where the directory is walked: without git, outside a work tree, or if `root` is ignored.
 fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
-    // --no-index: a tracked file in an ignored directory does not change that it is ignored.
-    match git(root, &["check-ignore", "-q", "--no-index", "."], until)? {
-        Git::No => {}
-        Git::Done(_) | Git::Outside => return Ok(None),
+    let mut prefix = match git(root, &["rev-parse", "--show-prefix"], until)? {
+        Git::Done(out, _) => out,
+        Git::Outside => return Ok(None),
+        Git::No => return Err("git-failed: no message".into()),
+    };
+    prefix.pop(); // the newline
+    // The top of a work tree is never ignored. Any other directory is asked for by its path from
+    // there: `.` would also match a rule for the contents alone, such as `*` or `/src/*`.
+    if let Some(dir) = prefix.strip_suffix(b"/") {
+        let path = OsString::from_vec([b":(top)", dir].concat());
+        // --no-index: a tracked file in an ignored directory does not change that it is ignored.
+        let args = ["check-ignore", "-q", "--no-index", "--"].map(OsString::from);
+        match git(root, &[&args[..], &[path]].concat(), until)? {
+            Git::No => {}
+            Git::Done(..) | Git::Outside => return Ok(None),
+        }
     }
     let args = [
         "ls-files",
@@ -148,7 +178,10 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
         "--exclude-standard",
     ];
     let list = match git(root, &args, until)? {
-        Git::Done(list) => list,
+        Git::Done(list, warnings) => {
+            unread(&warnings, &prefix)?;
+            list
+        }
         Git::Outside => return Ok(None),
         Git::No => return Err("git-failed: no message".into()),
     };
@@ -177,6 +210,31 @@ fn listed(root: &Path, until: Instant) -> Result<Option<Vec<PathBuf>>, String> {
     }
     files.dedup(); // an unmerged path is listed once per stage
     Ok(Some(files))
+}
+
+/// Fails if git warned that it could not read a directory or an ignore file: it leaves the
+/// entries or the rules out and still exits 0. `prefix` is the scan root as git names it.
+fn unread(stderr: &[u8], prefix: &[u8]) -> Result<(), String> {
+    if stderr.len() >= STDERR_BYTES {
+        return Err("git-failed: too many warnings".into());
+    }
+    let prefix = String::from_utf8_lossy(prefix);
+    for line in String::from_utf8_lossy(stderr).lines() {
+        if let Some(rest) = line.strip_prefix("warning: could not open directory '") {
+            let dir = rest.rsplit_once("': ").map_or(rest, |(dir, _)| dir);
+            let below = dir.strip_prefix(&*prefix).unwrap_or(dir);
+            // The walk does not open these either.
+            if !Path::new(below).iter().any(left_out) {
+                return Err("cannot read directory".into());
+            }
+        } else if let Some(why) = line.strip_prefix("warning: unable to access ")
+            // Git does not follow a linked .gitignore, by design.
+            && !why.ends_with(": Too many levels of symbolic links")
+        {
+            return Err(format!("git-failed: unable to access {why}"));
+        }
+    }
+    Ok(())
 }
 
 /// The type of an entry itself, a link not followed. `None`: there is none.
