@@ -397,6 +397,17 @@ pub fn engine_command(st: &EngineStatus, args: &[OsString]) -> Option<std::proce
     Some(cmd)
 }
 
+/// Replace this process with `cmd`; returns only when the exec fails. The standard library
+/// resets `SIGPIPE` to its default before the exec, so the engine starts with it, and leaves it
+/// so on failure. It is ignored again here, or the caller's diagnostic to a pipe without a
+/// reader would end the process before its exit code (#77).
+pub fn exec_engine(cmd: &mut std::process::Command) -> std::io::Error {
+    let err = std::os::unix::process::CommandExt::exec(cmd);
+    // SAFETY: SIG_IGN installs no handler, and SIGPIPE is a valid signal.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    err
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

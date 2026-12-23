@@ -1,7 +1,6 @@
 //! `alean rw`: run the verified engine with the arguments unchanged.
 
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
 use std::process::ExitCode;
 
 use clap::Args;
@@ -73,7 +72,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         return ExitCode::from(3);
     };
     // exec replaces this process: output, exit code and signals are the engine's own.
-    let err = cmd.exec();
+    let err = lean_engine::exec_engine(&mut cmd);
     diag!("alean: could not run ripwire: {err}");
     ExitCode::from(3)
 }
