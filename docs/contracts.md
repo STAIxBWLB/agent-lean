@@ -406,8 +406,10 @@ one file, as names that differ only in case on macOS, are read once, under the
 first name git lists. Hard links are separate files, so a hard-linked file
 tracked under two spellings is read under both. The rules are the
 repository's own (`.gitignore`,
-`.git/info/exclude` and a `core.excludesFile` in its configuration). The
-user's global ignore file is not read. Without git on `PATH` (or with
+`.git/info/exclude` and a `core.excludesFile` in its configuration). Without
+that setting the user's global ignore file counts, as for `git status`, but
+not one named only in the system configuration. Nothing else of the user's
+configuration applies. Without git on `PATH` (or with
 the macOS `git` that only asks for the developer tools), outside a work
 tree, or when the directory itself is ignored, the scan walks the directory
 and reads ignored files too. A rule for the contents alone, such as `*` in the

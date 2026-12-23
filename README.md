@@ -151,8 +151,8 @@ alean clones                         # search the current directory
 
 `test` is a directory. Use `tests` or another path if that is where the code
 lives. Both forms read the directory on disk, including untracked files. In a
-Git work tree they leave out what the repository's ignore rules name; your
-global ignore file does not count. Name an ignored directory to scan it
+Git work tree they leave out what Git ignores, by the repository's rules or
+your global ignore file. Name an ignored directory to scan it
 anyway. They need neither Git nor ripwire: outside a work tree, or without
 Git, ignored files are read too. Paths in the result are relative to that
 directory, with one-based lines. Use `--offset N` to skip groups. The default page and
