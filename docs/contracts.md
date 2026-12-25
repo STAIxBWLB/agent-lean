@@ -375,6 +375,17 @@ drops, makes the report `engine-partial: shell-cut`. Of the engine's own
 `RIPWIRE_*` variables only the memory limits `RIPWIRE_MAX_MEMORY` and
 `RIPWIRE_MEM_BUDGET_MB` reach it for this report.
 
+The engine runs in a process group of its own, with a private directory
+`alean-quality-<pid>-<n>` under the system temporary directory that holds copies
+of the source and is removed after the run. When `SIGINT`, `SIGTERM` or `SIGHUP`
+ends alean during the run, alean first kills that group and then ends by the
+same signal. A signal that was ignored when alean started stays ignored. The
+directory is then left, as it is after `SIGKILL`, which also leaves the engine
+running. The next run that starts the engine first removes the directories
+of the current user whose process no longer exists. It waits at most 1 second for
+that and ignores failures: what remains is left for a later run. A cached report
+removes nothing.
+
 Unknown quality carries one of these reasons.
 
 - `not-computed`, `engine-missing` or `acks-unreadable: <detail>`
