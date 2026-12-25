@@ -110,7 +110,8 @@ TOKEN = re.compile(
 
 
 def simple(words):
-    while words and (words[0] in ('time', 'command', 'env', 'if', 'then', 'do', 'else', '!', '{')
+    while words and (words[0] in ('time', 'command', 'env', 'if', 'elif', 'then', 'else',
+                                 'while', 'until', 'do', '!', '{')
                      or re.match(r'\w+=', words[0])):
         words.pop(0)
     if len(words) < 2 or words[0].strip("'\"").split('/')[-1] != 'alean':
@@ -337,6 +338,13 @@ def self_check():
                'alean facts --rev=HEAD "callees" Secret; alean facts --root callers')
     if list(commands(options)) != [('facts ' + v, False, False) for v in ('pr-context', 'callers', 'at', 'callees')]:
         raise SystemExit('facts options self-check failed')
+    conditions = """while alean debt --json; do echo 'while alean clones'; done
+until alean engine status --json; do break; done
+if alean rw; then :; elif alean facts callers Secret 2>/dev/null; then :; fi
+"""
+    if list(commands(conditions)) != [('debt', False, False), ('engine', False, False),
+                                      ('rw', False, False), ('facts callers', True, False)]:
+        raise SystemExit('conditional command self-check failed')
     shell = """rg 'x; alean debt' | echo "alean clones"; (alean rw) && alean delta
 cat<<'END'
 alean facts at secret
