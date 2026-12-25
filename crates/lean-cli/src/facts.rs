@@ -19,7 +19,7 @@ use serde::Serialize;
 
 /// After this the answer is `truncated`.
 const LIMIT: Duration = Duration::from_secs(30);
-const THREADS: usize = 4;
+const THREADS: usize = 8;
 /// `callees` leaves out the ambiguous rows of a called name that has more of them than this.
 const AMBIGUOUS_ROWS: usize = 5;
 /// `callers --calls` gives this many call lines of one row.
@@ -1029,7 +1029,7 @@ fn on_disk(root: &Path, path: &str) -> Result<Source, Skip> {
 }
 
 /// Run `f` over the items on a few threads; the results keep the order of the items.
-fn each<'a, T: Sync, R: Send>(
+pub(crate) fn each<'a, T: Sync, R: Send>(
     items: &'a [T],
     until: Instant,
     f: impl Fn(&'a T) -> Option<R> + Sync,
@@ -1093,6 +1093,13 @@ fn holds(text: &str, names: &HashSet<&str>, defs: bool) -> bool {
 /// A file that was read, with the family of its language.
 type Read<'a> = (&'a str, Lang, File);
 
+impl Source {
+    fn parse(&self, calls: bool, until: Instant) -> Option<Read<'_>> {
+        let file = read(self.lang, &self.text, calls, until)?;
+        Some((self.path.as_str(), self.lang.family(), file))
+    }
+}
+
 /// Read the files that hold one of `names`; with `defs` their definitions only.
 fn holding<'a>(
     sources: &'a [Source],
@@ -1113,8 +1120,7 @@ fn holding<'a>(
         if !holds(&s.text, &words, defs && s.lang != Lang::Js) {
             return None;
         }
-        let file = read(s.lang, &s.text, !defs, until)?;
-        Some((s.path.as_str(), s.lang.family(), file))
+        s.parse(!defs, until)
     })
 }
 
@@ -1453,7 +1459,10 @@ fn answer(
                 }
                 _ => &sources,
             };
-            let files = holding(from, &HashSet::from([name]), false, until)?;
+            let names = HashSet::from([name]);
+            let defs_only = matches!(query, Query::Callees { .. });
+            let files = holding(from, &names, defs_only, until)?;
+            let mut defining = HashSet::new();
             let mut counts = HashMap::<Lang, usize>::new();
             let mut matched = HashMap::<Lang, HashSet<Option<&str>>>::new();
             let mut definitions = Vec::new();
@@ -1462,7 +1471,11 @@ fn answer(
                 for d in file.defs.iter().filter(|d| d.name == name) {
                     *counts.entry(*lang).or_default() += 1;
                     if lookup.matches(path, d) {
-                        matched.entry(*lang).or_default().insert(d.owner.as_deref());
+                        if defs_only {
+                            defining.insert(*path);
+                        } else {
+                            matched.entry(*lang).or_default().insert(d.owner.as_deref());
+                        }
                         total += 1;
                         if rows.detailed {
                             definitions.push(Definition {
@@ -1477,12 +1490,25 @@ fn answer(
                 }
             }
             if total == 0 {
+                // The miss note counts calls even in files with no definition.
+                let files = if defs_only {
+                    drop(files);
+                    holding(from, &names, false, until)?
+                } else {
+                    files
+                };
                 miss_hint(&lookup, from, files, until);
                 return Err(NOT_FOUND.into());
             }
             f.definitions = rows.detailed.then_some(definitions);
             (f.defs, f.floor) = (Some(total), Some(true));
             if let Query::Callees { all, .. } = query {
+                drop(files);
+                let selected: Vec<_> = from
+                    .iter()
+                    .filter(|s| defining.contains(s.path.as_str()))
+                    .collect();
+                let files = each(&selected, until, |s| s.parse(true, until))?;
                 callees(&lookup, &sources, &files, until, &mut rows)?;
                 if !all {
                     f.omitted = rows.omit();

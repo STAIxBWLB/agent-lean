@@ -1174,9 +1174,11 @@ fn symbol_miss_diagnostics() {
         "def y(): pass\ndef sender(): pass\nexternal()\n",
     );
     d.write("use.py", "external(); obj.external()\n");
+    // A definitions-only search skips a file with the name only after a dot.
+    d.write("more.py", "obj.external()\n");
     let head = d.commit();
     for verb in ["callers", "callees"] {
-        for (name, count) in [("vender", 0), ("external", 3), ("nowhere", 0), ("x", 0)] {
+        for (name, count) in [("vender", 0), ("external", 4), ("nowhere", 0), ("x", 0)] {
             let disk = alean(&d.0, &[verb, name]);
             let rev = alean(&d.0, &[verb, name, "--rev", "HEAD"]);
             // Complete 0.6.0 miss, including field order and final newline.
@@ -1221,7 +1223,7 @@ fn symbol_miss_diagnostics() {
         assert!(
             String::from_utf8(qualified.stderr)
                 .unwrap()
-                .contains("at least 3 calls by member name \"external\"")
+                .contains("at least 4 calls by member name \"external\"")
         );
         let long = alean(&d.0, &[verb, &"x".repeat(1000)]);
         assert_eq!(long.status.code(), Some(3));
