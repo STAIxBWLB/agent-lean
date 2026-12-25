@@ -430,6 +430,8 @@ means `unknown` or a write failure. Without
 | `dup_pct` | Known | Duplicated percentage of `total_loc` rounded to one decimal, zero if empty |
 | `type2` | Known | Exact normalized groups |
 | `type3` | Known | Similar pairs found |
+| `type3_candidates` | Known | Distinct eligible normalized bodies, one per exact group or unmatched body |
+| `type3_compared` | Known | Candidates fully compared with earlier bodies in scan order |
 | `type3_capped` | Known | Boolean indicating the near-match search stopped at a budget |
 | `clone_groups` | Known | Connected clusters of groups sharing members |
 | `total` | Known | `type2` plus `type3` before paging |
@@ -481,9 +483,12 @@ Candidates need 40 normalized tokens. Type 3 compares one representative
 per distinct body. The shorter needs at least 70% of the longer's length,
 Jaccard similarity of five-token sets must reach 0.40, and twice the longest
 common subsequence length divided by the sum of lengths must reach 0.80.
-The search allows 150 million index visits, 128 million 64-bit word
-operations and 10,000 near pairs. Reaching a near-match budget can set
-`type3_capped` while retaining exact groups and a known answer.
+The search allows 2 billion index visits, 128 million 64-bit word
+operations and 10,000 near pairs. If a budget interrupts a comparison,
+the partially processed body does not count toward `type3_compared`.
+The table shows both counts when `type3_compared` is less than
+`type3_candidates`. This sets `type3_capped` and retains exact groups
+and a known answer.
 
 Scan failure reasons are `expected a readable directory`, `cannot read directory`,
 `cannot list directory`, `cannot read file type`, `cannot inspect source`,

@@ -161,6 +161,9 @@ fn near_pair_uses_one_representative_and_paging_preserves_totals() {
     fs::write(d.0.join("test/a.rs"), src).unwrap();
     let full = d.json();
     assert_eq!(full["total"], 2);
+    assert_eq!(full["type3_candidates"], 2);
+    assert_eq!(full["type3_compared"], 2);
+    assert_eq!(full["type3_capped"], false);
     let pair = &full["groups"][1];
     assert_eq!(pair["type"], 3);
     assert!(pair["similarity"].as_f64().unwrap() > 0.9);
@@ -175,8 +178,49 @@ fn near_pair_uses_one_representative_and_paging_preserves_totals() {
     )
     .unwrap();
     assert_eq!(page["total"], 2);
+    assert_eq!(page["type3_compared"], 2);
+    assert_eq!(page["type3_candidates"], 2);
     assert_eq!(page["shown"], 1);
     assert_eq!(page["groups"][0], *pair);
+}
+
+#[test]
+fn capped_table_and_json_show_the_same_progress() {
+    let d = Dir::new("progress");
+    // Two long bodies exhaust the word budget on their first comparison.
+    let text = "x ".repeat(100_000);
+    let src = format!("function a() {{return `{text}`;}}\nfunction b() {{return `{text}x `;}}");
+    fs::write(d.0.join("test/long.js"), src).unwrap();
+    let report = d.json();
+    assert_eq!(report["type3_capped"], true);
+    assert_eq!(report["type3_compared"], 1);
+    assert_eq!(report["type3_candidates"], 2);
+    let out = d.run(&["clones", "test"], 0);
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("compared 1 of 2 functions")
+    );
+}
+
+#[test]
+fn first_error_follows_path_order() {
+    let d = Dir::new("ordered-errors");
+    let locked = d.0.join("test/b.rs");
+    fs::write(&locked, "").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&locked).is_ok() {
+        return; // root reads everything
+    }
+    let deep: String = (1..=384).map(|i| format!("{}x\n", " ".repeat(i))).collect();
+    fs::write(d.0.join("test/a.py"), deep).unwrap();
+    let reason = || {
+        let out = d.run(&["clones", "test", "--json"], 3);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["reason"].clone()
+    };
+    assert_eq!(reason(), "python-indent-limit");
+    fs::rename(d.0.join("test/a.py"), d.0.join("test/c.py")).unwrap();
+    assert_eq!(reason(), "cannot read source");
 }
 
 #[test]

@@ -304,6 +304,32 @@ fn plain_dir(root: &Path, dir: &Path, seen: &mut HashMap<PathBuf, bool>) -> Resu
     Ok(plain)
 }
 
+type Parsed = (Detector, Result<(), &'static str>);
+
+fn read_file(
+    root: &Path,
+    name: &str,
+    lang: Lang,
+    until: Instant,
+) -> Result<Option<Parsed>, &'static str> {
+    let path = root.join(name);
+    let meta = path
+        .symlink_metadata()
+        .map_err(|_| "cannot inspect source")?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Ok(None);
+    }
+    let src = match fs::read_to_string(path) {
+        Ok(s) if !s.contains(char::from(0)) => s,
+        Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err("cannot read source"),
+        _ => return Ok(None),
+    };
+    let mut file = Detector::default();
+    // The prefix may hit a cumulative limit before this file's own error.
+    let status = file.add(name, lang, &src, until);
+    Ok(Some((file, status)))
+}
+
 fn scan(root: &Path) -> Result<Scan, String> {
     let until = Instant::now() + Duration::from_secs(30);
     let root: PathBuf = root.components().collect();
@@ -327,30 +353,20 @@ fn scan(root: &Path) -> Result<Scan, String> {
     }
     sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut detector = Detector::default();
-    for (name, lang) in sources {
-        if Instant::now() >= until {
-            return Err("truncated".into());
-        }
-        let path = root.join(&name);
-        let meta = path
-            .symlink_metadata()
-            .map_err(|_| "cannot inspect source")?;
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            scan.skipped += 1;
-            continue;
-        }
-        let src = match fs::read_to_string(path) {
-            Ok(s) if !s.contains(char::from(0)) => s,
-            Err(e) if e.kind() != io::ErrorKind::InvalidData => {
-                return Err("cannot read source".into());
-            }
-            _ => {
+    // Bound read-ahead and commit errors and token numbers in path order.
+    for batch in sources.chunks(16) {
+        let files = crate::facts::each(batch, until, |(name, lang)| {
+            Some(read_file(&root, name, *lang, until))
+        })?;
+        for result in files {
+            let Some((file, status)) = result? else {
                 scan.skipped += 1;
                 continue;
-            }
-        };
-        detector.add(&name, lang, &src, until)?;
-        scan.files += 1;
+            };
+            detector.merge(file)?;
+            status?;
+            scan.files += 1;
+        }
     }
     scan.report = detector.finish(until)?;
     Ok(scan)
@@ -412,6 +428,7 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
                 "kind":KIND,"v":1,"status":"known","floor":true,"root":root,
                 "files":scan.files,"skipped":scan.skipped,"total_loc":r.total_loc,
                 "dup_loc":r.dup_loc,"dup_pct":pct,"type2":exact,"type3":near,
+                "type3_candidates":r.type3_candidates,"type3_compared":r.type3_compared,
                 "type3_capped":r.type3_capped,"clone_groups":r.clusters,
                 "total":total,"shown":page.len(),"capped":capped,"offset":start,
                 "limit":limit,"has_more":end<total,"next_offset":end,"groups":groups
@@ -495,7 +512,8 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
         if r.type3_capped {
             writeln!(
                 out,
-                "Near-match budget reached. Scan a smaller directory for more pairs."
+                "Near matches: compared {} of {} functions. Scan a smaller directory for more pairs.",
+                r.type3_compared, r.type3_candidates
             )?;
         }
         Ok(())

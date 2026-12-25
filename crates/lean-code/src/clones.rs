@@ -35,11 +35,14 @@ pub struct Report {
     pub dup_loc: usize,
     pub clusters: usize,
     pub type3_capped: bool,
+    pub type3_candidates: usize,
+    pub type3_compared: usize,
 }
 
 #[derive(Default)]
 pub struct Detector {
     vocabulary: HashMap<String, u16>,
+    first_use: Vec<usize>,
     bodies: Vec<Vec<u16>>,
     token_count: usize,
     report: Report,
@@ -152,21 +155,49 @@ impl Detector {
         Ok(())
     }
 
+    /// Merge one file in path order, including the vocabulary of short bodies.
+    pub fn merge(&mut self, mut file: Self) -> Result<(), &'static str> {
+        let mut words: Vec<_> = file.vocabulary.into_iter().collect();
+        words.sort_unstable_by_key(|&(_, id)| id);
+        let mut ids = Vec::with_capacity(words.len());
+        for (word, local) in words {
+            let at = self.token_count + file.first_use[local as usize];
+            ids.push(self.intern(&word, at)?);
+        }
+        self.token_count += file.token_count;
+        if self.token_count > MAX_TOKENS {
+            return Err("token-limit");
+        }
+        for token in file.bodies.iter_mut().flatten() {
+            *token = ids[*token as usize];
+        }
+        self.bodies.extend(file.bodies);
+        self.report.members.extend(file.report.members);
+        self.report.total_loc += file.report.total_loc;
+        Ok(())
+    }
+
     fn token(&mut self, word: &str, tokens: &mut Vec<u16>) -> Result<(), &'static str> {
         self.token_count += 1;
-        if self.token_count > MAX_TOKENS {
+        tokens.push(self.intern(word, self.token_count)?);
+        Ok(())
+    }
+
+    fn intern(&mut self, word: &str, at: usize) -> Result<u16, &'static str> {
+        // Preserve which limit is hit first, even when a file crosses both.
+        if at > MAX_TOKENS {
             return Err("token-limit");
         }
         let id = match self.vocabulary.get(word) {
             Some(&id) => id,
             None => {
                 let id = u16::try_from(self.vocabulary.len()).map_err(|_| "vocabulary-limit")?;
+                self.first_use.push(at);
                 self.vocabulary.insert(word.to_owned(), id);
                 id
             }
         };
-        tokens.push(id);
-        Ok(())
+        Ok(id)
     }
 
     // JS test harnesses often contain a program in a template literal. Keep
@@ -261,7 +292,15 @@ impl Detector {
 }
 
 impl Detector {
-    pub fn finish(mut self, until: Instant) -> Result<Report, &'static str> {
+    pub fn finish(self, until: Instant) -> Result<Report, &'static str> {
+        self.finish_with_budget(until, 2_000_000_000)
+    }
+
+    fn finish_with_budget(
+        mut self,
+        until: Instant,
+        postings: usize,
+    ) -> Result<Report, &'static str> {
         let out = &mut self.report;
         let mut components: Vec<_> = (0..self.bodies.len()).collect();
         let mut exact = HashMap::new();
@@ -287,7 +326,15 @@ impl Detector {
         }
         out.groups.sort_by_key(|g| std::cmp::Reverse(g.tokens));
         let exact_count = out.groups.len();
-        out.type3_capped = !near_pairs(&self.bodies, &representatives, &mut out.groups, until);
+        out.type3_candidates = representatives.len();
+        out.type3_compared = near_pairs(
+            &self.bodies,
+            &representatives,
+            &mut out.groups,
+            until,
+            postings,
+        );
+        out.type3_capped = out.type3_compared < out.type3_candidates;
         out.groups[exact_count..].sort_unstable_by_key(|g| (g.members[0], g.members[1]));
         // Type 3 pairs can form a chain. Deduct one longest occurrence per
         // component, rather than counting a member again for each neighbour.
@@ -337,17 +384,17 @@ fn near_pairs(
     reps: &[usize],
     groups: &mut Vec<Group>,
     until: Instant,
-) -> bool {
+    mut postings: usize,
+) -> usize {
     let mut index: HashMap<&[u16], Vec<usize>> = HashMap::new();
     let mut sizes = vec![0usize; bodies.len()];
     let mut hits = vec![0usize; bodies.len()];
     let mut candidates = Vec::new();
     // Count visits and 64-bit operations so repeated boilerplate and very
     // long bodies cannot force an unbounded pair scan.
-    let mut postings = 150_000_000;
     let mut words = 128_000_000;
     let mut pairs = 0;
-    for &j in reps {
+    for (compared, &j) in reps.iter().enumerate() {
         let b = &bodies[j];
         for seed in b.windows(5) {
             let ids = index.entry(seed).or_default();
@@ -355,7 +402,7 @@ fn near_pairs(
                 continue;
             }
             if ids.len() > postings || late(until).is_break() {
-                return false;
+                return compared;
             }
             postings -= ids.len();
             for &i in ids.iter() {
@@ -379,7 +426,7 @@ fn near_pairs(
             }
             let work = b.len().div_ceil(64) * a.len();
             if work > words || pairs == 10_000 || late(until).is_break() {
-                return false;
+                return compared;
             }
             words -= work;
             let common = masks.get_or_insert_with(|| Masks::new(b)).lcs(a);
@@ -395,7 +442,7 @@ fn near_pairs(
             }
         }
     }
-    true
+    reps.len()
 }
 
 // Reuse the bit masks of one body across all its candidate pairs.
@@ -467,6 +514,24 @@ mod tests {
     }
 
     #[test]
+    fn only_fully_compared_distinct_bodies_count() {
+        for (budget, compared, capped) in [(0, 1, true), (1, 2, false)] {
+            let mut other = vec![1; 40];
+            other[0] = 2;
+            let d = Detector {
+                bodies: vec![vec![1; 40], vec![1; 40], other],
+                ..Detector::default()
+            };
+            let r = d
+                .finish_with_budget(Instant::now() + Duration::from_secs(5), budget)
+                .unwrap();
+            assert_eq!(r.type3_candidates, 2);
+            assert_eq!(r.type3_compared, compared);
+            assert_eq!(r.type3_capped, capped);
+        }
+    }
+
+    #[test]
     fn type_three_limit_preserves_exact_groups() {
         let mut d = Detector::default();
         let mut body = vec![1; 100_000];
@@ -485,9 +550,32 @@ mod tests {
         }
         let r = d.finish(Instant::now() + Duration::from_secs(5)).unwrap();
         assert!(r.type3_capped);
+        assert_eq!((r.type3_compared, r.type3_candidates), (1, 2));
         assert_eq!(r.groups.len(), 1);
         assert_eq!(r.groups[0].members, [0, 1]);
         assert_eq!(r.dup_loc, 1);
+    }
+
+    #[test]
+    fn merging_preserves_first_use_and_counts_short_bodies() {
+        let mut d = Detector::default();
+        d.token("a", &mut Vec::new()).unwrap();
+        let mut part = Detector::default();
+        let mut tokens = Vec::new();
+        for word in ["b", "a", "b"] {
+            part.token(word, &mut tokens).unwrap();
+        }
+        part.bodies.push(tokens);
+        d.merge(part).unwrap();
+        assert_eq!(d.bodies, [vec![1, 0, 1]]);
+        assert_eq!(d.token_count, 4);
+
+        d.token_count = MAX_TOKENS - 1;
+        let mut short = Detector::default();
+        for _ in 0..2 {
+            short.token("a", &mut Vec::new()).unwrap();
+        }
+        assert_eq!(d.merge(short), Err("token-limit"));
     }
 
     #[test]
