@@ -636,9 +636,14 @@ fn a_long_chain_or_nest_of_calls_ends_in_time() {
         };
         let start = Instant::now();
         let file = lean_code::read(lang, &src, true, start + Duration::from_secs(5));
-        let calls = file.map(|f| f.calls.len());
-        if calls != Some(wanted) {
-            wrong.push(format!("{lang:?} {open}{link} {calls:?}"));
+        // The calls, and the callbacks, each a definition of its own.
+        let found = file.map(|f| {
+            let callbacks = f.defs.iter().filter(|d| d.name == "g").count();
+            (f.calls.len(), callbacks)
+        });
+        let callbacks = if link.contains(" g()") { LINKS } else { 0 };
+        if found != Some((wanted, callbacks)) {
+            wrong.push(format!("{lang:?} {open}{link} {found:?}"));
         }
     }
     assert!(wrong.is_empty(), "late or incomplete: {wrong:?}");
