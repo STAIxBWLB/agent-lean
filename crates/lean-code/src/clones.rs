@@ -2,6 +2,7 @@
 
 use super::{Lang, late, parse, too_many_indents};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::time::Instant;
 use tree_sitter::{
     Node, Parser, QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator,
@@ -326,6 +327,8 @@ impl Detector {
         }
         out.groups.sort_by_key(|g| std::cmp::Reverse(g.tokens));
         let exact_count = out.groups.len();
+        // Keep scan order for ties. Exact groups retain their original representatives.
+        representatives.sort_by_key(|&i| std::cmp::Reverse(self.bodies[i].len()));
         out.type3_candidates = representatives.len();
         out.type3_compared = near_pairs(
             &self.bodies,
@@ -376,6 +379,22 @@ fn root(parents: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+// Only used for the packed u128 keys below. Mix all five tokens into the
+// high half of the product. The map checks equality on the full key.
+#[derive(Default)]
+struct RunHasher(u64);
+
+impl Hasher for RunHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let key = u128::from_ne_bytes(bytes.try_into().expect("a packed five-token run"));
+        self.0 = (key.wrapping_mul(0x9e3779b97f4a7c15_f39cc0605cedc835) >> 64) as u64;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 // Following the reference detector's operating point, compare sets of
 // five-token runs first. Count intersections directly via the inverted
 // index, once per distinct run per body, without materializing all pairs.
@@ -386,47 +405,61 @@ fn near_pairs(
     until: Instant,
     mut postings: usize,
 ) -> usize {
-    let mut index: HashMap<&[u16], Vec<usize>> = HashMap::new();
-    let mut sizes = vec![0usize; bodies.len()];
-    let mut hits = vec![0usize; bodies.len()];
+    let mut runs = HashMap::<u128, usize, BuildHasherDefault<RunHasher>>::default();
+    // Positions fit in u32: at most MAX_TOKENS / MIN_TOKENS bodies.
+    let mut index: Vec<Vec<u32>> = Vec::new();
+    let mut sizes = vec![0usize; reps.len()];
+    let mut hits = vec![0usize; reps.len()];
     let mut candidates = Vec::new();
-    // Count visits and 64-bit operations so repeated boilerplate and very
-    // long bodies cannot force an unbounded pair scan.
     let mut words = 128_000_000;
     let mut pairs = 0;
-    for (compared, &j) in reps.iter().enumerate() {
+    let mut low = 0;
+    for (pos, &j) in reps.iter().enumerate() {
         let b = &bodies[j];
-        for seed in b.windows(5) {
-            let ids = index.entry(seed).or_default();
-            if ids.last() == Some(&j) {
+        // Earlier bodies are at least as long. Once too long, they stay so.
+        while 7 * bodies[reps[low]].len() > 10 * b.len() {
+            low += 1;
+        }
+        for (offset, seed) in b.windows(5).enumerate() {
+            if offset % 1024 == 0 && late(until).is_break() {
+                return pos;
+            }
+            let key = seed.iter().fold(0u128, |k, &t| (k << 16) | u128::from(t));
+            let id = *runs.entry(key).or_insert_with(|| {
+                index.push(Vec::new());
+                index.len() - 1
+            });
+            let ids = &mut index[id];
+            if ids.last() == Some(&(pos as u32)) {
                 continue;
             }
-            if ids.len() > postings || late(until).is_break() {
-                return compared;
+            let eligible = &ids[ids.partition_point(|&p| (p as usize) < low)..];
+            if eligible.len() > postings {
+                return pos;
             }
-            postings -= ids.len();
-            for &i in ids.iter() {
+            postings -= eligible.len();
+            for &p in eligible {
+                let i = p as usize;
                 if hits[i] == 0 {
                     candidates.push(i);
                 }
                 hits[i] += 1;
             }
-            ids.push(j);
-            sizes[j] += 1;
+            ids.push(pos as u32);
+            sizes[pos] += 1;
         }
         let mut masks = None;
-        for i in candidates.drain(..) {
-            let a = &bodies[i];
-            let intersection = std::mem::take(&mut hits[i]);
-            let union = sizes[i] + sizes[j] - intersection;
-            // Minimum length ratio 0.70 and Jaccard similarity 0.40.
-            if 10 * a.len().min(b.len()) < 7 * a.len().max(b.len()) || 5 * intersection < 2 * union
-            {
+        for prev in candidates.drain(..) {
+            let intersection = std::mem::take(&mut hits[prev]);
+            let union = sizes[prev] + sizes[pos] - intersection;
+            if 5 * intersection < 2 * union {
                 continue;
             }
+            let i = reps[prev];
+            let a = &bodies[i];
             let work = b.len().div_ceil(64) * a.len();
             if work > words || pairs == 10_000 || late(until).is_break() {
-                return compared;
+                return pos;
             }
             words -= work;
             let common = masks.get_or_insert_with(|| Masks::new(b)).lcs(a);
@@ -434,10 +467,10 @@ fn near_pairs(
             if 200 * common >= MIN_SIMILARITY * sum {
                 pairs += 1;
                 groups.push(Group {
-                    gid: i,
-                    tokens: a.len().max(b.len()),
+                    gid: i.min(j),
+                    tokens: a.len(),
                     similarity: Some((200.0 * common as f64 / sum as f64).round() / 100.0),
-                    members: vec![i, j],
+                    members: vec![i.min(j), i.max(j)],
                 });
             }
         }
@@ -529,6 +562,35 @@ mod tests {
             assert_eq!(r.type3_compared, compared);
             assert_eq!(r.type3_capped, capped);
         }
+    }
+
+    #[test]
+    fn longest_first_with_stable_ties_and_scan_order_pairs() {
+        let scan = |budget| {
+            let mut tied = vec![1; 99];
+            tied[0] = 2;
+            let d = Detector {
+                bodies: vec![vec![1; 40], vec![1; 99], vec![1; 40], vec![1; 100], tied],
+                ..Detector::default()
+            };
+            d.finish_with_budget(Instant::now() + Duration::from_secs(5), budget)
+                .unwrap()
+        };
+        let cut = scan(1);
+        assert!(cut.type3_capped);
+        assert_eq!((cut.type3_compared, cut.type3_candidates), (2, 4));
+        assert_eq!(cut.groups.len(), 2);
+        assert_eq!(cut.groups[0].members, [0, 2]);
+        assert_eq!(cut.groups[1].members, [1, 3]);
+
+        // No visits for the 40-token body, even though it shares a run.
+        let full = scan(3);
+        assert!(!full.type3_capped);
+        let pairs: Vec<_> = full.groups[1..]
+            .iter()
+            .map(|g| g.members.as_slice())
+            .collect();
+        assert_eq!(pairs, [[1, 3], [1, 4], [3, 4]]);
     }
 
     #[test]

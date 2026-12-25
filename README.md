@@ -214,8 +214,11 @@ UTF-8. Counts are lower bounds. `capped` describes paging, while
 `type3_capped` means the near-match search stopped at a budget of 2 billion
 index visits, 128 million 64-bit word operations or 10,000 pairs.
 `type3_compared` counts fully compared functions out of `type3_candidates`,
-one per distinct normalized body. If the search stops early, the table shows
-both counts. Narrow the directory to search further. Exact groups are still shown.
+one per distinct normalized body. The search compares the longest bodies
+first by token count, breaking ties in scan order. It skips index entries
+outside the allowed length range without spending the visit budget.
+If the search stops early, the table shows both counts. Narrow the directory
+to search further. Exact groups are still shown.
 A missing directory, read failure, Git failure, parser limit or exhausted input
 budget (30 seconds, 200,000 entries or 4 million tokens) gives exit 3 and
 `unknown` in JSON. Both JSON answers include the requested `root`. A write

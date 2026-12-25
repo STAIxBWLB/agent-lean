@@ -191,7 +191,10 @@ fn capped_table_and_json_show_the_same_progress() {
     let text = "x ".repeat(100_000);
     let src = format!("function a() {{return `{text}`;}}\nfunction b() {{return `{text}x `;}}");
     fs::write(d.0.join("test/long.js"), src).unwrap();
-    let report = d.json();
+    let args = ["clones", "test", "--json"];
+    let bytes = d.run(&args, 0).stdout;
+    assert_eq!(bytes, d.run(&args, 0).stdout);
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(report["type3_capped"], true);
     assert_eq!(report["type3_compared"], 1);
     assert_eq!(report["type3_candidates"], 2);

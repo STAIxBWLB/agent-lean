@@ -432,7 +432,7 @@ means `unknown` or a write failure. Without
 | `type2` | Known | Exact normalized groups |
 | `type3` | Known | Similar pairs found |
 | `type3_candidates` | Known | Distinct eligible normalized bodies, one per exact group or unmatched body |
-| `type3_compared` | Known | Candidates fully compared with earlier bodies in scan order |
+| `type3_compared` | Known | Candidates fully compared in descending token count, with ties in scan order |
 | `type3_capped` | Known | Boolean indicating the near-match search stopped at a budget |
 | `clone_groups` | Known | Connected clusters of groups sharing members |
 | `total` | Known | `type2` plus `type3` before paging |
@@ -481,10 +481,14 @@ paths in `skipped`, as well as selected files that exceed 8 MiB, contain
 NUL or invalid UTF-8, or cease to be regular files.
 
 Candidates need 40 normalized tokens. Type 3 compares one representative
-per distinct body. The shorter needs at least 70% of the longer's length,
+per distinct body, longest first by normalized token count. Equal lengths
+keep scan order. If a budget cuts the search short, the completed count
+covers that longest-first prefix. Output pairs and their members still
+follow scan order. The shorter needs at least 70% of the longer's length,
 Jaccard similarity of five-token sets must reach 0.40, and twice the longest
 common subsequence length divided by the sum of lengths must reach 0.80.
-The search allows 2 billion index visits, 128 million 64-bit word
+The index skips bodies outside the length range. Only visited entries
+count toward the budget of 2 billion visits. The other limits are 128 million 64-bit word
 operations and 10,000 near pairs. If a budget interrupts a comparison,
 the partially processed body does not count toward `type3_compared`.
 The table shows both counts when `type3_compared` is less than

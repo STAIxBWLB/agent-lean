@@ -366,7 +366,7 @@ fn scan_sources(
 ) -> Result<Scan, String> {
     let mut detector = Detector::default();
     // Bound read-ahead and commit errors and token numbers in path order.
-    for batch in sources.chunks(16) {
+    for batch in sources.chunks(64) {
         // each discards its output on timeout. Keep completed results so a
         // later timeout cannot hide a failure in the ordered prefix.
         let files: Vec<_> = batch
