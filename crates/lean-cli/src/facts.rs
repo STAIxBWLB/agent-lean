@@ -22,6 +22,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 const THREADS: usize = 4;
 /// `callees` leaves out the ambiguous rows of a called name that has more of them than this.
 const AMBIGUOUS_ROWS: usize = 5;
+/// `callers --calls` gives this many call lines of one row.
+const CALL_LINES: usize = 20;
 
 #[derive(Args)]
 pub struct FactsArgs {
@@ -52,9 +54,12 @@ enum Verb {
         /// Maximum ambiguous rows. Zero keeps only unambiguous callers.
         #[arg(long, value_name = "N", default_value_t = 100, conflicts_with = "all")]
         limit: usize,
-        /// Include every ambiguous caller.
+        /// Include every ambiguous caller, and every line with --calls.
         #[arg(long)]
         all: bool,
+        /// Add the lines of the calls to each row, at most 20, and the counts of files not read.
+        #[arg(long)]
+        calls: bool,
     },
     /// What a symbol calls directly.
     Callees {
@@ -88,6 +93,8 @@ enum Query {
         name: String,
         file: Option<String>,
         limit: usize,
+        /// The most call lines of one row; none of them without `--calls`.
+        calls: Option<usize>,
     },
     Callees {
         name: String,
@@ -234,6 +241,29 @@ struct Symbol {
     /// Absent in the original bare-name and pr-context views, null at file scope.
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<Option<String>>,
+    /// Only with `callers --calls`, in line order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    calls: Option<Vec<CallLine>>,
+    /// How many lines there are, when `calls` does not hold them all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    calls_total: Option<usize>,
+}
+
+impl Symbol {
+    /// One entry for a line, ambiguous only if every call on it is.
+    fn call(&mut self, line: usize, ambiguous: bool) {
+        let calls = self.calls.get_or_insert_default();
+        match calls.binary_search_by_key(&line, |c| c.line) {
+            Ok(i) => calls[i].ambiguous &= ambiguous,
+            Err(i) => calls.insert(i, CallLine { line, ambiguous }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CallLine {
+    line: usize,
+    ambiguous: bool,
 }
 
 #[derive(Serialize)]
@@ -297,6 +327,17 @@ struct CallerOverflow {
 }
 
 impl Facts {
+    fn limit_calls(&mut self, limit: usize) {
+        for row in self.symbols.iter_mut().flatten() {
+            if let Some(calls) = &mut row.calls
+                && calls.len() > limit
+            {
+                row.calls_total = Some(calls.len());
+                calls.truncate(limit);
+            }
+        }
+    }
+
     fn limit_callers(&mut self, limit: usize) {
         let Some(rows) = &mut self.symbols else {
             return;
@@ -332,10 +373,12 @@ pub fn run(args: FactsArgs) -> ExitCode {
             file,
             limit,
             all,
+            calls,
         } => Query::Callers {
             name: symbol,
             file,
             limit: if all { usize::MAX } else { limit },
+            calls: calls.then_some(if all { usize::MAX } else { CALL_LINES }),
         },
         Verb::Callees { symbol, file, all } => Query::Callees {
             name: symbol,
@@ -369,8 +412,9 @@ fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts 
     let mut f = pending(dir, query);
     let answered = answer(dir, query, rev, until, &mut f);
     let mut f = finish(f, answered, until);
-    if let Query::Callers { limit, .. } = query {
+    if let Query::Callers { limit, calls, .. } = query {
         f.limit_callers(*limit);
+        f.limit_calls(calls.unwrap_or_default());
     }
     f
 }
@@ -1104,7 +1148,7 @@ struct Rows {
 }
 
 impl Rows {
-    fn add(&mut self, path: &str, def: Option<&Def>, ambiguous: bool) {
+    fn add(&mut self, path: &str, def: Option<&Def>, ambiguous: bool) -> &mut Symbol {
         let mut row = symbol(path, def, ambiguous);
         let owner = if self.detailed {
             def.and_then(|d| d.owner.clone())
@@ -1121,7 +1165,7 @@ impl Rows {
                 owner,
             ))
             .and_modify(|r| r.ambiguous &= ambiguous)
-            .or_insert(row);
+            .or_insert(row)
     }
 
     /// Take out the ambiguous rows of each name that has more than `AMBIGUOUS_ROWS` of them.
@@ -1148,6 +1192,8 @@ fn symbol(path: &str, def: Option<&Def>, ambiguous: bool) -> Symbol {
         end_line: None,
         ambiguous,
         owner: None,
+        calls: None,
+        calls_total: None,
     }
 }
 
@@ -1387,9 +1433,10 @@ fn answer(
                 file: file.as_deref(),
             };
             rows.detailed = lookup.detailed();
+            let lines = matches!(query, Query::Callers { calls: Some(_), .. });
             let mut skipped = Skipped::default();
             let mut sources = tree.sources(root, None, until, &mut skipped)?;
-            if rows.detailed {
+            if rows.detailed || lines {
                 // Count a Python refusal once per path, even if a name filter would skip it
                 // or the callee search would visit it a second time.
                 sources.retain(|s| {
@@ -1459,7 +1506,11 @@ fn answer(
                                 continue;
                             }
                         }
-                        rows.add(path, from, counts[lang] > 1 || c.receiver);
+                        let ambiguous = counts[lang] > 1 || c.receiver;
+                        let row = rows.add(path, from, ambiguous);
+                        if lines {
+                            row.call(c.line, ambiguous);
+                        }
                     }
                 }
             }

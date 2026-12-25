@@ -390,7 +390,7 @@ imports or distinguish overloads by signature.
 These queries report `skipped` counts even on `symbol-not-found`. A zero
 match is `unknown`. Check the counts for unread files before interpreting
 an absence. A bare name without `--in` omits `owner`,
-`definitions` and `skipped`. A bounded caller result can still include
+`definitions` and, without `--calls`, `skipped`. A bounded caller result can still include
 `total` and `has_more`.
 
 For line-level review, run `alean facts pr-context BASE --changed-lines`.
@@ -424,6 +424,15 @@ only unambiguous rows) or `--all` to retrieve every row. When rows are
 left out, stderr says how many and the answer includes `has_more: true`
 and `total` counting both kinds before the limit.
 
+`callers SYMBOL --calls` adds the lines of the calls to each row, as
+`"calls": [{"line": 5, "ambiguous": false}]`. A call outside any definition has
+a `<file-scope>` row whose `line` is 1, so `calls` is where its place is. A row
+gives the first 20 lines and, when there are more, `calls_total`. `--all` gives
+every line. The flag also reports `skipped` for a bare name, so an empty answer
+says how many files were not read. To check that a test calls a symbol, compare
+the paths with your own list of test files. The answer does not say that the
+test ran or what it checks.
+
 A called name that many definitions share says little about what is called. When
 `callees` has more than 5 ambiguous rows of one name, it leaves them out and
 names it once in `omitted`, as `{"name": "get", "defs": 218}` with the number of
@@ -456,8 +465,9 @@ some, the name may come from a package or may have been removed. For `A.run` the
 count is of every call to a `run`, so the calls can also belong to another owner,
 and with `--in` the definition can be in another file. The second line lists up
 to five defined names that are close in spelling. It is missing when there are
-none, and when the search for them runs out of its 500 ms it says that instead.
-The JSON and the exit code do not change.
+none and when there was no search: the name has one character or more than 64
+bytes, or the time for the answer is used up. When the search runs out of its
+500 ms, the line says that instead. The JSON and the exit code do not change.
 
 Reasons: `not-a-git-work-tree`, `git-failed: <message>`, `symbol-not-found` (no
 definition found, with `--in` in that file, not that none exists), `file-not-read` (`at` on a file that is

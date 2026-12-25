@@ -11,7 +11,7 @@ Use the narrowest command that answers the question:
 
 - `alean facts at <file>:<line>` finds enclosing definitions.
 - `alean facts callers <symbol>` and `alean facts callees <symbol>` show direct edges.
-- `callers` keeps all unambiguous rows and the first 100 ambiguous ones. If `has_more` is true, `total` counts both kinds before the limit. Use `--all` for every row or `--limit N` to change the ambiguous count.
+- `callers` keeps all unambiguous rows and the first 100 ambiguous ones. If `has_more` is true, `total` counts both kinds before the limit. Use `--all` for every row or `--limit N` to change the ambiguous count. `--calls` adds call lines and `skipped`.
 - When `callees` joins several definitions of `<symbol>` (`defs` above 1), add `--in <file>` to ask about one file's. `omitted` lists called names with too many possible definitions; `--all` gives their rows.
 - `alean facts pr-context <base>` lists symbols in changed files since the merge base.
 - `alean clones DIR` finds repeated functions without an engine. Use `alean test --clones` for XML in a directory named `test`. Check `skipped`, `type3_capped` and `has_more` before interpreting a page.

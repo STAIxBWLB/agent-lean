@@ -970,6 +970,100 @@ fn callers_limit_only_ambiguous_rows() {
 }
 
 #[test]
+fn callers_calls_gives_the_lines_and_what_was_not_read() {
+    let d = Dir::repo("callers-calls");
+    let source = |test: &str| format!("export function allowed(n) {{\n  return {test};\n}}\n");
+    let head = "import { allowed } from '../src/p.js';\n\n";
+    d.write("src/p.js", source("n > 3"));
+    d.write(
+        "tests/p.test.js",
+        format!(
+            "{head}check(allowed(4));\ncheck(x.allowed(5));\ncheck(allowed(1), x.allowed(2));\n"
+        ),
+    );
+    d.write("notes.txt", "allowed(1)\n");
+    d.commit();
+    let ask = |name: &str, args: &[&str]| {
+        let args = [&["callers", name, "--calls"], args].concat();
+        let disk = alean(&d.0, &args);
+        let rev = alean(&d.0, &[args, vec!["--rev", "HEAD"]].concat());
+        assert_eq!(disk.stdout, rev.stdout);
+        let v = json(&disk);
+        let code = if v["status"] == "known" { 0 } else { 3 };
+        assert_eq!(disk.status.code(), Some(code));
+        assert_eq!(v["skipped"]["unsupported_language"], 1, "{v}");
+        v
+    };
+
+    // The place of a call at file scope, which survives an inverted body.
+    let first = ask("allowed", &[]);
+    assert_eq!(
+        first["symbols"],
+        serde_json::json!([{
+            "name": "<file-scope>", "kind": "modscope", "path": "tests/p.test.js",
+            "line": 1, "ambiguous": false,
+            "calls": [
+                { "line": 3, "ambiguous": false },
+                { "line": 4, "ambiguous": true },
+                { "line": 5, "ambiguous": false },
+            ],
+        }])
+    );
+    assert_eq!((&first["defs"], &first["floor"]), (&1.into(), &true.into()));
+    d.write("src/p.js", source("n <= 3"));
+    d.commit();
+    assert_eq!(ask("allowed", &[])["symbols"], first["symbols"]);
+
+    // Without the flag the answer keeps its fields.
+    let mut plain = ask("allowed", &[]);
+    plain.as_object_mut().unwrap().remove("skipped");
+    let row = plain["symbols"][0].as_object_mut().unwrap();
+    row.remove("calls");
+    assert_eq!(known(&d.0, &["callers", "allowed"]), plain);
+
+    // A second definition makes every call ambiguous.
+    d.write("src/q.js", source("true"));
+    d.commit();
+    let v = ask("allowed", &[]);
+    assert_eq!(v["defs"], 2);
+    let calls = v["symbols"][0]["calls"].as_array().unwrap();
+    assert!(calls.iter().all(|c| c["ambiguous"] == true));
+    // The owner and the definitions belong to a chosen definition.
+    assert!(v.get("definitions").is_none() && v["symbols"][0].get("owner").is_none());
+    let v = ask("allowed", &["--in", "src/p.js"]);
+    assert_eq!(v["definitions"].as_array().unwrap().len(), 1);
+    // A chosen definition leaves out the calls whose receiver is unknown, as it always did.
+    assert_eq!(v["symbols"][0]["calls"].as_array().unwrap().len(), 2);
+    fs::remove_file(d.0.join("src/q.js")).unwrap();
+
+    // Cut lines are counted, and --all gives them.
+    d.write(
+        "tests/p.test.js",
+        format!("{head}{}", "allowed(4);\n".repeat(21)),
+    );
+    d.commit();
+    let v = ask("allowed", &[]);
+    let row = &v["symbols"][0];
+    assert_eq!(row["calls"].as_array().unwrap().len(), 20);
+    assert_eq!(row["calls"][19]["line"], 22);
+    assert_eq!(row["calls_total"], 21);
+    let v = ask("allowed", &["--all"]);
+    let row = &v["symbols"][0];
+    assert_eq!(row["calls"].as_array().unwrap().len(), 21);
+    assert!(row.get("calls_total").is_none());
+
+    // No call found is a known answer, a renamed definition is not.
+    d.write("tests/p.test.js", format!("{head}check(true);\n"));
+    d.commit();
+    let v = ask("allowed", &[]);
+    assert_eq!(v["symbols"], serde_json::json!([]));
+    assert_eq!((&v["defs"], &v["floor"]), (&1.into(), &true.into()));
+    let v = ask("permitted", &[]);
+    assert_eq!(v["reason"], "symbol-not-found");
+    assert!(v.get("symbols").is_none() && v.get("floor").is_none());
+}
+
+#[test]
 fn a_called_name_with_many_definitions_is_named_once() {
     let d = Dir::repo("common");
     d.write(
