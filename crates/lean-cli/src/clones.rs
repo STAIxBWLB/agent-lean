@@ -8,6 +8,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use clap::Args;
@@ -352,14 +353,32 @@ fn scan(root: &Path) -> Result<Scan, String> {
         }
     }
     sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    scan_sources(scan, &sources, until, |name, lang| {
+        read_file(&root, name, lang, until)
+    })
+}
+
+fn scan_sources(
+    mut scan: Scan,
+    sources: &[(String, Lang)],
+    until: Instant,
+    read: impl Fn(&str, Lang) -> Result<Option<Parsed>, &'static str> + Sync,
+) -> Result<Scan, String> {
     let mut detector = Detector::default();
     // Bound read-ahead and commit errors and token numbers in path order.
     for batch in sources.chunks(16) {
-        let files = crate::facts::each(batch, until, |(name, lang)| {
-            Some(read_file(&root, name, *lang, until))
-        })?;
-        for result in files {
-            let Some((file, status)) = result? else {
+        // each discards its output on timeout. Keep completed results so a
+        // later timeout cannot hide a failure in the ordered prefix.
+        let files: Vec<_> = batch
+            .iter()
+            .map(|source| (source, OnceLock::new()))
+            .collect();
+        let completed = crate::facts::each(&files, until, |((name, lang), slot)| {
+            let _ = slot.get_or_init(|| read(name, *lang));
+            None::<()>
+        });
+        for (_, slot) in files {
+            let Some((file, status)) = slot.into_inner().ok_or("truncated")?? else {
                 scan.skipped += 1;
                 continue;
             };
@@ -367,6 +386,7 @@ fn scan(root: &Path) -> Result<Scan, String> {
             status?;
             scan.files += 1;
         }
+        completed?;
     }
     scan.report = detector.finish(until)?;
     Ok(scan)
@@ -550,6 +570,22 @@ pub fn run(args: ClonesArgs, xml: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_deadline_does_not_mask_the_first_error() {
+        let paths = [("a.py".into(), Lang::Python), ("b.rs".into(), Lang::Rust)];
+        for first in [Some("cannot read source"), None] {
+            let until = Instant::now() + Duration::from_millis(250);
+            let result = scan_sources(Scan::default(), &paths, until, |name, _| {
+                if name == "a.py" {
+                    return first.map_or(Ok(None), Err);
+                }
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                Err("truncated")
+            });
+            assert_eq!(result.err().as_deref(), Some(first.unwrap_or("truncated")));
+        }
+    }
 
     #[test]
     fn the_deadline_covers_the_git_call() {
