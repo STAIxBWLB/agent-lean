@@ -87,12 +87,17 @@ own `line` stays 1. A row holds the first 20 lines and then `calls_total`.
 `--all` lifts this bound as well. The flag also reports `skipped` for a bare
 name, on a known answer and on `symbol-not-found`, and changes nothing else.
 
+Read the answer in this order. The first line that fits applies.
+
 | Answer to `callers --calls` | What it says |
 | --- | --- |
-| `known`, empty `symbols` | No call found in the files read. `skipped` counts the files that were not |
-| `known`, rows with `ambiguous: true` | Calls of the name, which may mean another definition |
-| `known` with `has_more` or `calls_total` | More was found than is shown |
 | `unknown` | No answer. `reason` says why |
+| `known` with `has_more` | Rows were left out, so `symbols` can be empty although there are calls. Ask again with `--all` |
+| `known`, no `has_more`, empty `symbols` | No call found in the files read. `skipped` counts the files that were not |
+| `known`, no `has_more`, rows | Every row found. One with `ambiguous: true` has calls of the name that may mean another definition, one with `calls_total` has more lines than it shows |
+
+With an owner or `--in`, a call such as `x.save()` is left out without a count
+when the owner of `x` is not known. Ask for the bare name to see it.
 
 None of them proves absence, since `floor` is always `true`. A tool that
 checks whether a test calls a symbol must bring its own list of test files,

@@ -466,8 +466,8 @@ count is of every call to a `run`, so the calls can also belong to another owner
 and with `--in` the definition can be in another file. The second line lists up
 to five defined names that are close in spelling. It is missing when there are
 none and when there was no search: the name has one character or more than 64
-bytes, or the time for the answer is used up. When the search runs out of its
-500 ms, the line says that instead. The JSON and the exit code do not change.
+bytes, or less than the 500 ms of a search is left for the answer. When the
+search runs out of its 500 ms, the line says that instead. The JSON and the exit code do not change.
 
 Reasons: `not-a-git-work-tree`, `git-failed: <message>`, `symbol-not-found` (no
 definition found, with `--in` in that file, not that none exists), `file-not-read` (`at` on a file that is

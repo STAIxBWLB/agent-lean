@@ -1028,6 +1028,10 @@ fn callers_calls_gives_the_lines_and_what_was_not_read() {
     assert_eq!(v["defs"], 2);
     let calls = v["symbols"][0]["calls"].as_array().unwrap();
     assert!(calls.iter().all(|c| c["ambiguous"] == true));
+    // Withheld rows are not the same as no call.
+    let v = ask("allowed", &["--limit", "0"]);
+    assert_eq!(v["symbols"], serde_json::json!([]));
+    assert_eq!((&v["total"], &v["has_more"]), (&1.into(), &true.into()));
     // The owner and the definitions belong to a chosen definition.
     assert!(v.get("definitions").is_none() && v["symbols"][0].get("owner").is_none());
     let v = ask("allowed", &["--in", "src/p.js"]);
@@ -1058,6 +1062,7 @@ fn callers_calls_gives_the_lines_and_what_was_not_read() {
     let v = ask("allowed", &[]);
     assert_eq!(v["symbols"], serde_json::json!([]));
     assert_eq!((&v["defs"], &v["floor"]), (&1.into(), &true.into()));
+    assert!(v.get("has_more").is_none() && v.get("total").is_none());
     let v = ask("permitted", &[]);
     assert_eq!(v["reason"], "symbol-not-found");
     assert!(v.get("symbols").is_none() && v.get("floor").is_none());
