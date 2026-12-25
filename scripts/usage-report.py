@@ -31,6 +31,8 @@ COMMANDS = ('clones', 'delta', 'debt', 'rw', 'engine', 'block', 'manifest', 'hoo
 REASONS = ('symbol-not-found', 'file-not-read', 'truncated', 'git-not-found',
            'not-a-git-work-tree', 'unknown-revision', 'git-failed',
            'expected a readable directory', 'cannot read directory', 'cannot read source',
+           'cannot list directory', 'cannot read file type', 'cannot inspect source',
+           'token-limit', 'vocabulary-limit', 'python-indent-limit',
            'launcher', 'version', 'timeout', 'output_limit', 'exit', 'format',
            'producer', 'stale', 'busy')
 
@@ -54,7 +56,7 @@ def checkout(cwd):
             if (parent / '.git').exists():
                 if parent.parent.name == '.worktrees':
                     parent = parent.parent.parent
-                if re.fullmatch(r'[a-zA-Z0-9_.-]+', parent.name):
+                if parent.name and parent.name.isprintable():
                     return parent
                 break
     return None
@@ -107,8 +109,18 @@ def simple(words):
     if len(words) < 2 or words[0].strip("'\"").split('/')[-1] != 'alean':
         return
     name = words[1].strip("'\"")
-    if name == 'facts' and len(words) > 2 and words[2] in VERBS:
-        name = 'facts ' + words[2]
+    if name == 'facts':
+        # Global options take one value, which may itself look like a verb.
+        i = 2
+        while i < len(words):
+            option, equals, _ = words[i].strip("'\"").partition('=')
+            if option not in ('--root', '--rev'):
+                break
+            i += 1 if equals else 2
+        verb = words[i].strip("'\"") if i < len(words) else ''
+        if verb not in VERBS:
+            return
+        name = 'facts ' + verb
     elif name not in COMMANDS:
         if '--clones' not in words:
             return
@@ -166,6 +178,8 @@ def answers(content):
 
 
 def outcome(value, state):
+    if value.get('kind') == 'lean.engine' and state in ('verified', 'missing', 'unsupported'):
+        return state, '-'
     if state not in ('known', 'unknown'):
         return 'unobserved', '-'
     if state == 'known':
@@ -270,6 +284,26 @@ def report(files, since, events):
 
 
 def self_check():
+    from unittest.mock import patch
+
+    # No filesystem or real event stream for the synthetic checkout.
+    root = Path('/fixture/예제 Repo')
+    with patch.object(Path, 'exists', lambda p: p == root / '.git'):
+        if checkout(str(root / 'src')) != root:
+            raise SystemExit('repository attribution self-check failed')
+    checkout.cache_clear()
+    for reason in ('cannot list directory', 'cannot read file type', 'cannot inspect source',
+                   'token-limit', 'vocabulary-limit', 'python-indent-limit'):
+        if outcome(dict(kind='lean.clones', reason=reason), 'unknown') != ('unknown', reason):
+            raise SystemExit('clone reason self-check failed')
+    for status in ('verified', 'missing', 'unsupported'):
+        if outcome(dict(kind='lean.engine'), status) != (status, '-'):
+            raise SystemExit('engine status self-check failed')
+    options = ('alean facts --rev HEAD pr-context main; alean facts --root DIR callers Secret; '
+               'alean facts --rev callers --root="private dir" at file:1; '
+               'alean facts --rev=HEAD "callees" Secret; alean facts --root callers')
+    if list(commands(options)) != [('facts ' + v, False) for v in ('pr-context', 'callers', 'at', 'callees')]:
+        raise SystemExit('facts options self-check failed')
     shell = """rg 'x; alean debt' | echo "alean clones"; (alean rw) && alean delta
 cat<<'END'
 alean facts at secret
@@ -279,7 +313,7 @@ alean debt || /bin/alean clones | alean engine # alean rw
     if list(commands(shell)) != [(x, False) for x in ('rw', 'delta', 'debt', 'clones', 'engine')]:
         raise SystemExit('command parsing self-check failed')
     stamp = '2020-01-01T00:00:00Z'
-    cmd = "echo 'alean debt'; alean facts callers Secret 2>/dev/null && alean delta"
+    cmd = "echo 'alean debt'; alean facts --root DIR --rev=HEAD callers Secret 2>/dev/null && alean delta"
     call = dict(type='tool_use', id='a', name='Bash', input=dict(command=cmd))
     answer = dict(kind='lean.facts', query=dict(verb='callers', name='Secret'),
                   status='unknown', reason='symbol-not-found')
