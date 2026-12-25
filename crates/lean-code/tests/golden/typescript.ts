@@ -104,3 +104,7 @@ function uBy(x) { j01.call(x, 1); j01?.apply(x, []); x.j02.call(x); j01.bind(x);
 async function uAwait(x) { await j01<T>(1); await x.j02<T>(1); await this.j02<T>(1); !j01<T>(1); !await j01<T>(1); !await this.j02<T>(1); }
 const pairA = () => one(), pairB = () => two();
 const pairC = (() => one()) as Handler, pairD = (() => two()) as Handler;
+const genAsync = async function* () { one(); }, GEN_CAPS = function* () { two(); };
+const genAs = (function* () { one(); }) as Handler, genSatisfies = (function* () { two(); }) satisfies Handler;
+var genVar = function* () { one(); };
+class GenField { genField = function* () { two(); }; }

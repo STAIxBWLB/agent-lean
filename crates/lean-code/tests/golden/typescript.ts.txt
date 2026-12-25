@@ -19,6 +19,7 @@ def 20-20 var UPPER
 def 22-22 var EXPORTED
 def 25-25 fn letFn
 def 27-27 fn namedFn
+def 28-28 fn gen
 def 30-30 fn typed
 def 31-31 fn CONST_FN
 def 33-33 var WRAPPED
@@ -81,6 +82,11 @@ def 105-105 fn pairA
 def 105-105 fn pairB
 def 106-106 fn pairC
 def 106-106 fn pairD
+def 107-107 fn genAsync
+def 107-107 fn GEN_CAPS
+def 108-108 fn genAs
+def 108-108 fn genSatisfies
+def 110-110 cls GenField
 call 32 plain memo in modscope <file-scope>
 call 33 plain memo in WRAPPED
 call 71 plain t01 in uPlain
@@ -123,3 +129,9 @@ call 105 plain one in pairA
 call 105 plain two in pairB
 call 106 plain one in pairC
 call 106 plain two in pairD
+call 107 plain one in genAsync
+call 107 plain two in GEN_CAPS
+call 108 plain one in genAs
+call 108 plain two in genSatisfies
+call 109 plain one in modscope <file-scope>
+call 110 plain two in GenField

@@ -1,7 +1,7 @@
 //! Every definition and call of one fixture per language, against a checked-in list.
 //!
-//! The lists hold what ripwire 0.7.1 answers for the same file; where the two differ, the
-//! fixture's list starts with a `#` line that says so. `BLESS=1 cargo test -p lean-code`
+//! The lists hold what ripwire 0.7.3 answers for the same file, but for Python property reads,
+//! which are no call here; where else the two differ, the fixture's list starts with a `#` line that says so. `BLESS=1 cargo test -p lean-code`
 //! writes the lists again: read the diff before you commit it.
 
 use std::fmt::Write;
@@ -596,11 +596,172 @@ fn a_wide_python_class_is_read_in_time() {
     assert_eq!(read(Lang::Python, &members, true).defs.len(), 10_001);
 }
 
-/// A line for every definition and call pattern of the queries in ripwire 0.7.1, with what it
-/// finds there. Left out are its patterns for imports and routes, and in Python those for `assert`
-/// (a call of `assert`, which nothing can define), `x[k]` and `self.x = ..` (not in its map).
-/// The pinned engine is newer: parity stays at 0.7.1 for now, and STAIxBWLB/agent-lean#95 tracks
-/// the difference.
+/// The engine differs in two of these: to it a name that an inner function binds is bound in the
+/// outer one too, and the names in `with e as (a, b)` are not bound.
+#[test]
+fn a_bare_raise_is_a_call_only_of_what_the_module_binds() {
+    let module = "import mod, pkg.sub, pkg.other as alias
+from errs import Imported, Long as Short
+class Local(Exception): pass
+@dec
+class Decorated(Exception): pass
+if one:
+    from errs import InIf
+elif two:
+    pass
+else:
+    class InElse(Exception): pass
+try:
+    from errs import InTry
+except ImportError:
+    if two:
+        class InExcept(Exception): pass
+for x in y:
+    class InFor(Exception): pass
+";
+    for name in [
+        "Local",
+        "Local from e",
+        "Imported",
+        "Short",
+        "Decorated",
+        "InIf",
+        "InElse",
+        "InTry",
+        "InExcept",
+        "mod.X",
+        "mod.X from e",
+        "pkg.X",
+        "alias.X",
+    ] {
+        let src = format!("{module}def f(e):\n    raise {name}\n");
+        let last = name.split(' ').next().unwrap().rsplit('.').next().unwrap();
+        assert_eq!(called(Lang::Python, &src), last, "{name}");
+    }
+    for name in [
+        "",
+        "e",
+        "ValueError",
+        "Long",
+        "InFor",
+        "sub.X",
+        "other.X",
+        "errs.X",
+        "Local.X",
+        "self.X",
+        "self.mod.X",
+        "x[0]",
+        "e from Local",
+    ] {
+        let src = format!("{module}def f(self, e):\n    raise {name}\n");
+        assert_eq!(called(Lang::Python, &src), "", "{name}");
+    }
+    // What a function binds is a value there, also in the functions it holds.
+    for (args, line) in [
+        ("Local", "pass"),
+        ("Local: T", "pass"),
+        ("Local=None", "pass"),
+        ("Local: T = None", "pass"),
+        ("*Local", "pass"),
+        ("*Local: T", "pass"),
+        ("**Local", "pass"),
+        ("*, Local", "pass"),
+        ("", "Local = e"),
+        ("", "Local: T = e"),
+        ("", "a = Local = e"),
+        ("", "Local += e"),
+        ("", "a, (Local, b) = e"),
+        ("", "[a, *Local] = e"),
+        ("", "for Local in e: pass"),
+        ("", "for a, Local in e: pass"),
+        ("", "[a for Local in e]"),
+        ("", "with e as Local: pass"),
+        ("", "with e as (a, [b, *Local]): pass"),
+        ("", "if (Local := e): pass"),
+    ] {
+        for raise in ["raise Local", "def g():\n        raise Local"] {
+            let src = format!("{module}def f({args}):\n    {line}\n    {raise}\n");
+            assert_eq!(called(Lang::Python, &src), "", "{args} {line} {raise}");
+        }
+    }
+    for (body, calls) in [
+        (
+            "def f():\n    try: pass\n    except E as Local:\n        raise Local",
+            "",
+        ),
+        ("def f():\n    raise Local\n    Local = e", ""),
+        ("def f(mod):\n    raise mod.X", ""),
+        ("def f():\n    from errs import Lazy\n    raise Lazy", ""),
+        ("def f():\n    class Inner: pass\n    raise Inner", ""),
+        // None of these binds the name in a function around the `raise`.
+        ("raise Local", "Local"),
+        ("class C:\n    def m(self):\n        raise Local", "Local"),
+        ("def g(Local): pass\ndef f():\n    raise Local", "Local"),
+        ("def f():\n    def g(Local): pass\n    raise Local", "Local"),
+        (
+            "def f():\n    class C:\n        Local = e\n    raise Local",
+            "Local",
+        ),
+        (
+            "def f():\n    e.Local = e[Local] = 1\n    raise Local",
+            "Local",
+        ),
+        (
+            "def f(a: Local, b=Local):\n    a = Local\n    raise Local",
+            "Local",
+        ),
+        (
+            "def f():\n    g = lambda Local, *a: a\n    raise Local",
+            "Local",
+        ),
+        (
+            "def f():\n    with e[Local] as a: pass\n    raise Local",
+            "Local",
+        ),
+        ("def f():\n    raise Local()", "Local"),
+    ] {
+        let src = format!("{module}{body}\n");
+        assert_eq!(called(Lang::Python, &src), calls, "{body}");
+    }
+    let src = "import mod\ndef f(): raise mod.X\n";
+    let call = &read(Lang::Python, src, true).calls[0];
+    assert!(call.receiver && !call.own);
+    assert_eq!(call.qualifier.as_deref(), Some("mod"));
+}
+
+#[test]
+fn many_bare_raises_are_read_in_time() {
+    let raises = |what: &str| {
+        let body = format!("    if x: raise {what}\n").repeat(10_000);
+        format!("class E(Exception): pass\ndef f(x):\n{body}")
+    };
+    let time = |src: &str| {
+        let start = Instant::now();
+        assert_eq!(read(Lang::Python, src, true).calls.len(), 10_000);
+        start.elapsed()
+    };
+    // Looking through the function once per `raise` takes minutes.
+    let (bare, call) = (time(&raises("E")), time(&raises("E()")));
+    assert!(
+        bare < call * 5 + Duration::from_secs(1),
+        "{bare:?} {call:?}"
+    );
+    // The same for as many functions, and for as many names.
+    let functions = "def f(x):\n    raise E\n".repeat(10_000);
+    time(&format!("class E(Exception): pass\n{functions}"));
+    let names = |line: &str| -> String {
+        let lines = (0..10_000).map(|i| line.replace('#', &i.to_string()));
+        lines.collect()
+    };
+    let (imports, uses) = (names("import e#\n"), names("    if x: raise e#\n"));
+    time(&format!("{imports}def f(x):\n{uses}"));
+}
+
+/// A line for every definition and call pattern of the queries in ripwire 0.7.3, with what it
+/// finds there. Left out are its patterns for imports, routes, base classes
+/// and trait implementations, and in Python those for `assert`
+/// (a call of `assert`, which nothing can define), `x[k]`, `self.x = ..` (not in its map),
+/// and the read of a property: by name alone it would be a call of everything with that name.
 #[test]
 fn the_patterns_of_the_engine() {
     type Rows = &'static [(&'static str, &'static str)];
@@ -671,6 +832,11 @@ fn the_patterns_of_the_engine() {
                 ("A, B = 1, 2", "var:A var:B"),
                 ("def f(): t()", "fn:f >t"),
                 ("def f(): o.t()", "fn:f >t"),
+                ("import t\ndef f(): raise t", "fn:f >t"),
+                ("import o\ndef f(): raise o.t", "fn:f >t"),
+                ("import t\ndef f(): raise t()", "fn:f >t"),
+                ("def f(): raise t", "fn:f"),
+                ("def f(): return o.t", "fn:f"),
                 (
                     "class C:\n    def m(self):\n        self.x = 1",
                     "cls:C fn:m",
@@ -689,6 +855,13 @@ fn the_patterns_of_the_engine() {
                 ("class C { #m = function () {} }", "method:#m cls:C"),
                 ("const f = () => {}", "fn:f"),
                 ("let f = function () {}", "fn:f"),
+                ("const g = function* () {}", "fn:g"),
+                ("let g = function* () {}", "fn:g"),
+                ("const g = async function* () { t() }", "fn:g >t"),
+                ("const G2 = function* () {}", "fn:G2"),
+                ("export const GEN = function* () {}", "fn:GEN"),
+                ("o = { g: function* () {} }", ""),
+                ("class C { g = function* () {} }", "cls:C"),
                 ("const MAX = 1", "var:MAX"),
                 ("export const MAX = 1", "var:MAX"),
                 (
@@ -731,6 +904,9 @@ fn the_patterns_of_the_engine() {
                 ("abstract class C { abstract m(): void }", "cls:C method:m"),
                 ("const f = (() => {}) as F", "fn:f"),
                 ("const f = (() => {}) satisfies F", "fn:f"),
+                ("const g = (function* () {}) as F", "fn:g"),
+                ("const g = (function* () {}) satisfies F", "fn:g"),
+                ("var g = function* () {}", ""),
                 ("function f(): void", "fn:f"),
                 ("interface I { m(): void }", "iface:I method:m"),
                 ("async function f() { await t<T>() }", "fn:f >t"),
@@ -763,6 +939,11 @@ fn the_patterns_of_the_engine() {
                 ("(function f() {})", "fn:f"),
                 ("(class C {})", "cls:C"),
                 ("var f = () => {}", "fn:f"),
+                ("var g = function* () {}", "fn:g"),
+                ("exports.g = function* () {}", ""),
+                ("module.exports.g = function* () {}", ""),
+                ("module.exports = function* () {}", ""),
+                ("C.prototype.g = function* () {}", ""),
                 ("o = { f: () => {} }", "fn:f"),
                 ("o = { f: function () {} }", "fn:f"),
                 ("exports.f = () => {}", "fn:f"),

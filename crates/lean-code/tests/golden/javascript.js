@@ -61,3 +61,7 @@ function uBy(x) { j01.call(x, 1); j01?.apply(x, []); x.j02.call(x); j01.bind(x);
 const pairA = () => one(), pairB = () => two();
 var pairC = () => one(),
   pairD = function () { two(); };
+const genConst = function* () { one(); }, GEN_CAPS = function* () { two(); };
+var genVar = async function* () { one(); };
+const genHolder = { genProp: function* () { two(); } };
+exports.genExport = function* () { one(); };

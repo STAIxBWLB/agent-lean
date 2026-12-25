@@ -63,6 +63,18 @@ def 123-123 var HELD in Held
 def 124-124 var held_too in Held
 def 126-126 fn held_by in Held
 def 131-132 cls NotHeld
+def 140-140 fn r_class
+def 141-141 fn r_import
+def 142-142 fn r_module
+def 143-143 fn r_called
+def 144-145 cls R
+def 145-145 fn r_method in R
+def 146-146 fn r_parameter
+def 147-149 fn r_assigned
+def 150-152 fn r_caught
+def 153-153 fn r_instance
+def 154-154 fn r_builtin
+def 155-155 fn r_own
 call 40 plain dec in modscope <file-scope>
 call 66 plain p01 in u_plain
 call 67 recv p02 in u_method
@@ -79,3 +91,9 @@ call 103 plain two in modscope <file-scope>
 call 112 plain one in made
 call 117 plain one in zed
 call 123 recv auto in HELD
+call 140 plain P06 in r_class
+call 141 plain Renamed in r_import
+call 142 recv Dotted in r_module
+call 143 plain P06 in r_called
+call 145 plain P06 in r_method
+call 148 plain one in r_assigned

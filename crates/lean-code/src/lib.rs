@@ -211,6 +211,143 @@ fn python_enum(class: Node, src: &str) -> bool {
     })
 }
 
+/// Python: what tells whether `raise X` names a class or a value: the names bound at module scope,
+/// and by each function. Read in one walk over the file, however many `raise` it has.
+struct Bindings<'s> {
+    classes: HashSet<&'s str>,
+    imports: HashSet<&'s str>,
+    /// In the order of their start.
+    functions: Vec<Function<'s>>,
+}
+
+struct Function<'s> {
+    span: Range<usize>,
+    /// The function around this one, as an index.
+    outer: Option<usize>,
+    names: HashSet<&'s str>,
+}
+
+impl<'s> Bindings<'s> {
+    /// `None` when `until` passed.
+    fn of(root: Node, src: &'s str, until: Instant) -> Option<Self> {
+        let mut all = Bindings {
+            classes: HashSet::new(),
+            imports: HashSet::new(),
+            functions: Vec::new(),
+        };
+        let mut walk = root.walk();
+        let mut left = vec![root];
+        while let Some(n) = left.pop() {
+            if late(until).is_break() {
+                return None;
+            }
+            match n.kind() {
+                "module"
+                | "if_statement"
+                | "try_statement"
+                | "block"
+                | "elif_clause"
+                | "else_clause"
+                | "except_clause"
+                | "finally_clause"
+                | "decorated_definition" => {
+                    left.extend(n.named_children(&mut walk));
+                }
+                "class_definition" => {
+                    let name = n.child_by_field_name("name");
+                    all.classes.extend(name.map(|n| &src[n.byte_range()]));
+                }
+                "import_statement" | "import_from_statement" => {
+                    // `import a.b` binds `a`, `import a.b as c` binds `c`.
+                    let names = n.children_by_field_name("name", &mut walk);
+                    let names =
+                        names.filter_map(|n| n.child_by_field_name("alias").or(n.named_child(0)));
+                    all.imports.extend(names.map(|n| &src[n.byte_range()]));
+                }
+                _ => {}
+            }
+        }
+        // A node, the function it is in, whether that is also what a name here is bound in (not so
+        // in the body of a class), and whether the node is a target.
+        let mut left = vec![(root, None, false, false)];
+        while let Some((n, mut function, mut binds, target)) = left.pop() {
+            if late(until).is_break() {
+                return None;
+            }
+            let mut bound = None;
+            let mut all_bound = false;
+            match n.kind() {
+                "identifier" => {
+                    if let Some(i) = function.filter(|_| binds && target) {
+                        let of: &mut Function = &mut all.functions[i];
+                        of.names.insert(&src[n.byte_range()]);
+                    }
+                    continue;
+                }
+                "function_definition" => {
+                    all.functions.push(Function {
+                        span: n.byte_range(),
+                        outer: function,
+                        names: HashSet::new(),
+                    });
+                    (function, binds) = (Some(all.functions.len() - 1), true);
+                }
+                "class_definition" => binds = false,
+                "lambda_parameters" => continue,
+                "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+                    bound = n.child_by_field_name("left");
+                }
+                "default_parameter" | "typed_default_parameter" | "named_expression" => {
+                    bound = n.child_by_field_name("name");
+                }
+                "as_pattern" => {
+                    bound = n.children(&mut walk).filter(|c| !c.is_extra()).last();
+                }
+                "parameters" => all_bound = true,
+                // `with a as (b, [c, *d])` has its targets as plain values.
+                "as_pattern_target"
+                | "typed_parameter"
+                | "pattern_list"
+                | "tuple_pattern"
+                | "list_pattern"
+                | "list_splat_pattern"
+                | "dictionary_splat_pattern"
+                | "tuple"
+                | "list"
+                | "list_splat"
+                | "parenthesized_expression" => all_bound = target,
+                _ => {}
+            }
+            let first = left.len();
+            left.extend(n.named_children(&mut walk).map(|c| {
+                let target = all_bound || bound == Some(c);
+                (c, function, binds, target)
+            }));
+            left[first..].reverse(); // the first child is next
+        }
+        Some(all)
+    }
+
+    /// Whether `name`, raised at `at`, is a class or, with `module`, a module: the file binds it at
+    /// module scope, and no function around the place binds it again.
+    fn outside(&self, name: &str, module: bool, at: usize) -> bool {
+        if !self.imports.contains(name) && (module || !self.classes.contains(name)) {
+            return false;
+        }
+        let mut next = self
+            .functions
+            .partition_point(|f| f.span.start <= at)
+            .checked_sub(1);
+        while let Some(f) = next.map(|i| &self.functions[i]) {
+            if f.span.end > at && f.names.contains(name) {
+                return false;
+            }
+            next = f.outer;
+        }
+        true
+    }
+}
+
 /// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last; `Never`
 /// takes back what was found at the same place.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1099,6 +1236,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     let mut defs: Vec<(usize, Def)> = Vec::new();
     let mut called: Vec<Found> = Vec::new();
     let mut enums = HashMap::new();
+    let mut bindings: Option<Bindings> = None;
     // Rust: the words in the rules of each macro that the file defines.
     let mut rules: HashMap<&str, HashSet<&str>> = HashMap::new();
     let mut cursor = QueryCursor::new();
@@ -1168,13 +1306,14 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             let (mut name, mut def) = (Vec::new(), None);
             let (mut call, mut object) = (None, None);
             let (mut tokens, mut of, mut index) = (None, "", None);
-            let (mut made, mut rule) = (None, "");
+            let (mut made, mut rule, mut raise) = (None, "", false);
             for c in m.captures() {
                 match names[c.index as usize] {
                     "name" => name.push(c.node),
                     "call" => call = Some((c.node, How::Plain)),
                     "recv" => call = Some((c.node, How::Receiver)),
                     "object" => object = Some(c.node),
+                    "raise" => raise = true,
                     "made" => made = Some(c.node),
                     "given" => {
                         let made = made.filter(|n| constructor(&code[n.byte_range()]));
@@ -1201,6 +1340,16 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     }
                     helper if helper.starts_with('_') => {}
                     kind => def = Some((c.node, kind)),
+                }
+            }
+            if let Some((n, _)) = call.filter(|_| raise) {
+                let head = object.unwrap_or(n);
+                let bindings = match &mut bindings {
+                    Some(known) => known,
+                    none => none.insert(Bindings::of(tree.root_node(), src, until)?),
+                };
+                if !bindings.outside(&src[head.byte_range()], object.is_some(), n.start_byte()) {
+                    continue;
                 }
             }
             if let Some((n, how)) = call.filter(|_| index.is_none_or(|i| go_type(i, code))) {

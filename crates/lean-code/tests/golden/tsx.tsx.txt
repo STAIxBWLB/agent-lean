@@ -11,6 +11,8 @@ def 8-8 method part in View
 def 9-9 cls Owns
 def 9-9 method render in Owns
 def 10-10 fn Tags
+def 11-11 fn genConst
+def 12-12 fn genAs
 call 4 plain Parent in App
 call 4 plain go in App
 call 4 plain go in App
@@ -27,3 +29,5 @@ call 9 recv Widget in render
 call 10 plain _Foo in Tags
 call 10 plain $Bar in Tags
 call 10 plain Él in Tags
+call 11 plain go in genConst
+call 12 plain go in genAs
