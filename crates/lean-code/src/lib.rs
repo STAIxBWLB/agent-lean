@@ -544,6 +544,23 @@ impl Text {
     }
 }
 
+/// Whether a text begins with a key and a colon, as in `json!({"a": 1})`: a string, also behind
+/// opening brackets, and then a ":". No expression or statement of Rust does.
+fn keyed(held: &str) -> bool {
+    let text = held.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '{' | '[' | '('));
+    let Some(text) = text.strip_prefix('"') else {
+        return false;
+    };
+    let mut escaped = false;
+    let end = text.find(|c| {
+        let closes = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        closes
+    });
+    let after = end.map_or("", |at| text[at + 1..].trim_start());
+    after.starts_with(':') && !after.starts_with("::")
+}
+
 /// What a macro holds, read as Rust: a list of expressions, statements, or for `matches!` the
 /// pattern as an arm of a `match`, the value and the message left to be read apart. `None` when
 /// `until` passed, `Some(None)` when it is no such code.
@@ -553,6 +570,8 @@ fn as_code(parser: &mut Parser, held: &str, by: Held, until: Instant) -> Option<
         Some((!text.tree.root_node().has_error()).then_some(text))
     };
     match by {
+        // To find that out by parsing is slow, and the same for each macro and bracket in it.
+        Held::Code if keyed(held) => return Some(None),
         Held::Code => {
             return match clean(["fn f(){[", held, "]}"])? {
                 None => clean(["fn f(){", held, "}"]),
