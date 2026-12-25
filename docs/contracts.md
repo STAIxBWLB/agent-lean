@@ -80,7 +80,8 @@ definition around it.
 In Python `raise X` and `raise m.X`, also with `from e`, are the calls that
 `raise X()` and `raise m.X()` are, if the file binds the name at module scope
 (`X` by a class or an import, `m` by an import, also inside `if` or `try`) and
-no function around the `raise` binds it again as a parameter or variable. So
+no function around the `raise` binds it again as a parameter, a variable or an
+import. The target of a comprehension is bound in the comprehension only. So
 raising an instance (`raise err`) or a builtin (`raise ValueError`) without
 parentheses is no call. Neither is the read of a property (`x.name`), although
 it runs the getter: `callers` does not list it.
