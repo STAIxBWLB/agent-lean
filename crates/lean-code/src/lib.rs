@@ -258,19 +258,15 @@ impl<'s> Bindings<'s> {
                     all.classes.extend(name.map(|n| &src[n.byte_range()]));
                 }
                 "import_statement" | "import_from_statement" => {
-                    // `import a.b` binds `a`, `import a.b as c` binds `c`.
-                    let names = n.children_by_field_name("name", &mut walk);
-                    let names =
-                        names.filter_map(|n| n.child_by_field_name("alias").or(n.named_child(0)));
-                    all.imports.extend(names.map(|n| &src[n.byte_range()]));
+                    all.imports.extend(python_imported(n, src));
                 }
                 _ => {}
             }
         }
         // A node, the function it is in, whether that is also what a name here is bound in (not so
-        // in the body of a class), and whether the node is a target.
+        // in the body of a class or lambda), and whether the node is a target.
         let mut left = vec![(root, None, false, false)];
-        while let Some((n, mut function, mut binds, target)) = left.pop() {
+        while let Some((n, function, mut binds, target)) = left.pop() {
             if late(until).is_break() {
                 return None;
             }
@@ -290,23 +286,60 @@ impl<'s> Bindings<'s> {
                         outer: function,
                         names: HashSet::new(),
                     });
-                    (function, binds) = (Some(all.functions.len() - 1), true);
+                    let inner = Some(all.functions.len() - 1);
+                    let first = left.len();
+                    for c in n.named_children(&mut walk) {
+                        match c.kind() {
+                            "parameters" => {
+                                for p in c.named_children(&mut c.walk()) {
+                                    let name = match p.kind() {
+                                        "default_parameter" | "typed_default_parameter" => {
+                                            p.child_by_field_name("name")
+                                        }
+                                        "typed_parameter" => p.named_child(0),
+                                        _ => Some(p),
+                                    };
+                                    left.extend(name.map(|c| (c, inner, true, true)));
+                                    // A default and a type are read outside the function.
+                                    let mut parts = p.walk();
+                                    let rest = p.named_children(&mut parts);
+                                    let rest = rest.filter(|c| name != Some(p) && name != Some(*c));
+                                    left.extend(rest.map(|c| (c, function, binds, false)));
+                                }
+                            }
+                            "type" => left.push((c, function, binds, false)),
+                            _ => left.push((c, inner, true, false)),
+                        }
+                    }
+                    left[first..].reverse();
+                    continue;
                 }
                 "class_definition" => binds = false,
-                "lambda_parameters" => continue,
-                "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+                "lambda" => {
+                    // Its defaults are read outside it.
+                    let body = n.child_by_field_name("body");
+                    left.extend(body.map(|c| (c, function, false, false)));
+                    let parameters = n.child_by_field_name("parameters");
+                    left.extend(parameters.map(|c| (c, function, binds, false)));
+                    continue;
+                }
+                "import_statement" | "import_from_statement" => {
+                    if let Some(i) = function.filter(|_| binds) {
+                        let of: &mut Function = &mut all.functions[i];
+                        of.names.extend(python_imported(n, src));
+                    }
+                    continue;
+                }
+                // Not `for_in_clause`: a comprehension keeps its targets to itself.
+                "assignment" | "augmented_assignment" | "for_statement" => {
                     bound = n.child_by_field_name("left");
                 }
-                "default_parameter" | "typed_default_parameter" | "named_expression" => {
-                    bound = n.child_by_field_name("name");
-                }
+                "named_expression" => bound = n.child_by_field_name("name"),
                 "as_pattern" => {
                     bound = n.children(&mut walk).filter(|c| !c.is_extra()).last();
                 }
-                "parameters" => all_bound = true,
                 // `with a as (b, [c, *d])` has its targets as plain values.
                 "as_pattern_target"
-                | "typed_parameter"
                 | "pattern_list"
                 | "tuple_pattern"
                 | "list_pattern"
@@ -346,6 +379,16 @@ impl<'s> Bindings<'s> {
         }
         true
     }
+}
+
+/// Python: the names an import binds: `a` for `import a.b`, `c` for `import a.b as c`.
+fn python_imported<'s>(import: Node, src: &'s str) -> Vec<&'s str> {
+    let mut walk = import.walk();
+    let names = import.children_by_field_name("name", &mut walk);
+    names
+        .filter_map(|n| n.child_by_field_name("alias").or(n.named_child(0)))
+        .map(|n| &src[n.byte_range()])
+        .collect()
 }
 
 /// How a call names its function: `f()`, `x.f()` or `self.f()`, the more specific last; `Never`

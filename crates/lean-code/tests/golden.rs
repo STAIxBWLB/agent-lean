@@ -636,15 +636,20 @@ fn a_long_chain_or_nest_of_calls_ends_in_time() {
         };
         let start = Instant::now();
         let file = lean_code::read(lang, &src, true, start + Duration::from_secs(5));
-        let calls = file.map(|f| f.calls.len());
-        if calls != Some(wanted) {
-            wrong.push(format!("{lang:?} {open}{link} {calls:?}"));
+        // The calls, and the callbacks, each a definition of its own.
+        let found = file.map(|f| {
+            let callbacks = f.defs.iter().filter(|d| d.name == "g").count();
+            (f.calls.len(), callbacks)
+        });
+        let callbacks = if link.contains(" g()") { LINKS } else { 0 };
+        if found != Some((wanted, callbacks)) {
+            wrong.push(format!("{lang:?} {open}{link} {found:?}"));
         }
     }
     assert!(wrong.is_empty(), "late or incomplete: {wrong:?}");
 }
 
-/// The engine differs in two of these: to it a name that an inner function binds is bound in the
+/// The engine differs in some of these: to it a name that an inner function binds is bound in the
 /// outer one too, and the names in `with e as (a, b)` are not bound.
 #[test]
 fn a_bare_raise_is_a_call_only_of_what_the_module_binds() {
@@ -722,7 +727,6 @@ for x in y:
         ("", "[a, *Local] = e"),
         ("", "for Local in e: pass"),
         ("", "for a, Local in e: pass"),
-        ("", "[a for Local in e]"),
         ("", "with e as Local: pass"),
         ("", "with e as (a, [b, *Local]): pass"),
         ("", "if (Local := e): pass"),
@@ -777,6 +781,86 @@ for x in y:
     assert_eq!(call.qualifier.as_deref(), Some("mod"));
 }
 
+/// The engine takes the target of a comprehension and any walrus for bindings of each function
+/// around them, and does not look at imports in a function.
+#[test]
+fn a_bare_raise_follows_the_scopes_of_python() {
+    let module = "import mod\nfrom errs import E\nclass Local(Exception): pass\n";
+    let mut wrong = Vec::new();
+    for (body, calls) in [
+        // The target of a comprehension is bound in it alone.
+        ("[Local for Local in xs]\n    raise Local", "Local"),
+        ("{Local for Local in xs}\n    raise Local", "Local"),
+        ("{Local: 1 for Local in xs}\n    raise Local", "Local"),
+        ("a = (Local for Local in xs)\n    raise Local", "Local"),
+        (
+            "[a for a, (Local, *E) in xs for mod in a]\n    raise Local\n    raise E\n    raise mod.X",
+            "Local E X",
+        ),
+        // A walrus in one is bound in the function around it.
+        ("[(Local := a) for a in xs]\n    raise Local", ""),
+        ("[a for a in xs if (Local := a)]\n    raise Local", ""),
+        (
+            "[[(Local := b) for b in a] for a in xs]\n    raise Local",
+            "",
+        ),
+        // One in a lambda is bound there, but for its defaults.
+        ("a = lambda: (Local := e)\n    raise Local", "Local"),
+        (
+            "a = lambda: [(Local := b) for b in xs]\n    raise Local",
+            "Local",
+        ),
+        (
+            "a = lambda Local, E=1, *mod: 1\n    raise Local\n    raise E\n    raise mod.X",
+            "Local E X",
+        ),
+        ("a = lambda b=(Local := e): b\n    raise Local", ""),
+        (
+            "a = lambda: lambda b=(Local := e): b\n    raise Local",
+            "Local",
+        ),
+        // Defaults and decorators are outside the function they are of.
+        ("def g(a=(Local := e)): pass\n    raise Local", ""),
+        ("def g(a: T = (Local := e)): pass\n    raise Local", ""),
+        ("def g(a=(Local := e)): raise E\n    raise Local", "E"),
+        ("@dec[(Local := e)]\n    def g(): pass\n    raise Local", ""),
+        ("def g(a=Local, *, b: Local = 1): raise Local", "Local"),
+        (
+            "def g(Local=(E := e)): raise Local\n    raise Local",
+            "Local",
+        ),
+        // An import binds as an assignment does.
+        ("import Local\n    raise Local", ""),
+        ("import Local.sub\n    raise Local", ""),
+        ("import sub.Local\n    raise Local", "Local"),
+        ("import sub as Local\n    raise Local", ""),
+        ("from errs import E\n    raise E", ""),
+        ("from values import saved as E\n    raise E", ""),
+        ("from values import E as saved\n    raise E", "E"),
+        ("from values import (a, saved as E)\n    raise E", ""),
+        ("raise E\n    if a:\n        from errs import E", ""),
+        ("from values import saved as E\n    def g(): raise E", ""),
+        ("def g(): from errs import E\n    raise E", "E"),
+        ("import other as mod\n    raise mod.X", ""),
+        ("import mod.sub\n    raise mod.X", ""),
+        ("from pkg import mod\n    raise mod.X", ""),
+    ] {
+        let got = called(
+            Lang::Python,
+            &format!("{module}def f(e, xs):\n    {body}\n"),
+        );
+        if got != calls {
+            wrong.push(format!("{body:?} gives {got:?}, not {calls:?}"));
+        }
+    }
+    // Here the default is in no function.
+    let src = format!("{module}def f(a=(Local := e)):\n    raise Local\n");
+    if called(Lang::Python, &src) != "Local" {
+        wrong.push(src);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn many_bare_raises_are_read_in_time() {
     let raises = |what: &str| {
@@ -794,6 +878,8 @@ fn many_bare_raises_are_read_in_time() {
         bare < call * 5 + Duration::from_secs(1),
         "{bare:?} {call:?}"
     );
+    let mixed = "    [E for E in x]\n    if x: raise E\n".repeat(10_000);
+    time(&format!("class E(Exception): pass\ndef f(x):\n{mixed}"));
     // The same for as many functions, and for as many names.
     let functions = "def f(x):\n    raise E\n".repeat(10_000);
     time(&format!("class E(Exception): pass\n{functions}"));
