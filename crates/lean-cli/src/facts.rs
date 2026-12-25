@@ -738,29 +738,27 @@ impl Tree {
         let ids = files.iter().map(|f| f.new.to_string()).collect();
         let blobs = read_blobs(git, &ids, Some(until)).map_err(diff_error)?;
         let old_sizes = old_blob_sizes(git, base, &files, until)?;
-        let mut rows = BTreeMap::new();
-        for HeadFile {
-            path,
-            lang,
-            old,
-            new,
-        } in files
-        {
-            if Instant::now() >= until {
-                return Err(TRUNCATED.into());
-            }
+        // The rows of one file and what of it was skipped.
+        let one = |file: &HeadFile<'_>| {
+            let &HeadFile {
+                path,
+                lang,
+                old,
+                new,
+            } = file;
+            let (mut rows, mut skipped) = (Vec::new(), Skipped::default());
             let Some(blob) = blobs.get(new).ok_or(DIFF_FAILED)? else {
                 skipped.size += 1;
-                continue;
+                return Ok((rows, skipped));
             };
             let Ok(text) = std::str::from_utf8(blob) else {
                 skipped.encoding += 1;
-                continue;
+                return Ok((rows, skipped));
             };
             let lines = text.lines().count();
             let ranges = match old {
                 None => vec![(1, lines)],
-                Some(id) if id == new => continue, // executable bit only
+                Some(id) if id == new => return Ok((rows, skipped)), // executable bit only
                 Some(id) => {
                     // The patch can contain the entire old blob as deleted lines.
                     let size = match old_sizes.get(id) {
@@ -775,9 +773,10 @@ impl Tree {
                     };
                     if size > MAX_FILE_BYTES {
                         skipped.size += 1;
-                        continue;
+                        return Ok((rows, skipped));
                     }
-                    // ponytail: one git diff per file. Switch to one batched diff near the 30 s limit.
+                    // ponytail: one git diff per file, as many at once as `each` has readers. Switch to
+                    // one batched diff near the 30 s limit.
                     let patch = git
                         .run(&[
                             "diff",
@@ -795,15 +794,15 @@ impl Tree {
                 }
             };
             if ranges.is_empty() {
-                continue;
+                return Ok((rows, skipped));
             }
             let Some(file) = read(lang, text, false, until) else {
                 // The reader's only pre-deadline refusal is Python's indentation limit.
                 if lang == Lang::Python && Instant::now() < until {
                     skipped.python_indentation += 1;
-                    continue;
+                    return Ok((rows, skipped));
                 }
-                return Err(TRUNCATED.into());
+                return Err(TRUNCATED.to_string());
             };
             for d in file.defs {
                 let first = ranges.partition_point(|&(_, end)| end < d.line);
@@ -811,15 +810,23 @@ impl Tree {
                     .get(first)
                     .is_some_and(|&(start, _)| start <= d.end_line)
                 {
-                    rows.insert(
-                        (path, d.line, d.name.clone(), d.kind, d.end_line),
+                    rows.push((
+                        (path.to_owned(), d.line, d.name.clone(), d.kind, d.end_line),
                         Symbol {
                             end_line: Some(d.end_line),
                             ..symbol(path, Some(&d), false)
                         },
-                    );
+                    ));
                 }
             }
+            Ok((rows, skipped))
+        };
+        let mut rows = BTreeMap::new();
+        for (found, s) in each_or_error(&files, until, one)? {
+            rows.extend(found);
+            skipped.size += s.size;
+            skipped.encoding += s.encoding;
+            skipped.python_indentation += s.python_indentation;
         }
         Ok((rows.into_values().collect(), skipped))
     }
@@ -1063,6 +1070,28 @@ pub(crate) fn each<'a, T: Sync, R: Send>(
     }
     done.sort_by_key(|(i, _)| *i);
     Ok(done.into_iter().map(|(_, r)| r).collect())
+}
+
+/// As `each`, for work that can fail: the first item that fails gives the error, as if they ran one
+/// after another. Items after it are not started once it has failed.
+fn each_or_error<T: Sync, R: Send>(
+    items: &[T],
+    until: Instant,
+    f: impl Fn(&T) -> Result<R, String> + Sync,
+) -> Result<Vec<R>, String> {
+    let failed = AtomicUsize::new(usize::MAX);
+    let numbered: Vec<(usize, &T)> = items.iter().enumerate().collect();
+    let done = each(&numbered, until, |(i, item)| {
+        if *i > failed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let result = f(item);
+        if result.is_err() {
+            failed.fetch_min(*i, Ordering::Relaxed);
+        }
+        Some(result)
+    })?;
+    done.into_iter().collect()
 }
 
 fn word(c: u8) -> bool {
@@ -1712,6 +1741,34 @@ mod tests {
         ] {
             assert_eq!(head_ranges(bad.as_bytes(), 3).unwrap_err(), DIFF_FAILED);
         }
+    }
+
+    #[test]
+    fn the_first_item_that_fails_gives_the_error() {
+        let items: Vec<usize> = (0..1000).collect();
+        let started = AtomicUsize::new(0);
+        let far = Instant::now() + Duration::from_secs(60);
+        // The later one fails while the earlier one is still at work.
+        let result = each_or_error(&items, far, |i| {
+            started.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(if *i == 1 { 200 } else { 1 }));
+            if matches!(i, 1 | 2) {
+                return Err(format!("item {i}"));
+            }
+            Ok(*i)
+        });
+        assert_eq!(result, Err("item 1".to_string()));
+        assert!(started.load(Ordering::Relaxed) < items.len());
+        // Without a failure they keep their order, and past the limit there is no answer.
+        assert_eq!(each_or_error(&items, far, |i| Ok(*i)), Ok(items.clone()));
+        let late = each_or_error(&items, Instant::now(), |i| Ok(*i));
+        assert_eq!(late, Err(TRUNCATED.to_string()));
+        let near = Instant::now() + Duration::from_millis(20);
+        let late = each_or_error(&items, near, |i| {
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(*i)
+        });
+        assert_eq!(late, Err(TRUNCATED.to_string()));
     }
 
     #[test]
