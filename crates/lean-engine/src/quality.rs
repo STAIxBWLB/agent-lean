@@ -7,13 +7,15 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::capture::{Limits, Outcome, capture};
+use crate::capture::{Blocked, Limits, Outcome, capture};
 use crate::{Context, PinTable, Status as EngineState, engine_command, resolve};
 
 /// The version of the cached quality part; part of the cache key. v2: reports computed with
@@ -24,6 +26,9 @@ pub const CONTRACT: &str = "lean.delta.quality/v3";
 pub const ACKS_FILE: &str = ".ripwire_quality_acks";
 /// Most cache entries kept; the oldest are removed above it.
 pub const MAX_ENTRIES: usize = 512;
+
+/// Longest wait for the removal of directories that ended runs left.
+const SWEEP_TIME: Duration = Duration::from_secs(1);
 
 /// One finding the change made worse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,7 +227,7 @@ fn try_write_cache(dir: &Path, fields: &KeyFields, report: &Report) -> std::io::
 /// temporary file a killed run left behind is removed after an hour.
 fn prune(dir: &Path) {
     if let Ok(rd) = fs::read_dir(dir) {
-        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "tmp")
@@ -414,6 +419,64 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
     }
 }
 
+/// The process that made the run directory `name`; `None` for a name `scratch_dir` never gives.
+fn run_owner(name: &str) -> Option<i32> {
+    let (pid, run) = name.strip_prefix("alean-quality-")?.split_once('-')?;
+    let (p, r): (i32, u64) = (pid.parse().ok()?, run.parse().ok()?);
+    // The numbers as they are printed: no sign and no leading zero.
+    (p > 0 && p.to_string() == pid && r.to_string() == run).then_some(p)
+}
+
+/// Whether no process has this id. Any other answer, as EPERM, means there may be one.
+fn is_gone(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists; `pid` is above 0, so no group.
+    let failed = unsafe { libc::kill(pid, 0) } != 0;
+    failed && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Remove the run directories in `tmp` whose alean was ended before it could (#129). What
+/// cannot be removed, such as one an engine still writes to, is left for a later run.
+fn sweep(tmp: &Path, until: Instant) {
+    // SAFETY: geteuid takes nothing and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    let Ok(entries) = fs::read_dir(tmp) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if Instant::now() >= until {
+            return;
+        }
+        // The metadata of the entry itself: a symbolic link is not a directory here.
+        if let Some(pid) = e.file_name().to_str().and_then(run_owner)
+            && e.metadata().is_ok_and(|m| m.is_dir() && m.uid() == user)
+            && is_gone(pid)
+        {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Run [`sweep`] and wait for it at most [`SWEEP_TIME`]. After that it finishes the directory
+/// it is at beside the engine, or leaves the rest when this process ends.
+fn sweep_bounded() {
+    let Ok(tmp) = std::path::absolute(std::env::temp_dir()) else {
+        return;
+    };
+    let until = Instant::now() + SWEEP_TIME;
+    let (done, wait) = mpsc::channel::<()>();
+    let started = {
+        // The thread may outlive the wait: signals stay with the thread that starts the engine.
+        let _blocked = Blocked::new();
+        std::thread::Builder::new().spawn(move || {
+            sweep(&tmp, until);
+            drop(done);
+        })
+    };
+    if started.is_ok() {
+        let _ = wait.recv_timeout(SWEEP_TIME);
+    }
+}
+
 /// The quality part for `base..head` (full hashes) in the repository at `root`: a checked
 /// cached report, or, with `opts.compute`, a new engine run that is then cached.
 pub fn quality(
@@ -499,6 +562,7 @@ pub fn quality(
     let warn = |what: std::fmt::Arguments| {
         let _ = writeln!(std::io::stderr(), "alean: {what}");
     };
+    sweep_bounded();
     let scratch = match scratch_dir() {
         Ok(dir) => dir,
         Err(e) => {

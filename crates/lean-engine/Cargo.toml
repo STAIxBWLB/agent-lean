@@ -16,3 +16,8 @@ sha2.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true
+
+# Starts the engine from the main thread, as alean does; the test harness never does.
+[[test]]
+name = "signal_window"
+harness = false

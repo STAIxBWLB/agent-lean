@@ -784,3 +784,57 @@ fn a_second_name_is_one_by_the_rules_of_the_file_system() {
     assert_eq!(report["files"], 2);
     assert_eq!(members(&report), ["FOO.ts", "STRASSE.ts"]);
 }
+
+/// `alean clones` starts git through the same bounded run as the engine of `delta --quality`,
+/// whose pin admits no fake: ending alean ends that program too (#129).
+#[test]
+fn ending_alean_ends_the_program_it_runs() {
+    use std::os::unix::process::ExitStatusExt;
+    let d = Dir::new("ended");
+    let pidfile = d.0.join("pid");
+    fs::create_dir(d.0.join("bin")).unwrap();
+    let git = d.0.join("bin/git");
+    // Written by a child, so no other test's child inherits a writable descriptor (#42).
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec /bin/sleep 60\n",
+        pidfile.display()
+    );
+    let wrote = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(&git)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(wrote.success());
+    let mut alean = common::command(env!("CARGO_BIN_EXE_alean"))
+        .current_dir(&d.0)
+        .env("PATH", d.0.join("bin"))
+        .args(["clones", ".", "--json"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let nap = || std::thread::sleep(std::time::Duration::from_millis(20));
+    let pid = (0..500)
+        .find_map(|_| {
+            nap();
+            let s = fs::read_to_string(&pidfile).ok()?;
+            s.ends_with('\n').then(|| s.trim().to_string())
+        })
+        .expect("git was started");
+    let sent = std::process::Command::new("/bin/sh")
+        .args(["-c", "kill -TERM \"$1\"", "sh", &alean.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    assert_eq!(alean.wait().unwrap().signal(), Some(15));
+    let gone = (0..50).any(|_| {
+        nap();
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        stat.trim().is_empty() || stat.trim().starts_with('Z')
+    });
+    assert!(gone, "{pid} is still running");
+}
