@@ -991,6 +991,7 @@ fn callers_calls_gives_the_lines_and_what_was_not_read() {
         let v = json(&disk);
         let code = if v["status"] == "known" { 0 } else { 3 };
         assert_eq!(disk.status.code(), Some(code));
+        assert_eq!(rev.status.code(), Some(code));
         assert_eq!(v["skipped"]["unsupported_language"], 1, "{v}");
         v
     };
@@ -1063,7 +1064,11 @@ fn callers_calls_gives_the_lines_and_what_was_not_read() {
     assert_eq!(v["symbols"], serde_json::json!([]));
     assert_eq!((&v["defs"], &v["floor"]), (&1.into(), &true.into()));
     assert!(v.get("has_more").is_none() && v.get("total").is_none());
-    let v = ask("permitted", &[]);
+    d.write("tests/p.test.js", format!("{head}check(allowed(4));\n"));
+    d.write("src/p.js", source("n <= 3").replace("allowed", "permitted"));
+    d.commit();
+    let v = ask("allowed", &[]);
+    assert_eq!(v["status"], "unknown");
     assert_eq!(v["reason"], "symbol-not-found");
     assert!(v.get("symbols").is_none() && v.get("floor").is_none());
 }
