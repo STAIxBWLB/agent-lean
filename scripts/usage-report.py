@@ -4,7 +4,8 @@
 One call per recognizable simple command in a shell tool request, even in
 pipelines or conditional lists. This counts requests, not proof of execution.
 Deduplicate copied tool IDs across sessions. Pair visible lean JSON by tool
-ID and subcommand in order, leaving missing answers unobserved. Count direct
+ID and subcommand in order. For cut replies use only complete header fields.
+A missing status stays unobserved, a cut reason becomes other. Count direct
 2>/dev/null redirects per command. For explicit delta --quality, a known
 comparison also needs a known quality result. Shell parsing is approximate: no expansion,
 dynamic scripts or tracking cd. Attribute to the nearest Git root of the
@@ -164,6 +165,47 @@ def tools(record):
                 yield key, match[2].replace(r'\n', '\n').replace(r'\"', '"'), None
 
 
+MEMBER = re.compile(r'\s*"([a-z0-9_]+)"\s*:\s*')
+COMMA = re.compile(r'\s*,')
+QUERY_START = re.compile(r'\{\s*"verb"\s*:\s*"([a-z-]+)"')
+
+
+def answer_prefix(content, start, decoder):
+    """Read complete members of a cut v1 reply. Never search free text for keys."""
+    value = {}
+    pos = start + 1
+    # The widest v1 reply (clones) has 24 fields, with groups before status.
+    for _ in range(24):
+        field = MEMBER.match(content, pos)
+        if not field:
+            break
+        key = field[1]
+        if key in value:
+            break
+        # A new reply can follow a cut immediately after a colon.
+        if content.startswith('{', field.end()):
+            first = MEMBER.match(content, field.end() + 1)
+            if first and first[1] in ('v', 'kind', 'capped'):
+                break
+        try:
+            item, end = decoder.raw_decode(content, field.end())
+        except (ValueError, RecursionError):
+            # A cut inside query.arg still occupies this verb's slot.
+            if key == 'query' and (verb := QUERY_START.match(content, field.end())):
+                value[key] = {'verb': verb[1]}
+            break
+        # A cut string can borrow the first quote of the following reply.
+        if isinstance(item, str) and item.rstrip().endswith('{') and MEMBER.match(content, end - 1):
+            break
+        value[key] = item
+        pos = end
+        comma = COMMA.match(content, pos)
+        if not comma:
+            break
+        pos = comma.end()
+    return value, pos
+
+
 def answers(content):
     if isinstance(content, list):
         content = '\n'.join(str(obj(item).get('text', '')) for item in content)
@@ -177,7 +219,7 @@ def answers(content):
         try:
             value, end = decoder.raw_decode(content, match.start())
         except (ValueError, RecursionError):
-            continue
+            value, end = answer_prefix(content, match.start(), decoder)
         kind = obj(value).get('kind')
         if kind == 'lean.facts':
             verb = obj(value.get('query')).get('verb')
@@ -362,6 +404,37 @@ alean debt || /bin/alean clones | alean engine # alean rw
     call = dict(type='tool_use', id='a', name='Bash', input=dict(command=cmd))
     answer = dict(kind='lean.facts', query=dict(verb='callers', name='Secret'),
                   status='unknown', reason='symbol-not-found')
+    # Pair cuts and complete replies using the same tool ID, including repeated verbs.
+    query = dict(verb='callers', arg='Secret "status": "known"', status='known')
+    prefix = json.dumps(dict(v=1, kind='lean.facts', query=query), indent=2)[:-1]
+    known = prefix + ', "status": "known"'
+    miss = prefix + ', "status": "unknown"'
+    complete = json.dumps(answer)
+    inside_arg = prefix[:prefix.index('Secret') + 3]
+    outputs = [inside_arg, complete, prefix, complete, known, miss + ', "reason": "file-not-read",',
+               miss + ', "reason": "symbol-not-found', miss, complete]
+    request = '; '.join(['alean facts callers Secret'] * len(outputs))
+    request += '; alean delta A..B --quality --json; alean debt --json; alean clones --json'
+    outputs += ['{"v":1,"kind":"lean.delta","status":"known",',
+                '{"v":1,"kind":"lean.debt","status":"known", "root":"Secret',
+                '{"groups":[{"status":"known"}],']
+    blocks = [dict(call, input=dict(command=request)),
+              dict(type='tool_result', tool_use_id='a', content='\n'.join(outputs))]
+    calls = {}
+    recent([json.dumps(dict(timestamp=stamp, message=dict(content=blocks)))], 0, calls, set(), set())
+    unseen = ('unobserved', '-')
+    expected = [unseen, ('unknown', 'symbol-not-found'), unseen,
+                ('unknown', 'symbol-not-found'), ('known', '-'),
+                ('unknown', 'file-not-read'), ('unknown', 'other'), ('unknown', 'other'),
+                ('unknown', 'symbol-not-found'), unseen, ('known', '-'), unseen]
+    if [row[-1] or unseen for row in calls['a']] != expected:
+        raise SystemExit('cut answer self-check failed')
+
+    joined = miss + ', "reason": "git-failed: Secret' + complete
+    if [outcome(v, v.get('status')) for _, v in answers(joined)] != [
+            ('unknown', 'other'), ('unknown', 'symbol-not-found')]:
+        raise SystemExit('adjacent answer self-check failed')
+
     delta = dict(kind='lean.delta', status='known',
                  quality=dict(status='unknown', reason='engine-partial: Secret'))
     result = dict(type='tool_result', tool_use_id='a',
