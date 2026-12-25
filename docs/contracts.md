@@ -82,7 +82,8 @@ On `symbol-not-found`, `callers` and `callees` report a lower bound on call
 sites by name in the files read. For a qualified query this counts the member
 name across receivers. It does not establish which definition a call targets.
 For `callees --in` the search covers only the selected file. Suggestions
-have a 500 ms budget. On timeout only the count is shown. One-character queries get no
+have a 500 ms budget. When it runs out, a line says so in place of the
+suggestions. One-character queries and those over 64 bytes get no
 suggestions, two to four characters allow one edit, and longer queries allow
 two. Up to five distinct defined names of at most 64 UTF-8 bytes are shown
 in order of edit distance then spelling. These stderr hints are for people

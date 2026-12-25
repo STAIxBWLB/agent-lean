@@ -1220,11 +1220,20 @@ fn miss_hint(lookup: &Lookup<'_>, sources: &[Source], files: Vec<Read<'_>>, unti
             let _ = tx.send(names);
         }
     });
-    let Ok(names) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
-        return;
-    };
-    if !names.is_empty() {
-        diag!("alean: similar definitions: {}", names.join(", "));
+    // The sender is dropped without a message when the search itself runs out of time.
+    let names = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    if let Some(note) = near_note(names.ok()) {
+        diag!("alean: {note}");
+    }
+}
+
+/// `None` is a search that did not finish: without a word on it the miss would read as if no
+/// close name exists.
+fn near_note(names: Option<Vec<String>>) -> Option<String> {
+    match names {
+        None => Some("the search for close names ran out of time, so some may exist.".into()),
+        Some(names) if names.is_empty() => None,
+        Some(names) => Some(format!("similar definitions: {}", names.join(", "))),
     }
 }
 
@@ -1585,6 +1594,16 @@ mod tests {
         assert_eq!(
             suggestions("publsih", &texts, std::iter::empty(), Instant::now()),
             None
+        );
+    }
+
+    #[test]
+    fn an_unfinished_search_is_not_silent() {
+        assert!(near_note(None).unwrap().contains("ran out of time"));
+        assert_eq!(near_note(Some(Vec::new())), None);
+        assert_eq!(
+            near_note(Some(vec!["\"a\"".into(), "\"b\"".into()])).unwrap(),
+            "similar definitions: \"a\", \"b\""
         );
     }
 
