@@ -14,13 +14,7 @@
 (source_file (var_declaration (var_spec name: (identifier) @name) @var))
 (source_file (var_declaration (var_spec_list (var_spec name: (identifier) @name) @var)))
 (source_file (const_declaration (const_spec name: (identifier) @name) @var))
-(call_expression function: (identifier) @call !type_arguments)
-(call_expression function: (selector_expression operand: (_) @object field: (field_identifier) @recv) !type_arguments)
-(call_expression function: (parenthesized_expression (identifier) @call))
-(call_expression function: (parenthesized_expression (selector_expression operand: (_) @object field: (field_identifier) @recv)))
-; `f[T]()` with one plain type argument parses as an index, and `f[x.id]()` with an index may
-; parse as a type argument; the code decides by `@index`.
-(call_expression function: (identifier) @call type_arguments: (type_arguments (type_elem) @index))
-(call_expression function: (selector_expression operand: (_) @object field: (field_identifier) @recv) type_arguments: (type_arguments (type_elem) @index))
-(call_expression function: (index_expression operand: (identifier) @call index: (_) @index))
-(call_expression function: (index_expression operand: (selector_expression operand: (_) @object field: (field_identifier) @recv) index: (_) @index))
+; `read` takes the call apart: a pattern that waits for the type arguments or the index stays open
+; for every link of a chain. `f[T]()` with one plain type argument parses as an index, and
+; `f[x.id]()` with an index may parse as a type argument: see `go_type`.
+(call_expression) @called

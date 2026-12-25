@@ -112,7 +112,7 @@ impl Lang {
             };
             let mut query = Query::new(&lang, &query).expect("the query fits its grammar");
             if !calls {
-                for c in ["call", "recv", "object", "index", "tokens", "of"] {
+                for c in ["call", "member", "recv", "scoped", "object", "tokens", "of"] {
                     query.disable_capture(c);
                 }
                 for i in 0..query.pattern_count() {
@@ -1015,6 +1015,55 @@ fn after_space(mut src: &str) -> &str {
     }
 }
 
+/// What `x.f` or `x::f` consists of: the object or path, and the name if it can be one of a function,
+/// so not that of `x.0`. Goes by their places: in `typeof a.b.c()` the field `property` of the outer
+/// expression gives the name of the inner one.
+fn member(n: Node) -> (Option<Node>, Option<Node>) {
+    let mut walk = n.walk();
+    let mut parts = n.named_children(&mut walk).filter(|c| !c.is_extra());
+    let first = parts.next();
+    let (object, name) = match parts.last() {
+        None => (None, first), // `::f`
+        last => (first, last),
+    };
+    let name = name.filter(|n| {
+        matches!(
+            n.kind(),
+            "identifier"
+                | "field_identifier"
+                | "property_identifier"
+                | "private_property_identifier"
+        )
+    });
+    (object, name)
+}
+
+/// Go: the name or `x.f` that a call is of, also in brackets, with type arguments or with an index
+/// that can be a type.
+fn go_called<'t>(call: Node<'t>, src: &str) -> Option<Node<'t>> {
+    let mut of = call.child_by_field_name("function")?;
+    let mut walk = call.walk();
+    match of.kind() {
+        "parenthesized_expression" => {
+            of = of.named_children(&mut walk).find(|c| !c.is_extra())?;
+        }
+        "index_expression" => {
+            let index = of.child_by_field_name("index")?;
+            of = of
+                .child_by_field_name("operand")
+                .filter(|_| go_type(index, src))?;
+        }
+        _ => {
+            if let Some(types) = call.child_by_field_name("type_arguments") {
+                types
+                    .named_children(&mut walk)
+                    .find(|t| t.kind() == "type_elem" && go_type(*t, src))?;
+            }
+        }
+    }
+    matches!(of.kind(), "identifier" | "selector_expression").then_some(of)
+}
+
 /// Go: whether what `f[i]()` has in the brackets can be a type, so that the call is one of `f`: a
 /// name, also one that a package exports, behind `*` or in brackets, or what only a type has. A
 /// plain name counts as a type: that `i` is a variable in `handlers[i]()` is for scopes to tell.
@@ -1091,15 +1140,29 @@ fn go_receiver(method: Node) -> Option<Node> {
         .find(|n| n.kind() == "parameter_declaration")
 }
 
-fn owner(node: Node, src: &str) -> Option<String> {
-    let mut next = Some(node);
-    while let Some(n) = next {
-        next = n.parent();
-        let name = match n.kind() {
-            "impl_item" => type_name(n.child_by_field_name("type")?),
-            "method_declaration" => type_name(go_receiver(n)?.child_by_field_name("type")?),
-            _ if n == node => continue,
-            "class"
+/// Go: the method around `n`. It is right below the root, but for a file with errors. Going up
+/// instead would start at the root for every step.
+fn go_method<'t>(root: Node<'t>, n: Node<'t>) -> Option<Node<'t>> {
+    let (mut found, mut around) = (None, root);
+    while let Some(next) = around.child_with_descendant(n) {
+        if next.kind() == "method_declaration" {
+            found = Some(next);
+        }
+        if next == n || !next.has_error() {
+            break;
+        }
+        around = next;
+    }
+    found
+}
+
+/// Whether `n` is a type or module that owns the definitions in it.
+fn owns(n: Node) -> bool {
+    matches!(
+        n.kind(),
+        "impl_item"
+            | "method_declaration"
+            | "class"
             | "class_declaration"
             | "abstract_class_declaration"
             | "class_definition"
@@ -1113,40 +1176,72 @@ fn owner(node: Node, src: &str) -> Option<String> {
             | "trait_item"
             | "mod_item"
             | "internal_module"
-            | "module" => n.child_by_field_name("name"),
-            _ => continue,
-        }?;
-        let text = &src[name.byte_range()];
-        // A TypeScript ambient module can have a quoted name.
-        let text = if name.kind() == "string" {
-            text.trim_matches(['\'', '"'])
-        } else {
-            text
-        };
-        return (!text.is_empty()).then(|| text.to_owned());
+            | "module"
+    )
+}
+
+/// The name of what `owns` holds for. That of a Go method is the type of its receiver.
+fn owner_name(n: Node, src: &str) -> Option<String> {
+    let name = match n.kind() {
+        "impl_item" => type_name(n.child_by_field_name("type")?),
+        "method_declaration" => type_name(go_receiver(n)?.child_by_field_name("type")?),
+        _ => n.child_by_field_name("name"),
+    }?;
+    let text = &src[name.byte_range()];
+    // A TypeScript ambient module can have a quoted name.
+    let text = if name.kind() == "string" {
+        text.trim_matches(['\'', '"'])
+    } else {
+        text
+    };
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The way from the root to the last definition, each node with the nearest one up to it that owns
+/// definitions. The next definition mostly shares it, and going up from each would start at the
+/// root for every step.
+struct Owners<'t>(Vec<(Node<'t>, Option<Node<'t>>)>);
+
+impl<'t> Owners<'t> {
+    fn of(&mut self, root: Node<'t>, node: Node<'t>, src: &str) -> Option<String> {
+        if node.kind() == "method_declaration" {
+            return owner_name(node, src);
+        }
+        let at = node.byte_range();
+        while self.0.last().is_some_and(|(n, _)| {
+            let n = n.byte_range();
+            n == at || n.start > at.start || n.end < at.end
+        }) {
+            self.0.pop();
+        }
+        if self.0.is_empty() {
+            self.0.push((root, Some(root).filter(|n| owns(*n))));
+        }
+        while let Some((around, owner)) = self.0.last().copied() {
+            match around.child_with_descendant(node) {
+                Some(next) if next != node => {
+                    self.0
+                        .push((next, Some(next).filter(|n| owns(*n)).or(owner)));
+                }
+                _ => return owner_name(owner?, src),
+            }
+        }
+        None
     }
-    None
 }
 
 /// Keep explicit names separate from the existing receiver/own classification.
 /// A Go receiver's local name is declared on the method, not fixed by the language.
-fn qualifier(lang: Lang, object: Node, src: &str) -> Option<String> {
+fn qualifier(lang: Lang, root: Node, object: Node, src: &str) -> Option<String> {
     let name = type_name(object)?;
     let text = &src[name.byte_range()];
-    if lang == Lang::Go && name.kind() == "identifier" {
-        let mut next = object.parent();
-        while let Some(n) = next {
-            if n.kind() == "method_declaration" {
-                let param = go_receiver(n)?;
-                if param
-                    .child_by_field_name("name")
-                    .is_some_and(|id| &src[id.byte_range()] == text)
-                {
-                    return owner(n, src);
-                }
-                break;
-            }
-            next = n.parent();
+    if lang == Lang::Go
+        && name.kind() == "identifier"
+        && let Some(method) = go_method(root, object)
+    {
+        let param = go_receiver(method)?.child_by_field_name("name");
+        if param.is_some_and(|id| &src[id.byte_range()] == text) {
+            return owner_name(method, src);
         }
     }
     Some(text.to_owned())
@@ -1295,6 +1390,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         {
             called.push(call.clone());
         }
+        let mut owners = Owners(Vec::new());
         let mut check = |_: &QueryCursorState| late(until);
         let mut matches = cursor.matches_with_options(
             query,
@@ -1305,7 +1401,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         while let Some(m) = matches.next() {
             let (mut name, mut def) = (Vec::new(), None);
             let (mut call, mut object) = (None, None);
-            let (mut tokens, mut of, mut index) = (None, "", None);
+            let (mut tokens, mut of, mut path) = (None, "", None);
             let (mut made, mut rule, mut raise) = (None, "", false);
             for c in m.captures() {
                 match names[c.index as usize] {
@@ -1313,6 +1409,24 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     "call" => call = Some((c.node, How::Plain)),
                     "recv" => call = Some((c.node, How::Receiver)),
                     "object" => object = Some(c.node),
+                    "scoped" => path = c.node.child_by_field_name("path"),
+                    "member" | "called" => {
+                        let of = match names[c.index as usize] {
+                            "called" => go_called(c.node, code),
+                            _ => Some(c.node),
+                        };
+                        if let Some(n) = of.filter(|n| n.kind() == "identifier") {
+                            call = Some((n, How::Plain));
+                        } else if let Some(n) = of {
+                            let (on, name) = member(n);
+                            call = name.map(|n| (n, How::Receiver));
+                            object = on;
+                            if n.kind() == "scoped_identifier" {
+                                path = on;
+                                object = on.filter(|p| p.kind() != "self");
+                            }
+                        }
+                    }
                     "raise" => raise = true,
                     "made" => made = Some(c.node),
                     "given" => {
@@ -1333,7 +1447,6 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     }
                     "rule" | "matcher" => {}
                     "tokens" => tokens = Some(c.node),
-                    "index" => index = Some(c.node),
                     "of" => {
                         let last = c.node.child_by_field_name("name").unwrap_or(c.node);
                         of = &code[last.byte_range()];
@@ -1352,9 +1465,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     continue;
                 }
             }
-            if let Some((n, how)) = call.filter(|_| index.is_none_or(|i| go_type(i, code))) {
+            if let Some((n, how)) = call {
                 if piece.depth > 0 && fn_trait(&code[n.byte_range()]) {
-                    let path = n.parent().and_then(|p| p.child_by_field_name("path"));
                     let last = path.map(|p| p.child_by_field_name("name").unwrap_or(p));
                     if how == How::Plain || last.is_some_and(|l| &code[l.byte_range()] == "ops") {
                         continue;
@@ -1363,8 +1475,9 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 let own = object.is_some_and(|o| itself(lang, o, code));
                 let mut found = piece.found(n, before, if own { How::Own } else { how });
                 if how == How::Receiver && !own {
-                    let target = object.or_else(|| n.parent()?.child_by_field_name("path"));
-                    found.qualifier = target.and_then(|obj| qualifier(lang, obj, code));
+                    let target = object.or(path);
+                    let root = tree.root_node();
+                    found.qualifier = target.and_then(|obj| qualifier(lang, root, obj, code));
                 }
                 called.push(found);
             }
@@ -1394,7 +1507,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                     n.start_byte(),
                     Def {
                         name: src[n.byte_range()].to_string(),
-                        owner: owner(node, src),
+                        owner: owners.of(tree.root_node(), node, src),
                         kind,
                         line: node.start_position().row + 1,
                         end_line: node.end_position().row + 1,

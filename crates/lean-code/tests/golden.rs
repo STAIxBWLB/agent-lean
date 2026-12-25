@@ -596,6 +596,54 @@ fn a_wide_python_class_is_read_in_time() {
     assert_eq!(read(Lang::Python, &members, true).defs.len(), 10_001);
 }
 
+/// A chain nests to the left, and arguments to the right. A pattern of a call that waits for what
+/// comes after either, or a climb to the root from each call, takes a minute here.
+#[test]
+fn a_long_chain_or_nest_of_calls_ends_in_time() {
+    const LINKS: usize = 20_000;
+    let mut wrong = Vec::new();
+    let go = ("package p\nfunc (x *T) m() { ", " }\n");
+    let rust = ("fn f() { ", "; }\n");
+    // What is before, one link, what is in the middle, what closes the link, and what is after.
+    let chain =
+        |(before, after): (&'static str, &'static str), link| (before, "x", link, "", after);
+    let nest = |(before, after): (&'static str, &'static str), open| (before, open, "", ")", after);
+    for (lang, (before, open, link, close, after), wanted) in [
+        (Lang::Ts, chain(("", ";\n"), ".b(1)"), LINKS),
+        (Lang::Tsx, chain(("", ";\n"), ".b(1)"), LINKS),
+        (Lang::Js, chain(("", ";\n"), ".b(1)"), LINKS),
+        (Lang::Python, chain(("", "\n"), ".b(1)"), LINKS),
+        (Lang::Rust, chain(rust, ".b(1)"), LINKS),
+        (Lang::Go, chain(go, ".b(1)"), LINKS),
+        (Lang::Go, chain((go.0, ".c[T](1) }\n"), ".b(1)"), LINKS + 1),
+        (Lang::Ts, chain(("", ";\n"), ".b<T>(1)"), LINKS),
+        (Lang::Rust, chain(rust, ".b::<T>(1)"), LINKS),
+        // The grammar takes the first link for a conversion to a type `x.b[T]`.
+        (Lang::Go, chain(go, ".b[T](1)"), LINKS - 1),
+        // Each function has to find what owns it.
+        (Lang::Js, chain(("", ";\n"), ".b(function g() {})"), LINKS),
+        (Lang::Rust, nest(rust, "a::b("), LINKS),
+        (Lang::Go, nest(go, "x.b("), LINKS),
+    ] {
+        let src = if link.is_empty() {
+            format!(
+                "{before}{}1{}{after}",
+                open.repeat(LINKS),
+                close.repeat(LINKS)
+            )
+        } else {
+            format!("{before}{open}{}{after}", link.repeat(LINKS))
+        };
+        let start = Instant::now();
+        let file = lean_code::read(lang, &src, true, start + Duration::from_secs(5));
+        let calls = file.map(|f| f.calls.len());
+        if calls != Some(wanted) {
+            wrong.push(format!("{lang:?} {open}{link} {calls:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "late or incomplete: {wrong:?}");
+}
+
 /// The engine differs in two of these: to it a name that an inner function binds is bound in the
 /// outer one too, and the names in `with e as (a, b)` are not bound.
 #[test]
@@ -918,6 +966,7 @@ fn the_patterns_of_the_engine() {
                 ("function f() { !t<T>() }", "fn:f >t"),
                 ("function f() { !o.t<T>() }", "fn:f >t"),
                 ("class C { m() { !this.#t<T>() } }", "cls:C method:m >#t"),
+                ("type A = typeof o.p.t()", "struct:A >t"),
                 ("async function f() { !await t<T>() }", "fn:f >t"),
                 ("async function f() { !await o.t<T>() }", "fn:f >t"),
                 ("async function f() { await await t<T>() }", "fn:f >t"),
