@@ -40,6 +40,10 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `symbols[].owner` | `at` and qualified or file-scoped edge rows | Nearest enclosing type or module, or `null` |
 | `symbols[].kind` | Each row | `fn`, `method`, `cls`, `struct`, `iface`, `type`, `alias`, `functype`, `var`, `macro`, `other` or `modscope` for file scope |
 | `symbols[].ambiguous` | Each row | Boolean flag for an uncertain call edge, false for non-edge queries |
+| `symbols[].calls` | `callers --calls` rows | Array of the lines in `path` that hold the calls, in line order, one entry per line |
+| `symbols[].calls[].line` | Each call line | Line of the call |
+| `symbols[].calls[].ambiguous` | Each call line | `false` if any call on the line is certain |
+| `symbols[].calls_total` | Only when a row leaves out call lines | Number of distinct call lines found for the row |
 | `defs` | Known `callers` and `callees` | Count of definitions matching the name, owner and file filters |
 | `definitions` | Known `callers` and `callees` with a qualified name or `--in` | Array of the definitions counted in `defs` |
 | `definitions[].path` | Each definition | Repository-relative defining file |
@@ -53,7 +57,7 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
-| `skipped` | Known disk `pr-context`, known `pr-context --changed-lines` and completed `at`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
+| `skipped` | Known disk `pr-context`, known `pr-context --changed-lines` and completed `at`, `callers --calls`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
 | `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules, or tracked paths missing on disk |
 | `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
 | `skipped.size` | With `skipped` | File over 8 MiB, including an oversized old blob for `--changed-lines` |
@@ -78,6 +82,28 @@ Only when rows are withheld, stderr gives the number omitted and suggests
 changes `query`. The count covers the rows found by this lookup, which
 remains a lower bound on actual callers.
 
+`callers --calls` adds `calls` to every row, also on a file-scope row, whose
+own `line` stays 1. A row holds the first 20 lines and then `calls_total`.
+`--all` lifts this bound as well. The flag also reports `skipped` for a bare
+name, on a known answer and on `symbol-not-found`, and changes nothing else.
+
+Read the answer in this order. The first line that fits applies.
+
+| Answer to `callers --calls` | What it says |
+| --- | --- |
+| `unknown` | No answer. `reason` says why |
+| `known` with `has_more` | Rows were left out, so `symbols` can be empty although there are calls. Ask again with `--all` |
+| `known`, no `has_more`, empty `symbols` | No call found in the files read. `skipped` counts the files that were not |
+| `known`, no `has_more`, rows | Every row found. One with `ambiguous: true` has calls of the name that may mean another definition, one with `calls_total` has more lines than it shows |
+
+With an owner or `--in`, a call such as `x.save()` is left out without a count
+when the owner of `x` is not known. Ask for the bare name to see it.
+
+None of them proves absence, since `floor` is always `true`. A tool that
+checks whether a test calls a symbol must bring its own list of test files,
+compare it with `symbols[].path`, and show by other means that the test ran.
+alean reports where the call is, not what the code or the test does.
+
 On `symbol-not-found`, `callers` and `callees` report a lower bound on call
 sites by name in the files read. For a qualified query this counts the member
 name across receivers. It does not establish which definition a call targets.
@@ -95,7 +121,8 @@ identifier on either side of a separator. Use `r.name` or `r::name` for an
 owner named `r`. Rust uses the impl type and Go uses
 the method receiver type. A file scope (`--in`) restricts the requested
 definitions and still permits callers and callees in other files. A bare
-name without `--in` omits `owner`, `definitions` and `skipped`.
+name without `--in` omits `owner` and `definitions`, and without `--calls`
+also `skipped`.
 
 `at` counts skips for its requested path. Qualified and file-scoped
 edge queries count skips across tracked paths in the selected tree.
