@@ -28,7 +28,7 @@ import time
 
 VERBS = ('callers', 'callees', 'at', 'pr-context')
 COMMANDS = ('clones', 'delta', 'debt', 'rw', 'engine', 'block', 'manifest', 'hook', 'version')
-REASONS = ('symbol-not-found', 'file-not-read', 'truncated', 'git-not-found',
+REASONS = ('symbol-not-found', 'file-not-read', 'file-unreadable', 'truncated', 'git-not-found',
            'not-a-git-work-tree', 'unknown-revision', 'git-failed',
            'expected a readable directory', 'cannot read directory', 'cannot read source',
            'cannot list directory', 'cannot read file type', 'cannot inspect source',
@@ -252,6 +252,18 @@ def sessions():
         yield from root.rglob('*.jsonl')
 
 
+def event_logs(paths, since):
+    # Canonical keys deduplicate explicit and discovered spellings of one log.
+    logs = {}
+    for file in paths:
+        try:
+            source = file.resolve()
+        except (OSError, RuntimeError):
+            continue
+        logs[source] = read(source, since)
+    return logs
+
+
 def report(files, since, events):
     repos, calls, answered = set(), {}, set()
     for lines in files:
@@ -263,8 +275,7 @@ def report(files, since, events):
             counts[key] += 1
             discarded[key] += quiet
     logs = {root / '.agenthub/state/events.jsonl' for root in repos}
-    for file in logs:
-        events.setdefault(file, read(file, since))
+    events.update(event_logs(logs, since))
     for file, lines in events.items():
         for line in lines:
             if 'lean_evidence' not in line:
@@ -291,7 +302,14 @@ def self_check():
     with patch.object(Path, 'exists', lambda p: p == root / '.git'):
         if checkout(str(root / 'src')) != root:
             raise SystemExit('repository attribution self-check failed')
+        source = root / 'events.jsonl'
+        logs = event_logs([root / 'src/../events.jsonl', source], 0)
+        if list(logs) != [source] or checkout(str(source.parent)) != root:
+            raise SystemExit('event log path self-check failed')
     checkout.cache_clear()
+    failure = dict(kind='lean.facts', reason='file-unreadable: /private/Secret: details')
+    if outcome(failure, 'unknown') != ('unknown', 'file-unreadable'):
+        raise SystemExit('facts reason self-check failed')
     for reason in ('cannot list directory', 'cannot read file type', 'cannot inspect source',
                    'token-limit', 'vocabulary-limit', 'python-indent-limit'):
         if outcome(dict(kind='lean.clones', reason=reason), 'unknown') != ('unknown', reason):
@@ -364,7 +382,7 @@ def main():
     current = checkout(os.getcwd())
     if current:
         args.events.append(current / '.agenthub/state/events.jsonl')
-    events = {file.absolute(): read(file, since) for file in args.events}
+    events = event_logs(args.events, since)
     rows = report((read(file, since) for file in sessions()), since, events)
     print(json.dumps(dict(days=args.days, rows=rows)))
 
