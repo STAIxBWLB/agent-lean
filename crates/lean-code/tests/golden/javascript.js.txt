@@ -52,6 +52,9 @@ def 61-61 fn pairA
 def 61-61 fn pairB
 def 62-62 fn pairC
 def 63-63 fn pairD
+def 64-64 fn genConst
+def 64-64 fn GEN_CAPS
+def 65-65 fn genVar
 call 35 plain j01 in uPlain
 call 36 recv j02 in uMethod
 call 37 plain J03 in uNew
@@ -83,3 +86,8 @@ call 61 plain one in pairA
 call 61 plain two in pairB
 call 62 plain one in pairC
 call 63 plain two in pairD
+call 64 plain one in genConst
+call 64 plain two in GEN_CAPS
+call 65 plain one in genVar
+call 66 plain two in modscope <file-scope>
+call 67 plain one in modscope <file-scope>

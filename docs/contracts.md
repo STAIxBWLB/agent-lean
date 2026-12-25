@@ -71,6 +71,20 @@ definitions for calls without a receiver or on the object itself. If a
 called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
 
+A generator function expression is a definition where a variable is declared
+with it: `const g = function* () {}`, also with `let`, in JavaScript with
+`var`, and in TypeScript under `as` or `satisfies`. As an object property, a
+class field or an assigned export it is none, and its calls belong to the
+definition around it.
+
+In Python `raise X` and `raise m.X`, also with `from e`, are the calls that
+`raise X()` and `raise m.X()` are, if the file binds the name at module scope
+(`X` by a class or an import, `m` by an import, also inside `if` or `try`) and
+no function around the `raise` binds it again as a parameter or variable. So
+raising an instance (`raise err`) or a builtin (`raise ValueError`) without
+parentheses is no call. Neither is the read of a property (`x.name`), although
+it runs the getter: `callers` does not list it.
+
 `callers` orders distinct rows by path, numeric line, name, kind and owner
 (absent owner first). It keeps every row with `ambiguous: false` in place
 and the first 100 ambiguous rows in that same order. `--limit N` sets the

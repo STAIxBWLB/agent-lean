@@ -130,3 +130,26 @@ class Held(str, enum.Enum):
 
 class NotHeld(Enumeration, metaclass=Enum):
     NOT_HELD = 1
+
+
+# A bare `raise` is a call of a class, not of a value.
+import errs
+from errs import Imported as Renamed
+
+
+def r_class(e): raise P06 from e
+def r_import(): raise Renamed
+def r_module(): raise errs.Dotted
+def r_called(): raise P06()
+class R:
+    def r_method(self): raise P06
+def r_parameter(P06): raise P06
+def r_assigned():
+    P06 = one()
+    raise P06
+def r_caught():
+    try: pass
+    except ValueError as P06: raise P06
+def r_instance(err): raise err
+def r_builtin(): raise ValueError
+def r_own(self): raise self.P06

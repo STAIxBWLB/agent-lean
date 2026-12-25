@@ -7,7 +7,7 @@
 (method_signature name: [(property_identifier) (private_property_identifier)] @name) @method
 (abstract_method_signature name: (property_identifier) @name) @method
 (public_field_definition name: [(property_identifier) (private_property_identifier)] @name value: [(arrow_function) (function_expression)]) @method
-(lexical_declaration (variable_declarator name: (identifier) @name value: [(as_expression . (parenthesized_expression [(arrow_function) (function_expression)])) (satisfies_expression . (parenthesized_expression [(arrow_function) (function_expression)]))]) @fn)
+(lexical_declaration (variable_declarator name: (identifier) @name value: [(as_expression . (parenthesized_expression [(arrow_function) (function_expression) (generator_function)])) (satisfies_expression . (parenthesized_expression [(arrow_function) (function_expression) (generator_function)]))]) @fn)
 ; The grammar reads `await f<T>()` and `!f<T>()` as `(await f)<T>()` and `(!f)<T>()`. As in the
 ; engine at most two deep.
 (call_expression function: [
