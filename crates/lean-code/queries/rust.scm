@@ -13,19 +13,16 @@
 (declaration_list (static_item name: (identifier) @name) @var)
 
 (call_expression function: (identifier) @call)
-(call_expression function: (field_expression value: (_) @object field: (field_identifier) @recv))
-(call_expression function: (scoped_identifier name: (identifier) @recv))
+; `read` takes `@member` apart: see ecma.scm. In `Self::f()` and `<Self as T>::f()` the path is the
+; object, in `self::f()` a module.
+(call_expression function: [(field_expression) (scoped_identifier)] @member)
 (call_expression function: (generic_function function: (identifier) @call))
-(call_expression function: (generic_function function: (field_expression value: (_) @object field: (field_identifier) @recv)))
-(call_expression function: (generic_function function: (scoped_identifier name: (identifier) @recv)))
-; `Self::f()`, `<Self as T>::f()`; in `self::f()` the path is a module.
-(call_expression function: (scoped_identifier path: [(identifier) (bracketed_type)] @object name: (identifier) @recv))
-(call_expression function: (generic_function function: (scoped_identifier path: [(identifier) (bracketed_type)] @object name: (identifier) @recv)))
+(call_expression function: (generic_function function: [(field_expression) (scoped_identifier)] @member))
 ; `Some(_)` is a pattern: in a macro, or before the `=` of an assignment.
 (call_expression function: [(identifier) @made (scoped_identifier name: (identifier) @made)] arguments: (arguments) @given)
 (assignment_expression left: (_) @assignee)
 (macro_invocation macro: (identifier) @call)
-(macro_invocation macro: (scoped_identifier name: (identifier) @recv))
+(macro_invocation macro: (scoped_identifier name: (identifier) @recv) @scoped)
 ; A macro's arguments and body hold tokens, no syntax: `read` reads them as texts of their own.
 (macro_invocation macro: (_) @of (token_tree) @tokens)
 (macro_rule right: (token_tree) @tokens)

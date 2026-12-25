@@ -16,7 +16,7 @@
   (unary_expression argument: (identifier) @call)
   (unary_expression argument: (await_expression (identifier) @call))])
 (call_expression function: [
-  (await_expression (member_expression object: (_) @object property: [(property_identifier) (private_property_identifier)] @recv))
-  (await_expression (await_expression (member_expression object: (_) @object property: [(property_identifier) (private_property_identifier)] @recv)))
-  (unary_expression argument: (member_expression object: (_) @object property: [(property_identifier) (private_property_identifier)] @recv))
-  (unary_expression argument: (await_expression (member_expression object: (_) @object property: [(property_identifier) (private_property_identifier)] @recv)))])
+  (await_expression (member_expression) @member)
+  (await_expression (await_expression (member_expression) @member))
+  (unary_expression argument: (member_expression) @member)
+  (unary_expression argument: (await_expression (member_expression) @member))])
