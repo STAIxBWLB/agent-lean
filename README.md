@@ -451,11 +451,13 @@ written. Left out are symlinks, files over 8 MiB, files whose text or name is no
 UTF-8, and Python files with more than 383 indent widths.
 
 On `symbol-not-found`, `callers` and `callees` also write to stderr. The first
-line gives the number of calls found by that name, a lower bound: calls without
-a definition point to a name that comes from a package or was removed. The
-second line lists up to five defined names that are close in spelling. It is
-missing when there are none, and when the search for them runs out of its 500 ms
-it says that instead. The JSON and the exit code do not change.
+line gives the number of calls found by that name, a lower bound. If there are
+some, the name may come from a package or may have been removed. For `A.run` the
+count is of every call to a `run`, so the calls can also belong to another owner,
+and with `--in` the definition can be in another file. The second line lists up
+to five defined names that are close in spelling. It is missing when there are
+none, and when the search for them runs out of its 500 ms it says that instead.
+The JSON and the exit code do not change.
 
 Reasons: `not-a-git-work-tree`, `git-failed: <message>`, `symbol-not-found` (no
 definition found, with `--in` in that file, not that none exists), `file-not-read` (`at` on a file that is
