@@ -348,6 +348,65 @@ fn a_macro_gives_its_calls_and_no_patterns() {
     }
 }
 
+/// A text that begins with a key is not tried as code. The calls in it, and in code that begins with
+/// a string, are found all the same.
+#[test]
+fn a_macro_that_begins_with_a_string_gives_its_calls() {
+    for (held, calls) in [
+        ("{\"a\": a()}", "2 a"),
+        ("\"a\": a(), \"b\": x.b()", "2 a, 2 b"),
+        ("{\"a\" /* x */ : a()}", "2 a"),
+        (
+            "{\n\"a\": 1,\n\"b\": {\"c\": a(),\n\"d\": [b(1)]}}",
+            "4 a, 5 b",
+        ),
+        ("[{\"a\": a()},\n{\"a\": x::b(c())}]", "2 a, 3 b, 3 c"),
+        ("[[{\"a\": vec![a(), {b()}]}]]", "2 vec, 2 a, 2 b"),
+        (
+            "{\"a\": matches!(a(), P(_)), \"b\": json!({\"c\": b()})}",
+            "2 matches, 2 a, 2 json, 2 b",
+        ),
+        ("{\"a\": |x| { let y = a(x);\ny.b() }}", "2 a, 3 b"),
+        (r#"{"a\"b": a()}"#, "2 a"),
+        (r#"{"a\": \"b": a()}"#, "2 a"),
+        (r#"{"a\\": a()}"#, "2 a"),
+        (r#"{"a\\\"": a(), "b": b()}"#, "2 a, 2 b"),
+        ("{\"\": a()}", "2 a"),
+        ("{\"a::b\": a::b()}", "2 b"),
+        // This is code.
+        ("\"a\", a()", "2 a"),
+        ("\"a: {}\", a()", "2 a"),
+        ("\"a\".len()", "2 len"),
+        ("(\"a\", a()), [\"b\", b()]", "2 a, 2 b"),
+        ("{ \"a\".b(); c() }", "2 b, 2 c"),
+        ("\"a\"; a()", "2 a"),
+        // And this is neither.
+        ("\"a\" => a()", "2 a"),
+        ("\"a\" => a(), \"b\" => Some(_)", "2 a"),
+        ("\"a\"::b()", "2 b"),
+        ("r\"a\": a()", "2 a"),
+        ("/* x */ \"a\": a()", "2 a"),
+        ("a: b(), \"c\": d()", "2 b, 2 d"),
+        ("1: a()", "2 a"),
+    ] {
+        let src = format!("fn before() {{}}\nfn f() {{ m!({held}); }}\nfn after() {{}}\n");
+        let file = read(Lang::Rust, &src, true);
+        let mut found = Vec::new();
+        for c in &file.calls {
+            assert_eq!(c.inside.map(|i| file.defs[i].name.as_str()), Some("f"));
+            found.push(format!("{} {}", c.line, c.name));
+        }
+        assert_eq!(found.join(", "), format!("2 m, {calls}"), "{held}");
+    }
+    // A string that is never closed, wherever the text ends.
+    let src = "fn f() { m!({\"a\": a(), \"b: b()}); }\nfn g() { c(); }\n";
+    assert_eq!(called(Lang::Rust, src), "m a b c");
+    assert_eq!(called(Lang::Rust, "fn f() { m!({\"a: a()}); }\n"), "m a");
+    for (to, _) in src.char_indices() {
+        read(Lang::Rust, &src[..to], true);
+    }
+}
+
 #[test]
 fn a_name_in_a_macro_where_no_expression_can_be() {
     let deep = format!(
