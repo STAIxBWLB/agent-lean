@@ -5,9 +5,10 @@ One call per recognizable simple command in a shell tool request, even in
 pipelines or conditional lists. This counts requests, not proof of execution.
 Deduplicate copied tool IDs across sessions. Pair visible lean JSON by tool
 ID and subcommand in order, leaving missing answers unobserved. Count direct
-2>/dev/null redirects per command. Shell parsing is approximate: no expansion,
+2>/dev/null redirects per command. For explicit delta --quality, a known
+comparison also needs a known quality result. Shell parsing is approximate: no expansion,
 dynamic scripts or tracking cd. Attribute to the nearest Git root of the
-session directory; missing checkouts share the 'other' bucket.
+resolved session directory; missing checkouts share the 'other' bucket.
 
 Read Claude and Orca Claude message.content Bash tool_use/tool_result pairs
 (id/tool_use_id), and Codex payload shell calls and outputs (call_id).
@@ -33,6 +34,8 @@ REASONS = ('symbol-not-found', 'file-not-read', 'file-unreadable', 'truncated', 
            'expected a readable directory', 'cannot read directory', 'cannot read source',
            'cannot list directory', 'cannot read file type', 'cannot inspect source',
            'token-limit', 'vocabulary-limit', 'python-indent-limit',
+           'not-computed', 'engine-missing', 'acks-unreadable', 'engine-failed',
+           'engine-timeout', 'engine-output-too-large', 'engine-output-unexpected', 'engine-partial',
            'launcher', 'version', 'timeout', 'output_limit', 'exit', 'format',
            'producer', 'stale', 'busy')
 
@@ -50,8 +53,11 @@ def decode(line):
 
 @lru_cache(maxsize=4096)
 def checkout(cwd):
-    if cwd.startswith('/') and '\0' not in cwd and '..' not in Path(cwd).parts:
-        directory = Path(cwd)
+    if cwd.startswith('/') and '\0' not in cwd:
+        try:
+            directory = Path(cwd).resolve()
+        except (OSError, RuntimeError):
+            return None
         for parent in (directory, *directory.parents):
             if (parent / '.git').exists():
                 if parent.parent.name == '.worktrees':
@@ -71,7 +77,8 @@ def commands(command):
     heredocs = []
     for line in command.splitlines():
         if heredocs:
-            if line.lstrip('\t') == heredocs[0]:
+            delimiter, strip_tabs = heredocs[0]
+            if (line.lstrip('\t') if strip_tabs else line) == delimiter:
                 heredocs.pop(0)
             continue
         for match in TOKEN.finditer(line):
@@ -83,7 +90,7 @@ def commands(command):
             if token.startswith('<<') and not token.startswith('<<<'):
                 if match[1] is None:
                     return
-                heredocs.append(match[1])
+                heredocs.append((match[1], token.startswith('<<-')))
             elif token[0] in ';&|()':
                 yield from simple(words)
                 words = []
@@ -125,7 +132,9 @@ def simple(words):
         if '--clones' not in words:
             return
         name = 'clones'
-    yield name, bool(re.search(r'(?:^| )2>>? */dev/null(?: |$)', ' '.join(words)))
+    quiet = bool(re.search(r'(?:^| )2>>? */dev/null(?: |$)', ' '.join(words)))
+    quality = name == 'delta' and any(w.strip("'\"") == '--quality' for w in words[2:])
+    yield name, quiet, quality
 
 
 def tools(record):
@@ -177,7 +186,10 @@ def answers(content):
             yield kind[5:], value
 
 
-def outcome(value, state):
+def outcome(value, state, quality_requested=False):
+    if quality_requested and state == 'known':
+        value = obj(value.get('quality'))
+        state = value.get('status')
     if value.get('kind') == 'lean.engine' and state in ('verified', 'missing', 'unsupported'):
         return state, '-'
     if state not in ('known', 'unknown'):
@@ -209,20 +221,20 @@ def recent(lines, since, calls, answered, repos):
                     answered.add(key)
                     for name, answer in answers(result):
                         for row in calls[key]:
-                            if row[1] == name and row[3] is None:
-                                row[3] = outcome(answer, answer.get("status"))
+                            if row[1] == name and row[4] is None:
+                                row[4] = outcome(answer, answer.get('status'), row[3])
                                 break
                 continue
             if key in calls and key not in added:
                 continue
             if isinstance(cmd, list) and cmd:
                 cmd = cmd[-1] if '-c' in cmd or '-lc' in cmd else shlex.join(str(x) for x in cmd)
-            for name, quiet in commands(cmd):
+            for name, quiet, quality in commands(cmd):
                 added.add(key)
                 root = checkout(cwd)
                 if root:
                     repos.add(root)
-                calls.setdefault(key, []).append([root.name if root else 'other', name, quiet, None])
+                calls.setdefault(key, []).append([root.name if root else 'other', name, quiet, quality, None])
 
 
 def in_period(stamp, since):
@@ -270,7 +282,7 @@ def report(files, since, events):
         recent(lines, since, calls, answered, repos)
     counts, discarded, elapsed = Counter(), Counter(), Counter()
     for rows in calls.values():
-        for repo, name, quiet, answer in rows:
+        for repo, name, quiet, _, answer in rows:
             key = (repo, name, *(answer or ('unobserved', '-')))
             counts[key] += 1
             discarded[key] += quiet
@@ -306,6 +318,9 @@ def self_check():
         logs = event_logs([root / 'src/../events.jsonl', source], 0)
         if list(logs) != [source] or checkout(str(source.parent)) != root:
             raise SystemExit('event log path self-check failed')
+        with patch.object(Path, 'resolve', return_value=root):
+            if checkout('/fixture/alias') != root:
+                raise SystemExit('checkout alias self-check failed')
     checkout.cache_clear()
     failure = dict(kind='lean.facts', reason='file-unreadable: /private/Secret: details')
     if outcome(failure, 'unknown') != ('unknown', 'file-unreadable'):
@@ -320,7 +335,7 @@ def self_check():
     options = ('alean facts --rev HEAD pr-context main; alean facts --root DIR callers Secret; '
                'alean facts --rev callers --root="private dir" at file:1; '
                'alean facts --rev=HEAD "callees" Secret; alean facts --root callers')
-    if list(commands(options)) != [('facts ' + v, False) for v in ('pr-context', 'callers', 'at', 'callees')]:
+    if list(commands(options)) != [('facts ' + v, False, False) for v in ('pr-context', 'callers', 'at', 'callees')]:
         raise SystemExit('facts options self-check failed')
     shell = """rg 'x; alean debt' | echo "alean clones"; (alean rw) && alean delta
 cat<<'END'
@@ -328,15 +343,24 @@ alean facts at secret
 END
 alean debt || /bin/alean clones | alean engine # alean rw
 """
-    if list(commands(shell)) != [(x, False) for x in ('rw', 'delta', 'debt', 'clones', 'engine')]:
+    if list(commands(shell)) != [(x, False, False) for x in ('rw', 'delta', 'debt', 'clones', 'engine')]:
         raise SystemExit('command parsing self-check failed')
+    for marker, expected in [('<<', []), ('<<-', [('debt', False, False)])]:
+        if list(commands(f'cat {marker}END\n\tEND\nalean debt\nEND')) != expected:
+            raise SystemExit('heredoc delimiter self-check failed')
     stamp = '2020-01-01T00:00:00Z'
-    cmd = "echo 'alean debt'; alean facts --root DIR --rev=HEAD callers Secret 2>/dev/null && alean delta"
+    cmd = "echo 'alean debt'; alean facts --root DIR --rev=HEAD callers Secret 2>/dev/null && alean delta A..B --json"
+    cmd += "; alean delta A..B --quality --json"
     call = dict(type='tool_use', id='a', name='Bash', input=dict(command=cmd))
     answer = dict(kind='lean.facts', query=dict(verb='callers', name='Secret'),
                   status='unknown', reason='symbol-not-found')
-    result = dict(type='tool_result', tool_use_id='a', content=cmd + json.dumps(answer)
-                  + json.dumps(dict(kind='lean.delta', status='known')))
+    delta = dict(kind='lean.delta', status='known',
+                 quality=dict(status='unknown', reason='engine-partial: Secret'))
+    result = dict(type='tool_result', tool_use_id='a',
+                  content=cmd + json.dumps(answer) + json.dumps(delta) * 2)
+    if (outcome(dict(delta, reason='git-failed: Secret'), 'unknown', True) != ('unknown', 'git-failed')
+            or outcome(dict(delta, quality=dict(status='known')), 'known', True) != ('known', '-')):
+        raise SystemExit('delta status self-check failed')
     lines = [json.dumps(dict(timestamp=stamp, message=dict(content=[block])))
              for block in (call, result, call, result)]
     lines.append(json.dumps(dict(timestamp=stamp, payload=dict(
@@ -358,6 +382,7 @@ alean debt || /bin/alean clones | alean engine # alean rw
     expected = [
         ('other', 'debt', 'unknown', 'git-failed', 1, 0, 0),
         ('other', 'delta', 'known', '-', 1, 0, 0),
+        ('other', 'delta', 'unknown', 'engine-partial', 1, 0, 0),
         ('other', 'facts callers', 'unknown', 'symbol-not-found', 1, 1, 0),
         ('other', 'rw', 'unobserved', '-', 1, 0, 0),
         ('other', 'symbols', 'known', '-', 2, 0, 8),
