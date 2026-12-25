@@ -7,6 +7,7 @@ unset $git_env GIT_DIR
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 cd "$(dirname "$0")/.."
 scripts/check-versions.sh
+python3 scripts/usage-report.py --self-check
 scripts/test-l6.sh
 scripts/test-l6-cases.sh
 scripts/check-agents-size.sh
