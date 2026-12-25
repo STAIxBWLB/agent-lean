@@ -5,7 +5,7 @@
 # It changes no shell profile and no Claude settings, and needs no root.
 set -eu
 
-VERSION=0.6.0
+VERSION=0.7.0
 REPO_URL=https://github.com/STAIxBWLB/agent-lean
 
 say() { printf 'alean install: %s\n' "$*" >&2; }

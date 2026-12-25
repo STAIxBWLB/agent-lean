@@ -107,7 +107,7 @@ download, not a replaced release. To check that an archive was built by this
 repository's release workflow:
 
 ```sh
-gh attestation verify alean-v0.6.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
+gh attestation verify alean-v0.7.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
 ```
 
 To remove a standalone installation, delete that directory and the cache in
@@ -132,7 +132,7 @@ and exit codes for each command that returns a versioned answer.
 | `alean debt [--comments] [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A --worktree [--comments] [--json]` | Compares commit A directly with files on disk, including nonignored untracked files. |
 | `alean delta A..B [--comments] [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
-| `alean facts at <file>:<line> \| callers <symbol> [--in FILE] [--limit N \| --all] \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
+| `alean facts at <file>:<line> \| callers <symbol> [--in FILE] [--limit N \| --all] [--calls] \| callees <symbol> [--in FILE] [--all] \| pr-context <base> [--changed-lines] [--rev COMMIT] [--root DIR]` | Code facts read from the files git tracks or from a commit, always as `lean.facts/v1` JSON. |
 | `alean facts pr-context BASE [--rev HEAD] --changed-lines [--root DIR]` | Definitions spanning an added or replaced line on disk or at the specified commit, compared with the merge base. |
 | `alean engine status [--json]` | Reports whether a ripwire binary matching the compiled-in pin was found, and why other candidates were rejected. |
 | `alean engine install` | Downloads the pinned ripwire release, checks the archive and binary hashes, and installs the binary and its LICENSE into the data directory. |
