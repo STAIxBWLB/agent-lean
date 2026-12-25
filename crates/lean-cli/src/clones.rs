@@ -8,6 +8,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use clap::Args;
@@ -304,6 +305,32 @@ fn plain_dir(root: &Path, dir: &Path, seen: &mut HashMap<PathBuf, bool>) -> Resu
     Ok(plain)
 }
 
+type Parsed = (Detector, Result<(), &'static str>);
+
+fn read_file(
+    root: &Path,
+    name: &str,
+    lang: Lang,
+    until: Instant,
+) -> Result<Option<Parsed>, &'static str> {
+    let path = root.join(name);
+    let meta = path
+        .symlink_metadata()
+        .map_err(|_| "cannot inspect source")?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Ok(None);
+    }
+    let src = match fs::read_to_string(path) {
+        Ok(s) if !s.contains(char::from(0)) => s,
+        Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err("cannot read source"),
+        _ => return Ok(None),
+    };
+    let mut file = Detector::default();
+    // The prefix may hit a cumulative limit before this file's own error.
+    let status = file.add(name, lang, &src, until);
+    Ok(Some((file, status)))
+}
+
 fn scan(root: &Path) -> Result<Scan, String> {
     let until = Instant::now() + Duration::from_secs(30);
     let root: PathBuf = root.components().collect();
@@ -326,31 +353,40 @@ fn scan(root: &Path) -> Result<Scan, String> {
         }
     }
     sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    scan_sources(scan, &sources, until, |name, lang| {
+        read_file(&root, name, lang, until)
+    })
+}
+
+fn scan_sources(
+    mut scan: Scan,
+    sources: &[(String, Lang)],
+    until: Instant,
+    read: impl Fn(&str, Lang) -> Result<Option<Parsed>, &'static str> + Sync,
+) -> Result<Scan, String> {
     let mut detector = Detector::default();
-    for (name, lang) in sources {
-        if Instant::now() >= until {
-            return Err("truncated".into());
-        }
-        let path = root.join(&name);
-        let meta = path
-            .symlink_metadata()
-            .map_err(|_| "cannot inspect source")?;
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            scan.skipped += 1;
-            continue;
-        }
-        let src = match fs::read_to_string(path) {
-            Ok(s) if !s.contains(char::from(0)) => s,
-            Err(e) if e.kind() != io::ErrorKind::InvalidData => {
-                return Err("cannot read source".into());
-            }
-            _ => {
+    // Bound read-ahead and commit errors and token numbers in path order.
+    for batch in sources.chunks(16) {
+        // each discards its output on timeout. Keep completed results so a
+        // later timeout cannot hide a failure in the ordered prefix.
+        let files: Vec<_> = batch
+            .iter()
+            .map(|source| (source, OnceLock::new()))
+            .collect();
+        let completed = crate::facts::each(&files, until, |((name, lang), slot)| {
+            let _ = slot.get_or_init(|| read(name, *lang));
+            None::<()>
+        });
+        for (_, slot) in files {
+            let Some((file, status)) = slot.into_inner().ok_or("truncated")?? else {
                 scan.skipped += 1;
                 continue;
-            }
-        };
-        detector.add(&name, lang, &src, until)?;
-        scan.files += 1;
+            };
+            detector.merge(file)?;
+            status?;
+            scan.files += 1;
+        }
+        completed?;
     }
     scan.report = detector.finish(until)?;
     Ok(scan)
@@ -412,6 +448,7 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
                 "kind":KIND,"v":1,"status":"known","floor":true,"root":root,
                 "files":scan.files,"skipped":scan.skipped,"total_loc":r.total_loc,
                 "dup_loc":r.dup_loc,"dup_pct":pct,"type2":exact,"type3":near,
+                "type3_candidates":r.type3_candidates,"type3_compared":r.type3_compared,
                 "type3_capped":r.type3_capped,"clone_groups":r.clusters,
                 "total":total,"shown":page.len(),"capped":capped,"offset":start,
                 "limit":limit,"has_more":end<total,"next_offset":end,"groups":groups
@@ -495,7 +532,8 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
         if r.type3_capped {
             writeln!(
                 out,
-                "Near-match budget reached. Scan a smaller directory for more pairs."
+                "Near matches: compared {} of {} functions. Scan a smaller directory for more pairs.",
+                r.type3_compared, r.type3_candidates
             )?;
         }
         Ok(())
@@ -532,6 +570,22 @@ pub fn run(args: ClonesArgs, xml: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_deadline_does_not_mask_the_first_error() {
+        let paths = [("a.py".into(), Lang::Python), ("b.rs".into(), Lang::Rust)];
+        for first in [Some("cannot read source"), None] {
+            let until = Instant::now() + Duration::from_millis(250);
+            let result = scan_sources(Scan::default(), &paths, until, |name, _| {
+                if name == "a.py" {
+                    return first.map_or(Ok(None), Err);
+                }
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                Err("truncated")
+            });
+            assert_eq!(result.err().as_deref(), Some(first.unwrap_or("truncated")));
+        }
+    }
 
     #[test]
     fn the_deadline_covers_the_git_call() {

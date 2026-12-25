@@ -192,6 +192,7 @@ alean clones crates --json --limit 1000000 |
   jq -c --arg path lean-cli/tests/delta.rs --argjson line 540 '
     if .status != "known" then . else
       {status, root, files, skipped, floor, type3_capped, has_more,
+       type3_compared, type3_candidates,
        groups: [.groups[] | select(any(.members[];
          .path == $path and .line <= $line and $line <= .end_line))]}
     end'
@@ -210,8 +211,11 @@ rejects a symlink as the root and skips links inside it, along with directories 
 submodules and other repositories inside it. The `skipped` count includes invalid
 UTF-8 paths and supported files that contain a NUL, exceed 8 MiB or are not
 UTF-8. Counts are lower bounds. `capped` describes paging, while
-`type3_capped` means comparison work or the 10,000-pair limit cut the near
-search short. Narrow the directory in that case. Exact groups are still shown.
+`type3_capped` means the near-match search stopped at a budget of 2 billion
+index visits, 128 million 64-bit word operations or 10,000 pairs.
+`type3_compared` counts fully compared functions out of `type3_candidates`,
+one per distinct normalized body. If the search stops early, the table shows
+both counts. Narrow the directory to search further. Exact groups are still shown.
 A missing directory, read failure, Git failure, parser limit or exhausted input
 budget (30 seconds, 200,000 entries or 4 million tokens) gives exit 3 and
 `unknown` in JSON. Both JSON answers include the requested `root`. A write
