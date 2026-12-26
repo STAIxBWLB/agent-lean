@@ -1772,8 +1772,14 @@ mod tests {
             name: "publsih",
             file: None,
         };
-        // Less than the 500 ms of a search is left, so none is made.
-        let hints = miss_hint(&lookup, &[], Vec::new(), Instant::now());
+        // Less than the 500 ms of a search is left, so none is made. One would find `publish`,
+        // or say that it ran out of time.
+        let sources = [Source {
+            path: "a.py".into(),
+            lang: Lang::Python,
+            text: Arc::new("def publish(): pass\n".into()),
+        }];
+        let hints = miss_hint(&lookup, &sources, Vec::new(), Instant::now());
         let silent = MissHints {
             similar: Vec::new(),
             similar_complete: None,
