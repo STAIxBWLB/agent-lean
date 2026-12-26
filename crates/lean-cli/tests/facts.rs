@@ -1181,7 +1181,19 @@ fn symbol_miss_diagnostics() {
         for (name, count) in [("vender", 0), ("external", 4), ("nowhere", 0), ("x", 0)] {
             let disk = alean(&d.0, &[verb, name]);
             let rev = alean(&d.0, &[verb, name, "--rev", "HEAD"]);
-            // Complete 0.6.0 miss, including field order and final newline.
+            let similar = if name == "vender" {
+                r#"
+  "similar": [
+    "lender",
+    "render",
+    "sender",
+    "tender",
+    "vendor"
+  ],"#
+            } else {
+                ""
+            };
+            // Complete miss, including field order and final newline.
             let expected = format!(
                 r#"{{
   "v": 1,
@@ -1191,7 +1203,8 @@ fn symbol_miss_diagnostics() {
     "arg": "{name}"
   }},
   "status": "unknown",
-  "reason": "symbol-not-found",
+  "reason": "symbol-not-found",{similar}
+  "calls_by_name": {count},
   "root": {},
   "head": "{head}",
   "engine": "native {}"
@@ -1220,6 +1233,7 @@ fn symbol_miss_diagnostics() {
             }
         }
         let qualified = alean(&d.0, &[verb, "Type.external"]);
+        assert_eq!(json(&qualified)["calls_by_name"], 4);
         assert!(
             String::from_utf8(qualified.stderr)
                 .unwrap()
@@ -1227,7 +1241,28 @@ fn symbol_miss_diagnostics() {
         );
         let long = alean(&d.0, &[verb, &"x".repeat(1000)]);
         assert_eq!(long.status.code(), Some(3));
+        let v = json(&long);
+        assert_eq!(v["calls_by_name"], 0);
+        assert!(v.get("similar").is_none() && v.get("similar_complete").is_none());
         assert!(long.stderr.len() < 180);
+    }
+}
+
+/// The search for close names has 500 ms, too little to parse this file.
+#[test]
+fn an_unfinished_search_is_marked_in_the_answer() {
+    let d = Dir::repo("miss-timeout");
+    d.write("big.py", "def vendor(): pass\n".repeat(400_000));
+    d.commit();
+    for verb in ["callers", "callees"] {
+        let out = alean(&d.0, &[verb, "vender"]);
+        let v = json(&out);
+        assert_eq!(v["reason"], "symbol-not-found");
+        assert_eq!(v["similar_complete"], false, "{v}");
+        assert!(v.get("similar").is_none(), "{v}");
+        assert_eq!(v["calls_by_name"], 0);
+        let note = String::from_utf8(out.stderr).unwrap();
+        assert!(note.contains("ran out of time"), "{note}");
     }
 }
 
@@ -1255,6 +1290,10 @@ fn unknown_answers() {
         }
         assert_eq!(reason(&["at", "a.rs:1"]), "symbol-not-found");
         assert_eq!(reason(&["at", "a.rs:9"]), "symbol-not-found");
+        let miss = json(&alean(&d.0, &[&["at", "a.rs:1"], rev].concat()));
+        for absent in ["similar", "similar_complete", "calls_by_name"] {
+            assert!(miss.get(absent).is_none(), "{miss}");
+        }
         for name in ["b", "c", "nothing", "Type.a"] {
             assert_eq!(reason(&["callers", name]), "symbol-not-found");
             assert_eq!(reason(&["callees", name]), "symbol-not-found");

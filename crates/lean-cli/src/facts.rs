@@ -298,6 +298,9 @@ struct Facts {
     status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// Only while the reason is `symbol-not-found`.
+    #[serde(flatten)]
+    hints: Option<MissHints>,
     root: String,
     /// The commit of the work tree, or the one `--rev` names.
     head: Option<String>,
@@ -318,6 +321,17 @@ struct Facts {
     base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skipped: Option<Skipped>,
+}
+
+/// What a miss of `callers` or `callees` also says on stderr.
+#[derive(Debug, PartialEq, Serialize)]
+struct MissHints {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    similar: Vec<String>,
+    /// `false` when the search for close names ran out of time, absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    similar_complete: Option<bool>,
+    calls_by_name: usize,
 }
 
 #[derive(Serialize)]
@@ -426,6 +440,7 @@ fn pending(dir: &Path, query: &Query) -> Facts {
         query: query.view(),
         status: Status::Unknown,
         reason: None,
+        hints: None,
         root: dir.to_string_lossy().into_owned(),
         head: None,
         engine: concat!("native ", env!("CARGO_PKG_VERSION")),
@@ -454,6 +469,9 @@ fn finish(mut f: Facts, mut answered: Result<Vec<Symbol>, String>, until: Instan
             // Only a completed lookup can account for the paths it skipped.
             if !matches!(reason.as_str(), NOT_FOUND | "file-not-read") {
                 f.skipped = None;
+            }
+            if reason != NOT_FOUND {
+                f.hints = None;
             }
             f.reason = Some(if f.query.scope.is_some() && reason.len() > 256 {
                 "git-failed: check the revisions and local objects".into()
@@ -1262,7 +1280,12 @@ fn distance(a: &str, b: &str) -> Option<usize> {
     (row[n] <= limit).then_some(row[n])
 }
 
-fn miss_hint(lookup: &Lookup<'_>, sources: &[Source], files: Vec<Read<'_>>, until: Instant) {
+fn miss_hint(
+    lookup: &Lookup<'_>,
+    sources: &[Source],
+    files: Vec<Read<'_>>,
+    until: Instant,
+) -> MissHints {
     let deadline = Instant::now() + Duration::from_millis(500);
     let name = lookup.name;
     let calls = files
@@ -1281,8 +1304,13 @@ fn miss_hint(lookup: &Lookup<'_>, sources: &[Source], files: Vec<Read<'_>>, unti
         "alean: no matching definition. Found at least {calls} calls by {part} {shown:?}{tail} in the files read."
     );
 
+    let mut hints = MissHints {
+        similar: Vec::new(),
+        similar_complete: None,
+        calls_by_name: calls,
+    };
     if name.len() > 64 || name.chars().count() < 2 || deadline >= until {
-        return;
+        return hints;
     }
     // A parser can overrun its cooperative deadline. Never join it on the
     // response path. Only this thread writes diagnostics.
@@ -1302,19 +1330,29 @@ fn miss_hint(lookup: &Lookup<'_>, sources: &[Source], files: Vec<Read<'_>>, unti
         }
     });
     // The sender is dropped without a message when the search itself runs out of time.
-    let names = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    if let Some(note) = near_note(names.ok()) {
+    let names = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok();
+    if let Some(note) = near_note(names.as_deref()) {
         diag!("alean: {note}");
     }
+    match names {
+        Some(names) => hints.similar = names,
+        None => hints.similar_complete = Some(false),
+    }
+    hints
 }
 
 /// `None` is a search that did not finish: without a word on it the miss would read as if no
 /// close name exists.
-fn near_note(names: Option<Vec<String>>) -> Option<String> {
+fn near_note(names: Option<&[String]>) -> Option<String> {
     match names {
         None => Some("the search for close names ran out of time, so some may exist.".into()),
-        Some(names) if names.is_empty() => None,
-        Some(names) => Some(format!("similar definitions: {}", names.join(", "))),
+        Some([]) => None,
+        Some(names) => {
+            let quoted: Vec<_> = names.iter().map(|n| format!("{n:?}")).collect();
+            Some(format!("similar definitions: {}", quoted.join(", ")))
+        }
     }
 }
 
@@ -1359,7 +1397,7 @@ fn suggestions(
             }
         }
     }
-    Some(best.into_iter().map(|(_, n)| format!("{n:?}")).collect())
+    Some(best.into_iter().map(|(_, n)| n).collect())
 }
 
 fn answer(
@@ -1526,7 +1564,7 @@ fn answer(
                 } else {
                     files
                 };
-                miss_hint(&lookup, from, files, until);
+                f.hints = Some(miss_hint(&lookup, from, files, until));
                 return Err(NOT_FOUND.into());
             }
             f.definitions = rows.detailed.then_some(definitions);
@@ -1706,11 +1744,73 @@ mod tests {
     #[test]
     fn an_unfinished_search_is_not_silent() {
         assert!(near_note(None).unwrap().contains("ran out of time"));
-        assert_eq!(near_note(Some(Vec::new())), None);
+        assert_eq!(near_note(Some(&[])), None);
         assert_eq!(
-            near_note(Some(vec!["\"a\"".into(), "\"b\"".into()])).unwrap(),
-            "similar definitions: \"a\", \"b\""
+            near_note(Some(&["a".into(), "b\"c".into()])).unwrap(),
+            "similar definitions: \"a\", \"b\\\"c\""
         );
+    }
+
+    #[test]
+    fn suggestions_keep_the_raw_spelling() {
+        let def = |name: &str| Def {
+            name: name.into(),
+            ..read(Lang::Python, "def f(): pass", false, Instant::now() + LIMIT)
+                .unwrap()
+                .defs
+                .remove(0)
+        };
+        let deadline = Instant::now() + LIMIT;
+        let names = suggestions("say", &[], [def("sa\"")].into_iter(), deadline);
+        assert_eq!(names.unwrap(), ["sa\""]);
+    }
+
+    #[test]
+    fn hints_need_time_and_a_final_miss() {
+        let lookup = Lookup {
+            owner: None,
+            name: "publsih",
+            file: None,
+        };
+        // Less than the 500 ms of a search is left, so none is made. One would find `publish`,
+        // or say that it ran out of time.
+        let sources = [Source {
+            path: "a.py".into(),
+            lang: Lang::Python,
+            text: Arc::new("def publish(): pass\n".into()),
+        }];
+        let hints = miss_hint(&lookup, &sources, Vec::new(), Instant::now());
+        let silent = MissHints {
+            similar: Vec::new(),
+            similar_complete: None,
+            calls_by_name: 0,
+        };
+        assert_eq!(hints, silent);
+
+        let query = Query::Callers {
+            name: "publsih".into(),
+            file: None,
+            limit: 0,
+            calls: None,
+        };
+        let miss = |until| {
+            let mut f = pending(Path::new("."), &query);
+            f.hints = Some(MissHints {
+                similar: vec!["publish".into()],
+                similar_complete: Some(false),
+                calls_by_name: 2,
+            });
+            serde_json::to_value(finish(f, Err(NOT_FOUND.into()), until)).unwrap()
+        };
+        let v = miss(Instant::now() + LIMIT);
+        assert_eq!(v["similar"], serde_json::json!(["publish"]));
+        assert_eq!(v["similar_complete"], false);
+        assert_eq!(v["calls_by_name"], 2);
+        let v = miss(Instant::now());
+        assert_eq!(v["reason"], TRUNCATED);
+        for absent in ["similar", "similar_complete", "calls_by_name"] {
+            assert!(v.get(absent).is_none(), "{v}");
+        }
     }
 
     #[test]

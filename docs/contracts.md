@@ -28,6 +28,9 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `query.arg` | Always | Normalized `file:line`, requested name or requested base revision |
 | `query.in` | `callers` or `callees` with `--in FILE` | Normalized repository-relative path of the requested definitions |
 | `query.scope` | `pr-context --changed-lines` | `changed-lines`, even on failure |
+| `similar` | `callers` or `callees` with reason `symbol-not-found`, when close names were found | Array of one to five defined names, closest first |
+| `similar_complete` | `callers` or `callees` with reason `symbol-not-found`, only when the search for close names ran out of time | Always `false`. Close names may exist although `similar` is absent |
+| `calls_by_name` | `callers` or `callees` with reason `symbol-not-found` | Number of calls found by name, a lower bound that can be 0 |
 | `root` | Always | Repository top directory, or starting directory before discovery |
 | `head` | Always | Full commit ID, or `null` if unborn or unresolved |
 | `engine` | Always | `"native <version>"` with the alean version |
@@ -127,8 +130,16 @@ have a 500 ms budget. When it runs out, a line says so in place of the
 suggestions. One-character queries and those over 64 bytes get no
 suggestions, two to four characters allow one edit, and longer queries allow
 two. Up to five distinct defined names of at most 64 UTF-8 bytes are shown
-in order of edit distance then spelling. These stderr hints are for people
-and are outside the JSON contract. The reason and exit status (3) stay unchanged.
+in order of edit distance then spelling. No search is made when less than
+500 ms is left for the answer.
+
+The JSON carries the same hints right after `reason`: `similar`,
+`similar_complete` and `calls_by_name`. Names in `similar` have their raw
+spelling, while stderr quotes them. Without `similar_complete`, an absent
+`similar` means that the search found no close name or that none was made, for
+the reasons above. Other answers have none of the three fields, including a
+miss of `at` and an answer that ends as `truncated`. The wording on stderr is
+for people and is outside the JSON contract. The exit status is 3.
 
 `Owner.name`, `Owner::name` and `Owner#name` select the same single owner.
 `query.arg` keeps the input spelling. A leading `r#` belongs to a Rust raw

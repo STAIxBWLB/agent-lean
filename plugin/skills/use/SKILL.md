@@ -5,7 +5,7 @@ description: Answer codebase questions with alean's checked facts and read-only 
 
 Identify the requested behavior and one boundary that must survive. If the code already covers both, recommend no change. Otherwise inspect a caller and a sibling implementation for a sufficient existing operation, then check the standard library or an installed dependency. Only then suggest the least code needed. Omit speculative features.
 
-On `symbol-not-found`, check stderr for nearby spellings and retry with a verified name. If that search ran out of time, the list is incomplete. The call count is a name-only floor. If calls exist without a definition, trace the import or inspect the call site. Unknown, empty or ambiguous results alone cannot justify deleting code or merging behaviors.
+On `symbol-not-found`, check `similar` and retry with a verified name. `similar_complete: false` means names may be missing (out of time). `calls_by_name` is a name-only floor. If calls exist without a definition, trace the import or inspect the call site. Unknown, empty or ambiguous results alone cannot justify deleting code or merging behaviors.
 
 Use the narrowest command that answers:
 
