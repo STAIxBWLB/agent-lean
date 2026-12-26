@@ -107,7 +107,7 @@ download, not a replaced release. To check that an archive was built by this
 repository's release workflow:
 
 ```sh
-gh attestation verify alean-v0.8.1-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
+gh attestation verify alean-v0.9.0-aarch64-apple-darwin.tar.gz --repo STAIxBWLB/agent-lean
 ```
 
 To remove a standalone installation, delete that directory and the cache in
