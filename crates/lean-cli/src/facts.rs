@@ -1791,17 +1791,20 @@ mod tests {
             let mut f = pending(Path::new("."), &query);
             f.hints = Some(MissHints {
                 similar: vec!["publish".into()],
-                similar_complete: None,
+                similar_complete: Some(false),
                 calls_by_name: 2,
             });
             serde_json::to_value(finish(f, Err(NOT_FOUND.into()), until)).unwrap()
         };
         let v = miss(Instant::now() + LIMIT);
         assert_eq!(v["similar"], serde_json::json!(["publish"]));
+        assert_eq!(v["similar_complete"], false);
         assert_eq!(v["calls_by_name"], 2);
         let v = miss(Instant::now());
         assert_eq!(v["reason"], TRUNCATED);
-        assert!(v.get("similar").is_none() && v.get("calls_by_name").is_none());
+        for absent in ["similar", "similar_complete", "calls_by_name"] {
+            assert!(v.get(absent).is_none(), "{v}");
+        }
     }
 
     #[test]
