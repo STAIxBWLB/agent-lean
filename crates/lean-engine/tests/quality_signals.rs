@@ -168,6 +168,27 @@ fn ended() -> u32 {
     c.id()
 }
 
+// The test and the helper it starts share a PID namespace.
+#[cfg(target_os = "linux")]
+fn pid_namespace() -> u64 {
+    let link = fs::read_link("/proc/self/ns/pid").unwrap();
+    let target = link.to_str().unwrap();
+    let number = target
+        .strip_prefix("pid:[")
+        .unwrap()
+        .strip_suffix(']')
+        .unwrap();
+    number.parse().unwrap()
+}
+
+fn run_name(pid: u32, run: u64) -> String {
+    #[cfg(target_os = "linux")]
+    let suffix = format!("-{}", pid_namespace());
+    #[cfg(not(target_os = "linux"))]
+    let suffix = "";
+    format!("alean-quality-{pid}-{run}{suffix}")
+}
+
 /// Which of the watched signals are blocked and ignored in this thread and process.
 fn signal_state() -> String {
     let mut out = String::new();
@@ -274,11 +295,33 @@ fn the_next_run_removes_what_an_ended_run_left() {
         }
         assert_eq!(c.wait().unwrap().signal(), Some(libc::SIGTERM));
         assert_gone(&pids);
-        assert_eq!(d.left(), [format!("alean-quality-{}-0", c.id())]);
+        assert_eq!(d.left(), [run_name(c.id(), 0)]);
         d.engine(&good());
         assert!(d.run().contains("\"known\""));
         assert_eq!(d.left(), Vec::<String>::new());
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_ended_runs_in_our_pid_namespace_are_removed() {
+    let d = Dir::new("namespace", &good());
+    let dead = ended();
+    let ns = pid_namespace();
+    let old = format!("alean-quality-{dead}-0");
+    for name in [
+        old.clone(),
+        format!("{old}-{}", ns + 1),
+        format!("{old}-0{ns}"),
+        format!("{old}-+{ns}"),
+        format!("{old}-{ns}-1"),
+    ] {
+        fs::create_dir(d.tmp().join(name)).unwrap();
+    }
+    let kept = d.left();
+    fs::create_dir(d.tmp().join(run_name(dead, 0))).unwrap();
+    assert!(d.run().contains("\"cached\":false"));
+    assert_eq!(d.left(), kept);
 }
 
 #[test]
@@ -288,10 +331,10 @@ fn only_real_directories_of_ended_processes_are_removed() {
     let target = d.0.join("target");
     fs::create_dir(&target).unwrap();
     fs::write(target.join("f"), "x").unwrap();
-    symlink(&target, d.tmp().join(format!("alean-quality-{dead}-1"))).unwrap();
-    fs::write(d.tmp().join(format!("alean-quality-{dead}-2")), "x").unwrap();
+    symlink(&target, d.tmp().join(run_name(dead, 1))).unwrap();
+    fs::write(d.tmp().join(run_name(dead, 2)), "x").unwrap();
+    fs::create_dir(d.tmp().join(run_name(std::process::id(), 0))).unwrap();
     for name in [
-        format!("alean-quality-{}-0", std::process::id()),
         "alean-quality-git-1-0".into(),
         "alean-quality-1".into(),
         "alean-quality-x-0".into(),
@@ -304,10 +347,12 @@ fn only_real_directories_of_ended_processes_are_removed() {
         format!("alean-quality-0{dead}-0"),
         "alean-quality-99999999999-0".into(),
     ] {
+        #[cfg(target_os = "linux")]
+        let name = format!("{name}-{}", pid_namespace());
         fs::create_dir(d.tmp().join(name)).unwrap();
     }
     let kept = d.left();
-    let left = d.tmp().join(format!("alean-quality-{dead}-0"));
+    let left = d.tmp().join(run_name(dead, 0));
     fs::create_dir_all(left.join("a/b")).unwrap();
     fs::write(left.join("a/b/f"), "x").unwrap();
     symlink(&target, left.join("a/link")).unwrap();
@@ -324,7 +369,7 @@ fn only_real_directories_of_ended_processes_are_removed() {
 #[test]
 fn a_directory_that_cannot_be_removed_changes_nothing() {
     let d = Dir::new("stuck", &good());
-    let left = d.tmp().join(format!("alean-quality-{}-0", ended()));
+    let left = d.tmp().join(run_name(ended(), 0));
     fs::create_dir_all(left.join("a")).unwrap();
     fs::set_permissions(&left, fs::Permissions::from_mode(0o500)).unwrap();
     let got = d.run();
@@ -347,7 +392,7 @@ fn a_run_leaves_the_directory_of_another_run_alone() {
     let mut first = a.start("quality", None, None);
     a.line("engine");
     assert!(b.run().contains("\"known\""));
-    assert_eq!(a.left(), [format!("alean-quality-{}-0", first.id())]);
+    assert_eq!(a.left(), [run_name(first.id(), 0)]);
     fs::write(a.0.join("go"), "").unwrap();
     assert!(first.wait().unwrap().success());
     assert!(a.line("result").contains("\"known\""));

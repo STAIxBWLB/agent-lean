@@ -386,16 +386,24 @@ drops, makes the report `engine-partial: shell-cut`. Of the engine's own
 `RIPWIRE_*` variables only the memory limits `RIPWIRE_MAX_MEMORY` and
 `RIPWIRE_MEM_BUDGET_MB` reach it for this report.
 
-The engine runs in a process group of its own, with a private directory
-`alean-quality-<pid>-<n>` under the system temporary directory that holds copies
-of the source and is removed after the run. When `SIGINT`, `SIGTERM` or `SIGHUP`
-ends alean during the run, alean first kills that group and then ends by the
-same signal. A signal that was ignored when alean started stays ignored. The
-directory is then left, as it is after `SIGKILL`, which also leaves the engine
-running. The next run that starts the engine first removes the directories
-of the current user whose process no longer exists. It waits at most 1 second for
-that and ignores failures: what remains is left for a later run. A cached report
-removes nothing.
+The engine runs in a process group of its own. It keeps source copies in a
+private directory under the system temporary directory. On macOS the name is
+`alean-quality-<pid>-<n>`. On Linux it is `alean-quality-<pid>-<n>-<ns>`, where
+`<ns>` is the PID namespace number from the `/proc/self/ns/pid` link
+(`pid:[<ns>]`). If alean cannot read or recognize the link, it omits `-<ns>`
+and skips cleanup of earlier runs.
+
+alean removes its own directory after the run. When `SIGINT`, `SIGTERM` or
+`SIGHUP` ends alean during the run, alean first kills the engine group and
+then ends by the same signal. A signal that was ignored when alean started
+stays ignored. The directory is then left, as it is after `SIGKILL`, which
+also leaves the engine running.
+
+Before starting the engine, alean removes leftover directories of the current
+user whose process no longer exists. On Linux it checks only directories with
+its own PID namespace number. It keeps directories from other namespaces and
+those without a number, including ones from older versions. Cleanup waits at
+most 1 second and ignores failures. A cached report removes nothing.
 
 Unknown quality carries one of these reasons.
 

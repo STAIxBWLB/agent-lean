@@ -402,16 +402,32 @@ fn check_report(r: roxmltree::Node, base: &str, head: &str, engine: &str) -> Opt
     })
 }
 
+/// Linux exposes the PID namespace as a link to `pid:[<number>]`. Only accept that spelling.
+#[cfg(any(target_os = "linux", test))]
+fn namespace_suffix(link: &Path) -> Option<String> {
+    let target = fs::read_link(link).ok()?;
+    let ns = target.to_str()?.strip_prefix("pid:[")?.strip_suffix(']')?;
+    let id = ns.parse::<u64>().ok()?;
+    (id > 0 && id.to_string() == ns).then(|| format!("-{ns}"))
+}
+
 /// A new private directory under the system temporary directory, for one engine run. A name
 /// left by an earlier process with the same id is skipped. The path is absolute: the engine
 /// starts in the repository root, not where alean was started.
-fn scratch_dir() -> std::io::Result<PathBuf> {
+fn scratch_dir(tmp: &Path, suffix: Option<&str>) -> std::io::Result<PathBuf> {
     static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = std::path::absolute(tmp)?;
+    // kill(pid, 0) cannot rule out a live owner in another PID namespace. An unknown
+    // namespace skips the sweep, while macOS uses the empty suffix for every run.
+    if let Some(suffix) = suffix {
+        sweep_bounded(tmp.clone(), suffix.to_owned());
+    }
+    let suffix = suffix.unwrap_or_default();
     let mut tries = 0;
     loop {
         let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("alean-quality-{}-{run}", std::process::id());
-        let dir = std::path::absolute(std::env::temp_dir())?.join(name);
+        let name = format!("alean-quality-{}-{run}{suffix}", std::process::id());
+        let dir = tmp.join(name);
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 64 => tries += 1,
             r => return r.map(|()| dir),
@@ -419,8 +435,9 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
     }
 }
 
-/// The process that made the run directory `name`; `None` for a name `scratch_dir` never gives.
-fn run_owner(name: &str) -> Option<i32> {
+/// The owner of a run directory in our PID namespace, if the whole name matches.
+fn run_owner(name: &str, suffix: &str) -> Option<i32> {
+    let name = name.strip_suffix(suffix)?;
     let (pid, run) = name.strip_prefix("alean-quality-")?.split_once('-')?;
     let (p, r): (i32, u64) = (pid.parse().ok()?, run.parse().ok()?);
     // The numbers as they are printed: no sign and no leading zero.
@@ -436,7 +453,7 @@ fn is_gone(pid: i32) -> bool {
 
 /// Remove the run directories in `tmp` whose alean was ended before it could (#129). What
 /// cannot be removed, such as one an engine still writes to, is left for a later run.
-fn sweep(tmp: &Path, until: Instant) {
+fn sweep(tmp: &Path, until: Instant, suffix: &str) {
     // SAFETY: geteuid takes nothing and always succeeds.
     let user = unsafe { libc::geteuid() };
     let Ok(entries) = fs::read_dir(tmp) else {
@@ -447,7 +464,10 @@ fn sweep(tmp: &Path, until: Instant) {
             return;
         }
         // The metadata of the entry itself: a symbolic link is not a directory here.
-        if let Some(pid) = e.file_name().to_str().and_then(run_owner)
+        if let Some(pid) = e
+            .file_name()
+            .to_str()
+            .and_then(|name| run_owner(name, suffix))
             && e.metadata().is_ok_and(|m| m.is_dir() && m.uid() == user)
             && is_gone(pid)
         {
@@ -458,17 +478,14 @@ fn sweep(tmp: &Path, until: Instant) {
 
 /// Run [`sweep`] and wait for it at most [`SWEEP_TIME`]. After that it finishes the directory
 /// it is at beside the engine, or leaves the rest when this process ends.
-fn sweep_bounded() {
-    let Ok(tmp) = std::path::absolute(std::env::temp_dir()) else {
-        return;
-    };
+fn sweep_bounded(tmp: PathBuf, suffix: String) {
     let until = Instant::now() + SWEEP_TIME;
     let (done, wait) = mpsc::channel::<()>();
     let started = {
         // The thread may outlive the wait: signals stay with the thread that starts the engine.
         let _blocked = Blocked::new();
         std::thread::Builder::new().spawn(move || {
-            sweep(&tmp, until);
+            sweep(&tmp, until, &suffix);
             drop(done);
         })
     };
@@ -562,8 +579,11 @@ pub fn quality(
     let warn = |what: std::fmt::Arguments| {
         let _ = writeln!(std::io::stderr(), "alean: {what}");
     };
-    sweep_bounded();
-    let scratch = match scratch_dir() {
+    #[cfg(target_os = "linux")]
+    let suffix = namespace_suffix(Path::new("/proc/self/ns/pid"));
+    #[cfg(not(target_os = "linux"))]
+    let suffix = Some(String::new());
+    let scratch = match scratch_dir(&std::env::temp_dir(), suffix.as_deref()) {
         Ok(dir) => dir,
         Err(e) => {
             warn(format_args!(
@@ -608,4 +628,37 @@ pub fn quality(
         write_cache(dir, &fields, &report);
     }
     Quality::known(report, false)
+}
+
+#[test]
+fn unknown_namespace_skips_the_sweep() {
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir().join(format!("alean-unknown-ns-{pid}"));
+    fs::DirBuilder::new().mode(0o700).create(&tmp).unwrap();
+    let link = tmp.join("pid");
+    let mut owner = std::process::Command::new("true").spawn().unwrap();
+    owner.wait().unwrap();
+    let old = tmp.join(format!("alean-quality-{}-0", owner.id()));
+    let tagged = tmp.join(format!("alean-quality-{}-0-42", owner.id()));
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(&tagged).unwrap();
+
+    // First the link is missing, then it has an unexpected target.
+    for target in [None, Some("net:[42]"), Some("pid:[+42]"), Some("pid:[042]")] {
+        if let Some(target) = target {
+            std::os::unix::fs::symlink(target, &link).unwrap();
+        }
+        let suffix = namespace_suffix(&link);
+        assert_eq!(suffix, None);
+        let dir = scratch_dir(&tmp, suffix.as_deref()).unwrap();
+        assert_eq!(
+            run_owner(dir.file_name().unwrap().to_str().unwrap(), ""),
+            Some(pid as i32)
+        );
+        assert!(old.is_dir() && tagged.is_dir());
+        if target.is_some() {
+            fs::remove_file(&link).unwrap();
+        }
+    }
+    fs::remove_dir_all(tmp).unwrap();
 }
