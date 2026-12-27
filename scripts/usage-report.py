@@ -35,7 +35,7 @@ REASONS = ('symbol-not-found', 'file-not-read', 'file-unreadable', 'truncated', 
            'expected a readable directory', 'cannot read directory', 'cannot read source',
            'cannot list directory', 'cannot read file type', 'cannot inspect source',
            'token-limit', 'vocabulary-limit', 'python-indent-limit',
-           'not-computed', 'engine-missing', 'acks-unreadable', 'engine-failed',
+           'nesting-limit', 'not-computed', 'engine-missing', 'acks-unreadable', 'engine-failed',
            'engine-timeout', 'engine-output-too-large', 'engine-output-unexpected', 'engine-partial',
            'launcher', 'version', 'timeout', 'output_limit', 'exit', 'format',
            'producer', 'stale', 'busy')
@@ -369,7 +369,8 @@ def self_check():
     if outcome(failure, 'unknown') != ('unknown', 'file-unreadable'):
         raise SystemExit('facts reason self-check failed')
     for reason in ('cannot list directory', 'cannot read file type', 'cannot inspect source',
-                   'token-limit', 'vocabulary-limit', 'python-indent-limit'):
+                   'token-limit', 'vocabulary-limit', 'python-indent-limit',
+                   'nesting-limit'):
         if outcome(dict(kind='lean.clones', reason=reason), 'unknown') != ('unknown', reason):
             raise SystemExit('clone reason self-check failed')
     for status in ('verified', 'missing', 'unsupported'):

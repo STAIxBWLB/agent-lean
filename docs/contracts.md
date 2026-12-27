@@ -60,12 +60,13 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
-| `skipped` | Known disk `pr-context`, known `pr-context --changed-lines` and completed `at`, `callers --calls`, qualified or file-scoped lookups | Paths excluded by the reader, counted once each |
+| `skipped` | Known disk `pr-context`, known `pr-context --changed-lines` and completed `at`, `callers --calls`, qualified or file-scoped lookups. Also any other completed lookup with a nonzero `nesting` | Paths excluded by the reader, counted once each |
 | `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules, or tracked paths missing on disk |
 | `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
 | `skipped.size` | With `skipped` | File over 8 MiB, including an oversized old blob for `--changed-lines` |
 | `skipped.encoding` | With `skipped` | Non-UTF-8 path or head content |
 | `skipped.python_indentation` | With `skipped` | Python sources over 383 indent widths |
+| `skipped.nesting` | With `skipped`, only when not zero | Files nested deeper than 65,535 syntax nodes. An edge query counts those that it had to parse |
 
 `at` finds enclosing definitions. `callers` and `callees` match by name within
 a language, treating JavaScript and TypeScript as one. A receiver or multiple
@@ -137,7 +138,8 @@ The JSON carries the same hints right after `reason`: `similar`,
 `similar_complete` and `calls_by_name`. Names in `similar` have their raw
 spelling, while stderr quotes them. Without `similar_complete`, an absent
 `similar` means that the search found no close name or that none was made, for
-the reasons above. Other answers have none of the three fields, including a
+the reasons above. The search leaves out files that cannot be read and does not
+count them: `skipped` is about the lookup of the exact name. Other answers have none of the three fields, including a
 miss of `at` and an answer that ends as `truncated`. The wording on stderr is
 for people and is outside the JSON contract. The exit status is 3.
 
@@ -148,7 +150,7 @@ owner named `r`. Rust uses the impl type and Go uses
 the method receiver type. A file scope (`--in`) restricts the requested
 definitions and still permits callers and callees in other files. A bare
 name without `--in` omits `owner` and `definitions`, and without `--calls`
-also `skipped`.
+also `skipped`, unless `skipped.nesting` is not zero.
 
 `at` counts skips for its requested path. Qualified and file-scoped
 edge queries count skips across tracked paths in the selected tree.
@@ -159,7 +161,8 @@ Both forms of `pr-context BASE` without `--rev` compare the merge base of
 BASE and HEAD with the disk snapshot described under [lean.delta](#leandelta).
 `head` identifies HEAD. Both return `skipped` for changed destination paths.
 With `--rev COMMIT`, the comparison uses the merge base with COMMIT and
-the committed files only. Plain pinned queries omit `skipped`.
+the committed files only. Plain pinned queries omit `skipped`, unless
+`skipped.nesting` is not zero.
 
 Plain `pr-context` includes all definitions in changed files. `--changed-lines`
 selects definitions spanning added or replaced head
@@ -176,8 +179,13 @@ without `base`, even if Git found the merge base. Both modes keep a recorded
 `base` if the final deadline check fails.
 
 The reader supports Rust, TypeScript, JavaScript, Python and Go. It skips
-non-regular files, invalid UTF-8 paths or content, files over 8 MiB and
-Python files with more than 383 indent widths. The deadline is 30 seconds.
+non-regular files, invalid UTF-8 paths or content, files over 8 MiB,
+Python files with more than 383 indent widths and files nested deeper than
+65,535 syntax nodes. The parser's query would lose calls and definitions in the
+last without a word. An answer that leaves such a file out has `skipped.nesting`,
+so a consumer that knows only the other five keys rejects it. Where only the
+body of a Rust macro is that deep, the calls are missing and the definitions are
+not, so `at` and `--changed-lines` read the file. The deadline is 30 seconds.
 Unknown answers omit rows. Reasons are `not-a-git-work-tree`,
 `git-failed: <detail>` (including missing Git, revisions, objects or a failed
 diff), `file-not-read`, `file-unreadable: <path>: <detail>`,
@@ -537,4 +545,5 @@ Scan failure reasons are `expected a readable directory`, `cannot read directory
 `cannot read source`, `git-failed: ` with git's message, `truncated`
 (30 seconds including git, 200,000 directory entries or listed files, 64 MiB of
 file names, or a parser limit), `token-limit` (4 million tokens), `vocabulary-limit`
-(65,536 distinct tokens) and `python-indent-limit` (over 383 indent widths).
+(65,536 distinct tokens), `python-indent-limit` (over 383 indent widths) and
+`nesting-limit` (over 65,535 levels of syntax nodes).

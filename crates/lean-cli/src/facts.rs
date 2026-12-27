@@ -8,11 +8,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
-use lean_code::{Def, FILE_SCOPE, File, Lang, read};
+use lean_code::{Def, FILE_SCOPE, File, Lang, Unread, read};
 use lean_core::delta::{GitError, Isolated, is_blob_mode, is_object_id, local_git, read_blobs};
 use lean_core::{MAX_FILE_BYTES, git_reason, not_a_work_tree, refusal_note};
 use serde::Serialize;
@@ -227,6 +227,13 @@ struct Skipped {
     size: usize,
     encoding: usize,
     python_indentation: usize,
+    /// Left out at zero: agent-hub and agent-review take the keys above and no other.
+    #[serde(skip_serializing_if = "is_zero")]
+    nesting: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Serialize)]
@@ -577,6 +584,8 @@ struct Source {
     path: String,
     lang: Lang,
     text: Arc<String>,
+    /// Set when it was parsed and is nested too deep to be read.
+    nested: AtomicBool,
 }
 
 enum Skip {
@@ -598,6 +607,26 @@ impl Skipped {
             Err(Skip::Unreadable(reason)) => return Err(reason),
         }
         Ok(None)
+    }
+
+    /// With the files that a lookup parsed and that are nested too deep. A bare lookup shows its
+    /// skips only for those: without a word on them it would read as complete.
+    fn of_lookup(mut self, shown: bool, sources: &[Source]) -> Option<Self> {
+        self.nesting = too_deep(sources);
+        if !shown && self.nesting > 0 {
+            self.python_indentation = sources.iter().filter(|s| s.indents()).count();
+        }
+        (shown || self.nesting > 0).then_some(self)
+    }
+
+    /// Count a file that the reader refused; `false` when it only ran out of time.
+    fn refused(&mut self, why: Unread) -> bool {
+        match why {
+            Unread::Late => return false,
+            Unread::Indents => self.python_indentation += 1,
+            Unread::Nesting => self.nesting += 1,
+        }
+        true
     }
 }
 
@@ -713,6 +742,7 @@ impl Tree {
                             path: path.to_owned(),
                             lang,
                             text: text.clone(),
+                            nested: AtomicBool::new(false),
                         }),
                     }
                 }
@@ -814,13 +844,14 @@ impl Tree {
             if ranges.is_empty() {
                 return Ok((rows, skipped));
             }
-            let Some(file) = read(lang, text, false, until) else {
-                // The reader's only pre-deadline refusal is Python's indentation limit.
-                if lang == Lang::Python && Instant::now() < until {
-                    skipped.python_indentation += 1;
+            let file = match read(lang, text, false, until) {
+                Ok(file) => file,
+                Err(why) => {
+                    if !skipped.refused(why) {
+                        return Err(TRUNCATED.to_string());
+                    }
                     return Ok((rows, skipped));
                 }
-                return Err(TRUNCATED.to_string());
             };
             for d in file.defs {
                 let first = ranges.partition_point(|&(_, end)| end < d.line);
@@ -845,6 +876,7 @@ impl Tree {
             skipped.size += s.size;
             skipped.encoding += s.encoding;
             skipped.python_indentation += s.python_indentation;
+            skipped.nesting += s.nesting;
         }
         Ok((rows.into_values().collect(), skipped))
     }
@@ -1050,6 +1082,7 @@ fn on_disk(root: &Path, path: &str) -> Result<Source, Skip> {
         path: path.to_owned(),
         lang,
         text: Arc::new(std::fs::read_to_string(full).map_err(failed)?),
+        nested: AtomicBool::new(false),
     })
 }
 
@@ -1140,10 +1173,27 @@ fn holds(text: &str, names: &HashSet<&str>, defs: bool) -> bool {
 /// A file that was read, with the family of its language.
 type Read<'a> = (&'a str, Lang, File);
 
+/// How many of the files parsed so far are nested too deep to be read.
+fn too_deep(sources: &[Source]) -> usize {
+    let nested = |s: &&Source| s.nested.load(Ordering::Relaxed);
+    sources.iter().filter(nested).count()
+}
+
 impl Source {
+    fn indents(&self) -> bool {
+        self.lang == Lang::Python && lean_code::too_many_indents(&self.text)
+    }
+
     fn parse(&self, calls: bool, until: Instant) -> Option<Read<'_>> {
-        let file = read(self.lang, &self.text, calls, until)?;
-        Some((self.path.as_str(), self.lang.family(), file))
+        match read(self.lang, &self.text, calls, until) {
+            Ok(file) => Some((self.path.as_str(), self.lang.family(), file)),
+            Err(why) => {
+                if why == Unread::Nesting {
+                    self.nested.store(true, Ordering::Relaxed);
+                }
+                None
+            }
+        }
     }
 }
 
@@ -1382,7 +1432,7 @@ fn suggestions(
         }
     }
     let extra = each(&candidates, deadline, |(lang, text)| {
-        Some(read(*lang, text, false, deadline)?.defs)
+        Some(read(*lang, text, false, deadline).ok()?.defs)
     })
     .ok()?;
     let mut best = BTreeSet::new();
@@ -1481,15 +1531,14 @@ fn answer(
             f.base = Some(fork);
             let mut skipped = Skipped::default();
             let sources = tree.sources(root, Some(&changed), until, &mut skipped)?;
-            let files = each(&sources, until, |s| {
-                Some((s.path.as_str(), read(s.lang, &s.text, true, until)?))
-            })?;
-            if rev.is_none() {
+            let files = each(&sources, until, |s| s.parse(true, until))?;
+            skipped.nesting = too_deep(&sources);
+            if rev.is_none() || skipped.nesting > 0 {
                 skipped.unsupported_kind += nested;
-                skipped.python_indentation = sources.len() - files.len();
+                skipped.python_indentation = sources.len() - files.len() - skipped.nesting;
                 f.skipped = Some(skipped);
             }
-            for (path, file) in &files {
+            for (path, _, file) in &files {
                 if file.calls.iter().any(|c| c.inside.is_none()) {
                     rows.add(path, None, false);
                 }
@@ -1509,15 +1558,15 @@ fn answer(
             let lines = matches!(query, Query::Callers { calls: Some(_), .. });
             let mut skipped = Skipped::default();
             let mut sources = tree.sources(root, None, until, &mut skipped)?;
-            if rows.detailed || lines {
+            let shown = rows.detailed || lines;
+            if shown {
                 // Count a Python refusal once per path, even if a name filter would skip it
                 // or the callee search would visit it a second time.
                 sources.retain(|s| {
-                    let skip = s.lang == Lang::Python && lean_code::too_many_indents(&s.text);
+                    let skip = s.indents();
                     skipped.python_indentation += usize::from(skip);
                     !skip
                 });
-                f.skipped = Some(skipped);
             }
             let from = match query {
                 Query::Callees { file: Some(f), .. } => {
@@ -1564,6 +1613,7 @@ fn answer(
                 } else {
                     files
                 };
+                f.skipped = skipped.of_lookup(shown, &sources);
                 f.hints = Some(miss_hint(&lookup, from, files, until));
                 return Err(NOT_FOUND.into());
             }
@@ -1607,6 +1657,7 @@ fn answer(
                     }
                 }
             }
+            f.skipped = skipped.of_lookup(shown, &sources);
         }
     }
     Ok(rows.entries.into_values().collect())
@@ -1629,10 +1680,7 @@ fn at(
     };
     let read = source.and_then(|s| {
         let file = read(s.lang, &s.text, false, until);
-        if file.is_none() && s.lang == Lang::Python {
-            skipped.python_indentation += 1;
-        }
-        file
+        file.map_err(|why| skipped.refused(why)).ok()
     });
     let chain: Vec<Symbol> = read
         .ok_or("file-not-read")?
@@ -1778,6 +1826,7 @@ mod tests {
             path: "a.py".into(),
             lang: Lang::Python,
             text: Arc::new("def publish(): pass\n".into()),
+            nested: AtomicBool::new(false),
         }];
         let hints = miss_hint(&lookup, &sources, Vec::new(), Instant::now());
         let silent = MissHints {

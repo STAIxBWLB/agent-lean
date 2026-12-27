@@ -397,8 +397,9 @@ imports or distinguish overloads by signature.
 These queries report `skipped` counts even on `symbol-not-found`. A zero
 match is `unknown`. Check the counts for unread files before interpreting
 an absence. A bare name without `--in` omits `owner`,
-`definitions` and, without `--calls`, `skipped`. A bounded caller result can still include
-`total` and `has_more`.
+`definitions` and, without `--calls`, `skipped`, unless a file was nested too
+deep to read: then `skipped.nesting` is there. A bounded caller result can still
+include `total` and `has_more`.
 
 For line-level review, run `alean facts pr-context BASE --changed-lines`.
 Both this and plain `pr-context` compare the merge base of BASE and HEAD
@@ -421,6 +422,8 @@ applicable rule. `unsupported_kind` counts non-regular files, `encoding` counts
 non-UTF-8 names, `unsupported_language` counts unrecognized extensions,
 `size` counts blobs over 8 MiB, `encoding` also counts non-UTF-8 content,
 and `python_indentation` counts Python sources with more than 383 indent widths.
+`nesting`, present only when not zero, counts files nested deeper than 65,535
+syntax nodes.
 The CLI applies no row or output cap. A failed diff, missing required object or
 invalid hunk yields `unknown` without rows or skip counts. The 30-second deadline
 takes precedence and yields `unknown` with reason `truncated`.
@@ -464,7 +467,8 @@ Except for `pr-context` and explicit `at` paths, disk queries use tracked files.
 out, not a promise that the tree is clean. With `--rev COMMIT` they are the files
 of that commit, read from git's objects, and the work tree is neither read nor
 written. Left out are symlinks, files over 8 MiB, files whose text or name is not
-UTF-8, and Python files with more than 383 indent widths.
+UTF-8, Python files with more than 383 indent widths, and files nested deeper
+than 65,535 syntax nodes.
 
 On `symbol-not-found`, `callers` and `callees` also write to stderr. The first
 line gives the number of calls found by that name, a lower bound. If there are

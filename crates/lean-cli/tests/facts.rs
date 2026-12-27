@@ -531,6 +531,82 @@ fn qualified_absence_reports_skipped_paths() {
     }
 }
 
+/// A file that is nested too deep holds calls and definitions that no answer has. Every answer that
+/// had to read it says so, also one that has no `skipped` otherwise.
+#[test]
+fn a_file_nested_too_deep_is_counted() {
+    let d = Dir::repo("nested");
+    d.write("near.js", "function near() { target(); }\n");
+    d.write("target.js", "function target() { inner(); }\n");
+    let base = d.commit();
+    let deep = |links| {
+        let chain = ".b(1)".repeat(links);
+        format!("function deep() {{ x.target(1){chain}; }}\nfunction inner() {{}}\n")
+    };
+    let counted = |v: &Value| v["skipped"]["nesting"].clone();
+    // The file is read as long as a query can follow it, and nothing is added to the answer.
+    d.write("deep.js", deep(32_000));
+    d.commit();
+    let v = known(&d.0, &["callers", "target"]);
+    assert_eq!(v["symbols"].as_array().unwrap().len(), 2, "{v}");
+    assert!(v.get("skipped").is_none(), "{v}");
+    let v = known(&d.0, &["callers", "target", "--calls"]);
+    assert_eq!(v["skipped"].as_object().unwrap().len(), 5, "{v}");
+
+    d.write("deep.js", deep(33_000));
+    let chain = ".b(1)".repeat(33_000);
+    d.write("macro.rs", format!("fn held() {{ m!(x{chain}); }}\n"));
+    d.write("notes.txt", "text\n");
+    let indents: String = (0..400).map(|i| format!("{}x\n", " ".repeat(i))).collect();
+    d.write("deep.py", indents);
+    d.commit();
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        let ask = |args: &[&str]| json(&alean(&d.0, &[args, rev].concat()));
+        for (args, found) in [
+            (&["callers", "target"][..], "near"),
+            (&["callers", "target", "--calls"], "near"),
+            (&["callers", "target", "--in", "target.js"], "near"),
+        ] {
+            let v = ask(args);
+            assert_eq!(v["symbols"].as_array().unwrap().len(), 1, "{v}");
+            assert_eq!(v["symbols"][0]["name"], found);
+            assert_eq!(
+                v["skipped"],
+                serde_json::json!({
+                    "unsupported_kind": 0, "unsupported_language": 1, "size": 0,
+                    "encoding": 0, "python_indentation": 1, "nesting": 1
+                }),
+                "{args:?}"
+            );
+        }
+        // `inner` is defined in the deep file only.
+        let v = ask(&["callees", "target"]);
+        assert_eq!((&v["status"], counted(&v)), (&"known".into(), 1.into()));
+        for args in [["callers", "deep"], ["callees", "deep"]] {
+            let v = ask(&args);
+            assert_eq!(v["reason"], "symbol-not-found");
+            assert_eq!(counted(&v), 1, "{v}");
+        }
+        let v = ask(&["at", "deep.js:1"]);
+        assert_eq!(v["reason"], "file-not-read");
+        assert_eq!(counted(&v), 1, "{v}");
+        for (lines, unread) in [(&[][..], 2), (&["--changed-lines"], 1)] {
+            let v = ask(&[&["pr-context", base.as_str()], lines].concat());
+            assert_eq!(v["status"], "known", "{v}");
+            assert_eq!(counted(&v), unread, "{v}");
+            assert_eq!(v["skipped"]["python_indentation"], 1, "{v}");
+        }
+        // Deep in a macro only: the definitions are complete, the calls are not.
+        let v = ask(&["at", "macro.rs:1"]);
+        assert_eq!(v["symbols"][0]["name"], "held", "{v}");
+        let v = ask(&["callees", "held", "--in", "macro.rs"]);
+        assert_eq!((&v["defs"], counted(&v)), (&1.into(), 1.into()));
+        // The deep file does not hold the name, so it is not parsed.
+        let v = ask(&["callers", "near"]);
+        assert!(v.get("skipped").is_none(), "{v}");
+    }
+}
+
 #[test]
 fn the_files_on_disk() {
     let d = Dir::repo("disk");

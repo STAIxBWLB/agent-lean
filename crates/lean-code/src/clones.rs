@@ -1,6 +1,6 @@
 //! Named function bodies, normalized by syntax, and review candidates across files.
 
-use super::{Lang, late, parse, too_many_indents};
+use super::{Lang, Unread, late, parse, shallow, too_many_indents};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::time::Instant;
@@ -94,6 +94,10 @@ impl Detector {
         let mut parser = Parser::new();
         parser.set_language(language).expect("a supported grammar");
         let tree = parse(&mut parser, src, until).ok_or("truncated")?;
+        shallow(&tree, until).map_err(|e| match e {
+            Unread::Nesting => "nesting-limit",
+            _ => "truncated",
+        })?;
         let mut cursor = QueryCursor::new();
         let mut check = |_: &QueryCursorState| late(until);
         let mut matches = cursor.matches_with_options(
