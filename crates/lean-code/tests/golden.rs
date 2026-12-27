@@ -8,7 +8,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use lean_code::{FILE_SCOPE, File, Lang};
+use lean_code::{FILE_SCOPE, File, Lang, Unread};
 
 fn read(lang: Lang, src: &str, with_calls: bool) -> File {
     let until = Instant::now() + Duration::from_secs(60);
@@ -200,7 +200,8 @@ fn deep_nesting_ends_in_time() {
     // The parser itself is slower than linear on far deeper text: the deadline stops it.
     let start = Instant::now();
     let until = start + Duration::from_millis(200);
-    assert!(lean_code::read(Lang::Ts, &nest(1_000_000), true, until).is_none());
+    let end = lean_code::read(Lang::Ts, &nest(1_000_000), true, until);
+    assert_eq!(end.err(), Some(Unread::Late));
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
@@ -221,7 +222,8 @@ fn python_with_more_indents_than_the_grammar_holds_is_not_read() {
         let file = nested(383, strings, " ").expect("as many as it holds");
         assert!(file.defs.iter().any(|d| d.name == "h"), "{strings}");
         for (levels, space) in [(384, " "), (511, " "), (600, "\t"), (512, "\\\n ")] {
-            assert!(nested(levels, strings, space).is_none(), "{levels}");
+            let refused = nested(levels, strings, space).err();
+            assert_eq!(refused, Some(Unread::Indents), "{levels}");
         }
     }
 }
@@ -633,7 +635,7 @@ fn many_small_macros_end_in_time() {
     let full = start.elapsed();
     let start = Instant::now();
     let end = lean_code::read(Lang::Rust, &src, true, start + full / 2);
-    assert!(end.is_none());
+    assert_eq!(end.err(), Some(Unread::Late));
     assert!(
         start.elapsed() < full * 4 / 5,
         "{:?} {full:?}",
@@ -701,11 +703,57 @@ fn a_long_chain_or_nest_of_calls_ends_in_time() {
             (f.calls.len(), callbacks)
         });
         let callbacks = if link.contains(" g()") { LINKS } else { 0 };
-        if found != Some((wanted, callbacks)) {
-            wrong.push(format!("{lang:?} {open}{link} {found:?}"));
+        if found != Ok((wanted, callbacks)) {
+            let took = start.elapsed();
+            wrong.push(format!("{lang:?} {open}{link} {found:?} in {took:?}"));
         }
     }
-    assert!(wrong.is_empty(), "late or incomplete: {wrong:?}");
+    assert!(wrong.is_empty(), "late or a wrong count: {wrong:?}");
+}
+
+/// The query cursor loses what starts deeper than 16 bits can count. The root is at depth 0, and
+/// the grammars give a chain two levels for each link, or three with type arguments.
+#[test]
+fn a_tree_deeper_than_a_query_can_follow_is_not_read() {
+    let read = |lang, src: &str, calls| {
+        lean_code::read(lang, src, calls, Instant::now() + Duration::from_secs(60))
+    };
+    let deep = Some(Unread::Nesting);
+    for (lang, before, link, after, most) in [
+        (Lang::Js, "", ".b(1)", ";\n", 32_765),
+        (Lang::Python, "", ".b(1)", "\n", 32_765),
+        (Lang::Go, "package p\nfunc f() { ", ".b(1)", " }\n", 32_764),
+        (Lang::Rust, "fn f() { ", ".b::<T>(1)", "; }\n", 21_843),
+        // What a macro holds is a tree of its own.
+        (Lang::Rust, "fn f() { m!(", ".b(1)", "); }\n", 32_764),
+    ] {
+        let chain = |links| format!("{before}x.target(1){}{after}", link.repeat(links));
+        let file = read(lang, &chain(most), true).expect("within the depth");
+        assert_eq!(
+            file.calls.len(),
+            most + 1 + usize::from(before.contains("m!")),
+            "{lang:?}"
+        );
+        assert!(file.calls.iter().any(|c| c.name == "target"), "{lang:?}");
+        assert_eq!(
+            read(lang, &chain(most + 1), true).err(),
+            deep,
+            "{lang:?} {link}"
+        );
+    }
+    // Definitions are lost in the same way.
+    let nest = |n| {
+        format!(
+            "{}function deep() {{}}{}",
+            "x(function g() {".repeat(n),
+            "})".repeat(n)
+        )
+    };
+    let defs = read(Lang::Js, &nest(13_000), false)
+        .expect("within the depth")
+        .defs;
+    assert_eq!(defs.len(), 13_001);
+    assert_eq!(read(Lang::Js, &nest(14_000), false).err(), deep);
 }
 
 /// The engine differs in some of these: to it a name that an inner function binds is bound in the

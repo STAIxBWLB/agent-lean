@@ -224,6 +224,9 @@ fn first_error_follows_path_order() {
     assert_eq!(reason(), "python-indent-limit");
     fs::rename(d.0.join("test/a.py"), d.0.join("test/c.py")).unwrap();
     assert_eq!(reason(), "cannot read source");
+    let chain = ".b(1)".repeat(33_000);
+    fs::write(d.0.join("test/a.js"), format!("x(1){chain};\n")).unwrap();
+    assert_eq!(reason(), "nesting-limit");
 }
 
 #[test]

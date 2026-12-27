@@ -1369,24 +1369,65 @@ pub fn too_many_indents(src: &str) -> bool {
     widths.len() > (1024 - 2 - 255) / 2
 }
 
-/// Read one file, its calls only when asked. Syntax errors leave holes, never a failure; `None`
-/// means the file was not read to its end by `until`, or, before that, that it is Python with more
-/// than 383 different indents, which the grammar cannot hold. Sorting the rows is not cut short: it
-/// ran up to half a second past `until` on 8 MiB of nothing but calls. Not found, as by the engine:
-/// a call under tens of thousands of nested expressions.
-pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<File> {
+/// Why a file was not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// Not to its end by the deadline.
+    Late,
+    /// Python with more than 383 different indents, which the grammar cannot hold.
+    Indents,
+    /// A tree deeper than `MAX_DEPTH`.
+    Nesting,
+}
+
+/// The deepest tree a query is right about: its cursor keeps the depth where a match starts in 16
+/// bits. Below that, matches are lost without a word, and the time grows out of proportion.
+// ponytail: goes when tree-sitter (0.27.2) keeps `start_depth` in as many bits as `depth`.
+const MAX_DEPTH: usize = u16::MAX as usize;
+
+/// Refuse a tree that a query would not be right about.
+fn shallow(tree: &Tree, until: Instant) -> Result<(), Unread> {
+    // Each level has a node of its own, so only a big tree has to be walked.
+    if tree.root_node().descendant_count() <= MAX_DEPTH {
+        return Ok(());
+    }
+    // Counted here, since the cursor's own `depth` looks at every level again.
+    let (mut walk, mut depth) = (tree.walk(), 0);
+    loop {
+        if late(until).is_break() {
+            return Err(Unread::Late);
+        }
+        if walk.goto_first_child() {
+            depth += 1;
+            if depth > MAX_DEPTH {
+                return Err(Unread::Nesting);
+            }
+            continue;
+        }
+        while !walk.goto_next_sibling() {
+            if !walk.goto_parent() {
+                return Ok(());
+            }
+            depth -= 1;
+        }
+    }
+}
+
+/// Read one file, its calls only when asked. Syntax errors leave holes, never a failure. Sorting
+/// the rows is not cut short: it ran up to half a second past `until` on 8 MiB of nothing but calls.
+pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<File, Unread> {
     if lang == Lang::Python && too_many_indents(src) {
-        return None;
+        return Err(Unread::Indents);
     }
     let (language, query) = lang.compiled(with_calls);
     let mut parser = Parser::new();
     parser.set_language(language).expect("a supported grammar");
-    let mut file = parse(&mut parser, src, until)?;
+    let mut file = parse(&mut parser, src, until).ok_or(Unread::Late)?;
     if lang == Lang::Js
         && file.root_node().has_error()
         && let Some(named) = this_as_a_name(src)
     {
-        file = parse(&mut parser, &named, until)?;
+        file = parse(&mut parser, &named, until).ok_or(Unread::Late)?;
     }
     let names = query.capture_names();
     // (start of the name, definition)
@@ -1407,14 +1448,14 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
     }];
     while let Some(piece) = todo.pop() {
         if late(until).is_break() {
-            return None;
+            return Err(Unread::Late);
         }
         let held = &src[piece.at.clone()];
         if piece.depth > 0 && piece.call.is_none() && !held.contains(['(', '!']) {
             continue; // no call in it
         }
         let text = match piece.depth {
-            1..=DEPTH => as_code(&mut parser, held, piece.held, until)?,
+            1..=DEPTH => as_code(&mut parser, held, piece.held, until).ok_or(Unread::Late)?,
             _ => None,
         };
         for part in text.iter().flat_map(|text| &text.rest) {
@@ -1433,12 +1474,16 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 // With other `$` or `#` in it, it is no more than the pattern of some code.
                 if let Some(call) = &piece.call
                     && let Some(plain) = plain_paths(held)
-                    && (plain == held || as_code(&mut parser, &plain, Held::Code, until)?.is_none())
+                    && (plain == held
+                        || as_code(&mut parser, &plain, Held::Code, until)
+                            .ok_or(Unread::Late)?
+                            .is_none())
                 {
                     called.push(call.clone());
                 }
                 let (found, todo) = (&mut called, &mut todo);
-                token_calls(&mut parser, src, &piece, &rules, until, found, todo)?;
+                token_calls(&mut parser, src, &piece, &rules, until, found, todo)
+                    .ok_or(Unread::Late)?;
                 continue;
             }
         };
@@ -1452,6 +1497,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         {
             called.push(call.clone());
         }
+        shallow(tree, until)?;
         let mut owners = Owners(Vec::new());
         let mut check = |_: &QueryCursorState| late(until);
         let mut matches = cursor.matches_with_options(
@@ -1521,7 +1567,9 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
                 let head = object.unwrap_or(n);
                 let bindings = match &mut bindings {
                     Some(known) => known,
-                    none => none.insert(Bindings::of(tree.root_node(), src, until)?),
+                    none => {
+                        none.insert(Bindings::of(tree.root_node(), src, until).ok_or(Unread::Late)?)
+                    }
                 };
                 if !bindings.outside(&src[head.byte_range()], object.is_some(), n.start_byte()) {
                     continue;
@@ -1580,7 +1628,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
         }
     }
     if late(until).is_break() {
-        return None; // the last query was cut short
+        return Err(Unread::Late); // the last query was cut short
     }
     defs.sort_by_key(|(at, d)| (*at, rank(d.kind)));
     defs.dedup_by_key(|(at, _)| *at);
@@ -1626,5 +1674,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Option<F
             }
         })
         .collect();
-    (Instant::now() < until).then_some(File { defs, calls })
+    if late(until).is_break() {
+        return Err(Unread::Late);
+    }
+    Ok(File { defs, calls })
 }
