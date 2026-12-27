@@ -740,6 +740,13 @@ fn a_tree_deeper_than_a_query_can_follow_is_not_read() {
             deep,
             "{lang:?} {link}"
         );
+        // No definition is read from a macro, so without calls such a file is complete.
+        let defs = read(lang, &chain(most + 1), false);
+        if before.contains("m!") {
+            assert_eq!(defs.expect("no tree of the macro").defs.len(), 1);
+        } else {
+            assert_eq!(defs.err(), deep, "{lang:?} {link}");
+        }
     }
     // Definitions are lost in the same way.
     let nest = |n| {

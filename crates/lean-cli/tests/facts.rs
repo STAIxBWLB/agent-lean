@@ -554,6 +554,8 @@ fn a_file_nested_too_deep_is_counted() {
     assert_eq!(v["skipped"].as_object().unwrap().len(), 5, "{v}");
 
     d.write("deep.js", deep(33_000));
+    let chain = ".b(1)".repeat(33_000);
+    d.write("macro.rs", format!("fn held() {{ m!(x{chain}); }}\n"));
     d.write("notes.txt", "text\n");
     let indents: String = (0..400).map(|i| format!("{}x\n", " ".repeat(i))).collect();
     d.write("deep.py", indents);
@@ -588,12 +590,17 @@ fn a_file_nested_too_deep_is_counted() {
         let v = ask(&["at", "deep.js:1"]);
         assert_eq!(v["reason"], "file-not-read");
         assert_eq!(counted(&v), 1, "{v}");
-        for lines in [&[][..], &["--changed-lines"]] {
+        for (lines, unread) in [(&[][..], 2), (&["--changed-lines"], 1)] {
             let v = ask(&[&["pr-context", base.as_str()], lines].concat());
             assert_eq!(v["status"], "known", "{v}");
-            assert_eq!(counted(&v), 1, "{v}");
+            assert_eq!(counted(&v), unread, "{v}");
             assert_eq!(v["skipped"]["python_indentation"], 1, "{v}");
         }
+        // Deep in a macro only: the definitions are complete, the calls are not.
+        let v = ask(&["at", "macro.rs:1"]);
+        assert_eq!(v["symbols"][0]["name"], "held", "{v}");
+        let v = ask(&["callees", "held", "--in", "macro.rs"]);
+        assert_eq!((&v["defs"], counted(&v)), (&1.into(), 1.into()));
         // The deep file does not hold the name, so it is not parsed.
         let v = ask(&["callers", "near"]);
         assert!(v.get("skipped").is_none(), "{v}");

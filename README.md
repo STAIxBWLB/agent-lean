@@ -397,8 +397,9 @@ imports or distinguish overloads by signature.
 These queries report `skipped` counts even on `symbol-not-found`. A zero
 match is `unknown`. Check the counts for unread files before interpreting
 an absence. A bare name without `--in` omits `owner`,
-`definitions` and, without `--calls`, `skipped`. A bounded caller result can still include
-`total` and `has_more`.
+`definitions` and, without `--calls`, `skipped`, unless a file was nested too
+deep to read: then `skipped.nesting` is there. A bounded caller result can still
+include `total` and `has_more`.
 
 For line-level review, run `alean facts pr-context BASE --changed-lines`.
 Both this and plain `pr-context` compare the merge base of BASE and HEAD

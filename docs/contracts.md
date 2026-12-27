@@ -182,8 +182,9 @@ non-regular files, invalid UTF-8 paths or content, files over 8 MiB,
 Python files with more than 383 indent widths and files nested deeper than
 65,535 syntax nodes. The parser's query would lose calls and definitions in the
 last without a word. An answer that leaves such a file out has `skipped.nesting`,
-so a consumer that knows only the other five keys rejects it. The deadline is
-30 seconds.
+so a consumer that knows only the other five keys rejects it. Where only the
+body of a Rust macro is that deep, the calls are missing and the definitions are
+not, so `at` and `--changed-lines` read the file. The deadline is 30 seconds.
 Unknown answers omit rows. Reasons are `not-a-git-work-tree`,
 `git-failed: <detail>` (including missing Git, revisions, objects or a failed
 diff), `file-not-read`, `file-unreadable: <path>: <detail>`,

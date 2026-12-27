@@ -224,9 +224,18 @@ fn first_error_follows_path_order() {
     assert_eq!(reason(), "python-indent-limit");
     fs::rename(d.0.join("test/a.py"), d.0.join("test/c.py")).unwrap();
     assert_eq!(reason(), "cannot read source");
+}
+
+#[test]
+fn a_file_nested_too_deep_ends_the_scan() {
+    let d = Dir::new("nested");
     let chain = ".b(1)".repeat(33_000);
     fs::write(d.0.join("test/a.js"), format!("x(1){chain};\n")).unwrap();
-    assert_eq!(reason(), "nesting-limit");
+    let out = d.run(&["clones", "test", "--json"], 3);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "unknown");
+    assert_eq!(v["reason"], "nesting-limit");
+    assert!(v.get("groups").is_none(), "{v}");
 }
 
 #[test]
