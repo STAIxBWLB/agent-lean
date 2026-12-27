@@ -405,6 +405,13 @@ its own PID namespace number. It keeps directories from other namespaces and
 those without a number, including ones from older versions. Cleanup waits at
 most 1 second and ignores failures. A cached report removes nothing.
 
+On Linux this check holds only within one running kernel. Hosts or virtual
+machines can have the same PID namespace number, and the number outside
+containers is the same on every host. If they share a temporary directory, a run
+on one can remove the directory of a live run on another, which then loses its
+report. Sharing it between hosts is not supported for `--quality`: set `TMPDIR`
+to a directory that is local to each host.
+
 Unknown quality carries one of these reasons.
 
 - `not-computed`, `engine-missing` or `acks-unreadable: <detail>`
