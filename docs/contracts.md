@@ -138,7 +138,8 @@ The JSON carries the same hints right after `reason`: `similar`,
 `similar_complete` and `calls_by_name`. Names in `similar` have their raw
 spelling, while stderr quotes them. Without `similar_complete`, an absent
 `similar` means that the search found no close name or that none was made, for
-the reasons above. Other answers have none of the three fields, including a
+the reasons above. The search leaves out files that cannot be read and does not
+count them: `skipped` is about the lookup of the exact name. Other answers have none of the three fields, including a
 miss of `at` and an answer that ends as `truncated`. The wording on stderr is
 for people and is outside the JSON contract. The exit status is 3.
 
