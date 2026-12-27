@@ -749,11 +749,11 @@ fn a_tree_deeper_than_a_query_can_follow_is_not_read() {
             "})".repeat(n)
         )
     };
-    let defs = read(Lang::Js, &nest(13_000), false)
+    let defs = read(Lang::Js, &nest(13_106), false)
         .expect("within the depth")
         .defs;
-    assert_eq!(defs.len(), 13_001);
-    assert_eq!(read(Lang::Js, &nest(14_000), false).err(), deep);
+    assert_eq!(defs.len(), 13_107);
+    assert_eq!(read(Lang::Js, &nest(13_107), false).err(), deep);
 }
 
 /// The engine differs in some of these: to it a name that an inner function binds is bound in the

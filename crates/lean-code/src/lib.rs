@@ -1381,27 +1381,25 @@ pub enum Unread {
 }
 
 /// The deepest tree a query is right about: its cursor keeps the depth where a match starts in 16
-/// bits. Below that, matches are lost without a word, and the time grows out of proportion.
+/// bits. Deeper down, matches are lost without a word, and the time grows out of proportion.
 // ponytail: goes when tree-sitter (0.27.2) keeps `start_depth` in as many bits as `depth`.
 const MAX_DEPTH: usize = u16::MAX as usize;
 
 /// Refuse a tree that a query would not be right about.
 fn shallow(tree: &Tree, until: Instant) -> Result<(), Unread> {
-    // Each level has a node of its own, so only a big tree has to be walked.
-    if tree.root_node().descendant_count() <= MAX_DEPTH {
-        return Ok(());
-    }
     // Counted here, since the cursor's own `depth` looks at every level again.
     let (mut walk, mut depth) = (tree.walk(), 0);
     loop {
         if late(until).is_break() {
             return Err(Unread::Late);
         }
-        if walk.goto_first_child() {
+        if depth > MAX_DEPTH {
+            return Err(Unread::Nesting);
+        }
+        // Each level has a node of its own, and the count includes the node itself: with too few
+        // nodes under it, nothing there is too deep.
+        if depth + walk.node().descendant_count() > MAX_DEPTH + 1 && walk.goto_first_child() {
             depth += 1;
-            if depth > MAX_DEPTH {
-                return Err(Unread::Nesting);
-            }
             continue;
         }
         while !walk.goto_next_sibling() {
