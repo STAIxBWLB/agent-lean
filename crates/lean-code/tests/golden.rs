@@ -117,6 +117,21 @@ fn shell_recovers_after_errors_and_handles_truncated_input() {
 }
 
 #[test]
+fn shell_handles_mixed_utf8_and_cut_here_documents() {
+    let alphabet: Vec<_> = "한글🙂abc_<>$(){}[]#|&'\"=;\n ".chars().collect();
+    let mut state = 147u32;
+    for size in 0..128 {
+        let mut text = String::from("cat <<END\n");
+        for _ in 0..size {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            text.push(alphabet[state as usize % alphabet.len()]);
+        }
+        read(Lang::Shell, &text, true);
+        read(Lang::Shell, text.trim_start_matches("cat <<END\n"), false);
+    }
+}
+
+#[test]
 fn shell_checks_nesting_before_querying_a_long_list() {
     let src = "ok && ".repeat(65_536) + "done_now";
     let until = Instant::now() + Duration::from_secs(30);

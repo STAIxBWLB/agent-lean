@@ -378,8 +378,18 @@ and its part is unknown), 2 usage error.
 ### `alean facts`
 
 Reads Rust, TypeScript, JavaScript, Python, Go and shell (`.sh` and `.bash`)
-without an engine or network. For Swift and other languages outside this
-set, use the optional engine with `alean rw . --callers=NAME`.
+without an engine or network. Installing ripwire leaves this set unchanged.
+
+| What you need | Command |
+|---|---|
+| Native definitions and calls in Rust, JS/JSX, TS/TSX, Python, Go or shell | `alean facts callers NAME --calls` |
+| Swift, C, C++, Objective-C, Java, Kotlin, C#, Ruby, PHP and other engine languages | `alean rw . --callers=NAME` or `alean rw . --callees=NAME` |
+| Reasons files are missing from the engine index | `alean rw . --skipped` |
+| Changed SQL tables, views and indexes | `alean delta HEAD^..HEAD --json` |
+
+The engine also reads configuration keys, Markdown headings and Protobuf
+declarations. A symbol in the map does not guarantee any call information.
+Use `alean rw --help` for the pinned engine's language list.
 
 `alean facts at <file>:<line>` names the definitions enclosing one
 line, outermost first. `callers <symbol>` and `callees <symbol>` list the direct
@@ -482,8 +492,8 @@ definitions of that name in its own language (TypeScript and JavaScript are one)
 `ambiguous` is false only when there is exactly one such definition and the call
 has no receiver (`f()`, not `x.f()`). `callees` gives a call without a receiver or
 on the object itself (`self.f()`, `this.f()`) to the definitions in the same file
-when there are any, and only those then count. An import under another name
-(`a as b`) is not followed.
+when there are any. An explicit named import may add an ambiguous match
+under its original name as described above.
 
 Only known answers to `callers`, `callees` and `pr-context --changed-lines`
 carry `floor = true`. Rows can be missing, so an empty list cannot prove absence.

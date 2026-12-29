@@ -204,6 +204,9 @@ substitutions. Quoted names, expansions, paths and strings passed to
 A builtin or external command can match a same-named shell function even
 where it is never loaded. The ambiguity flag cannot distinguish these.
 Scripts without an extension and other dialects such as `.zsh` are skipped.
+For Swift, C, Java and Ruby use `alean rw . --callers=NAME` and check
+`alean rw . --skipped`. The engine has its own index and contracts.
+Reading a Swift package manifest in `delta` does not enable Swift facts.
 
 The reader supports Rust, TypeScript, JavaScript, Python, Go and shell. It skips
 non-regular files, invalid UTF-8 paths or content, files over 8 MiB,
