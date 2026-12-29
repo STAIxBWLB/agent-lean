@@ -1441,7 +1441,7 @@ fn sql_compares_declarations_without_leaking_statement_text() {
             ("unsupported.sql", b"CREATE VIEW v AS SELECT 1;"),
         ],
     );
-    write(&d.0, "up.sql", b"-- DROP TABLE hidden;\nCREATE TABLE jobs(id TEXT DEFAULT 'private; value');\nDROP VIEW v;\nCREATE UNIQUE INDEX ids ON jobs(id);");
+    write(&d.0, "up.sql", b"-- DROP TABLE hidden;\nCREATE TABLE jobs(id TEXT DEFAULT 'sql_fixture_literal; value');\nDROP VIEW v;\nCREATE UNIQUE INDEX ids ON jobs(id);");
     write(
         &d.0,
         "unsupported.sql",
@@ -1449,7 +1449,7 @@ fn sql_compares_declarations_without_leaking_statement_text() {
     );
     let check = |out: Output| {
         assert!(out.status.success(), "{out:?}");
-        assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("sql_fixture_literal"));
         let v = json(&out);
         let sql = &v["sql"];
         assert_eq!(
@@ -1478,6 +1478,7 @@ fn sql_compares_declarations_without_leaking_statement_text() {
     let range = format!("{base}..{head}");
     check(alean(&d.0, &["delta", &range, "--json"]));
     let table = String::from_utf8(alean(&d.0, &["delta", &range]).stdout).unwrap();
+    assert!(!table.contains("sql_fixture_literal"));
     assert!(table.contains("SQL added create index ids in up.sql:4"));
     assert!(table.contains("SQL not read unsupported.sql (unsupported-sql)"));
 }
