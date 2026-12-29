@@ -410,6 +410,24 @@ fn json(out: &Output) -> serde_json::Value {
 }
 
 #[test]
+fn a_dynamic_swift_manifest_is_unread() {
+    let (d, base) = one_commit("dynamic-swift", &[("readme", b"docs")]);
+    write(
+        &d.0,
+        "app/Package.swift",
+        b"let package = Package(name: \"App\", dependencies: findPackages())",
+    );
+    let head = commit_all(&d.0, "add manifest");
+    let out = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);
+    assert_eq!(
+        json(&out)["dependencies"]["unread"],
+        serde_json::json!([
+            {"path":"app/Package.swift", "reason":"unsupported-manifest"}
+        ])
+    );
+}
+
+#[test]
 fn a_replace_ref_does_not_move_the_range() {
     let (d, first) = one_commit("replace", &[("a.rs", b"fn a() {}\n")]);
     write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");

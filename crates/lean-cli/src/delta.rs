@@ -95,6 +95,15 @@ fn quality_line(q: &Quality) -> String {
                 report.minor,
                 if *cached { ", cached" } else { "" }
             );
+            for (check, languages) in [
+                ("defect-shape", &report.unscanned_langs),
+                ("api-surface", &report.api_unread),
+                ("coupling", &report.coupling_unread_for_lang),
+            ] {
+                if !languages.is_empty() {
+                    out.push_str(&format!("  {check} unscanned: {}\n", languages.join(", ")));
+                }
+            }
             for r in &report.rows {
                 let at = match (&r.path, r.line) {
                     (Some(p), Some(l)) => format!(" {p}:{l}"),
@@ -265,4 +274,28 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         Status::Known => ExitCode::SUCCESS,
         Status::Unknown => ExitCode::from(3),
     }
+}
+
+#[test]
+fn quality_line_names_the_languages_each_check_missed() {
+    let line = |attrs: &str| {
+        let xml = format!(
+            r#"<quality-delta schema="ripwire.quality-delta/v1" base_ref="a" target_ref="b"
+                regressions="0" gating="0" minor="0" {attrs}/>"#
+        );
+        quality_line(&Quality::Known {
+            status: "known",
+            cached: true,
+            report: lean_engine::quality::parse_report(xml.as_bytes(), "a", "b", "e").unwrap(),
+        })
+    };
+    let summary = "quality: 0 regressions (0 gating, 0 minor), cached\n";
+    assert_eq!(line(""), summary);
+    let attrs = r#"unscanned_langs="js,rs" api-unread="proto" coupling_unread_for_lang="go""#;
+    assert_eq!(
+        line(attrs),
+        format!(
+            "{summary}  defect-shape unscanned: js, rs\n  api-surface unscanned: proto\n  coupling unscanned: go\n"
+        )
+    );
 }

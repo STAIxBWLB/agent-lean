@@ -360,6 +360,9 @@ to `not-computed`. All file paths are repository-relative.
 | `quality.regressions` | Quality known | Number of regressions |
 | `quality.gating` | Quality known | Number marked as gating by the engine |
 | `quality.minor` | Quality known | Number with minor severity |
+| `quality.unscanned_langs` | When reported | Language codes outside defect-shape, or `["unknown"]` when unavailable |
+| `quality.api_unread` | When reported | Language codes outside api-surface |
+| `quality.coupling_unread_for_lang` | When reported | Language codes whose imports the coupling check could not read |
 | `quality.rows` | Quality known | Array of regressions |
 | `quality.rows[].kind` | Each regression | Engine finding kind |
 | `quality.rows[].symbol` | Each regression | Symbol or member list as a string |
@@ -372,7 +375,7 @@ to `not-computed`. All file paths are repository-relative.
 
 Both unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
 8 MiB per blob) and `binary` (NUL in the first 8,000 bytes). Dependency
-extraction supports `Cargo.toml`, `package.json` and `pyproject.toml`.
+extraction supports `Cargo.toml`, `package.json` and `pyproject.toml`. Changes to `Package.swift` are listed as `unsupported-manifest`.
 With `--comments`, both revisions use the Rust comment rules of `debt`.
 Coverage includes readable fallback markers before pairing, even when
 their texts cancel. Check `markers.unread` separately. An unknown result
@@ -397,6 +400,9 @@ it left out (`coupling_changes`, `coupling_cycles_folded`), and those counts
 are not carried over. Its report-only sections (improvements, functions with similar
 names, assertion grades of tests, dependency changes) are not carried over
 either.
+
+These language arrays preserve the order reported by the engine, including
+on a cache hit. An absent field does not establish full coverage.
 
 A known report can still lack rows of one kind where the engine has a limit
 that it does not treat as a partial answer: `defect-shape` reads only C, C++,
@@ -485,6 +491,7 @@ means `unknown` or a write failure. Without
 | `floor` | Known | `true`. Findings are lower bounds |
 | `files` | Known | Source files analyzed |
 | `skipped` | Known | Files skipped by the rules below |
+| `unsupported_language` | Known JSON | Reached files outside the recognized extensions, including documents and data |
 | `total_loc` | Known | Sum of inclusive function spans, including short functions and overlaps |
 | `dup_loc` | Known | Lines in matched spans, excluding one longest member per cluster |
 | `dup_pct` | Known | Duplicated percentage of `total_loc` rounded to one decimal, zero if empty |
@@ -533,8 +540,10 @@ repository is the one around the directory: an inherited `GIT_DIR`,
 it cannot read a directory or an ignore file, the answer is `unknown`, never a
 walk.
 
-The scan uses the languages of `facts`. It ignores symlinks, other
-extensions and, below the scan directory, directories named `.git`,
+The scan uses the languages of `facts`. Other extensions count in
+`unsupported_language` separately from `skipped`. This count is absent from
+XML. For more languages try `alean rw DIR --clones`. The scan ignores
+symlinks and, below the scan directory, directories named `.git`,
 `.worktrees`, `target`, `node_modules`, `.venv` or `__pycache__`. It counts invalid UTF-8 file
 paths in `skipped`, as well as selected files that exceed 8 MiB, contain
 NUL or invalid UTF-8, or cease to be regular files.

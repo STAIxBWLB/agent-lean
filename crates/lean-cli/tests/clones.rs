@@ -329,7 +329,36 @@ fn files_skipped_by_rule_are_visible() {
     fs::write(test.join("node_modules/dep.js"), "function f() {}").unwrap();
     let report = d.json();
     assert_eq!(report["skipped"], 3);
+    assert_eq!(report["unsupported_language"], 0);
     assert_eq!(report["files"], 0);
+}
+
+#[test]
+fn unsupported_languages_count_only_files_reached_by_the_scan() {
+    let d = Dir::new("languages");
+    let test = d.0.join("test");
+    fs::write(test.join("build.sh"), "build() { :; }\n").unwrap();
+    let xml = d.run(&["test", "--clones"], 0).stdout;
+    let summary = || String::from_utf8(d.run(&["clones", "test"], 0).stdout).unwrap();
+    assert!(summary().ends_with("0 skipped\n"));
+
+    fs::write(test.join("job.swift"), "func run() {}\n").unwrap();
+    fs::write(test.join("README"), "notes\n").unwrap();
+    fs::create_dir(test.join("target")).unwrap();
+    fs::write(test.join("target/generated.swift"), "").unwrap();
+    symlink("job.swift", test.join("alias.swift")).unwrap();
+    let walked = d.json();
+    assert_eq!(walked["files"], 1);
+    assert_eq!(walked["skipped"], 0);
+    assert_eq!(walked["unsupported_language"], 2);
+    assert!(summary().ends_with("0 skipped, 2 outside supported languages\n"));
+    assert_eq!(d.run(&["test", "--clones"], 0).stdout, xml);
+
+    d.git("", &["init", "-q"]);
+    d.git("", &["add", "test"]);
+    fs::write(d.0.join(".gitignore"), "*.swift\n").unwrap();
+    fs::write(test.join("ignored.swift"), "").unwrap();
+    assert_eq!(d.clones("test", 0), walked);
 }
 
 #[test]
@@ -479,6 +508,7 @@ fn links_submodules_missing_files_and_fixed_names_are_not_read() {
     let report = d.clones(".", 0);
     assert_eq!(members(&report), ["a.ts", "b.ts"]);
     assert_eq!(report["skipped"], 0);
+    assert_eq!(report["unsupported_language"], 0);
     // Named, a submodule is a work tree of its own.
     assert_eq!(d.clones("sub", 0)["files"], 1);
 }

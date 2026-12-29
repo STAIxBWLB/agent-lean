@@ -250,7 +250,7 @@ fn engine_fields(root: &Path) {
     );
 
     let xml = br#"<quality-delta schema="ripwire.quality-delta/v1" base_ref="a" target_ref="b"
-        regressions="1" gating="0" minor="0"><r kind="size" sym="f" p="main.rs:4"/></quality-delta>"#;
+        regressions="1" gating="0" minor="0" unscanned_langs="rs,go" api-unread="proto" coupling_unread_for_lang="go"><r kind="size" sym="f" p="main.rs:4"/></quality-delta>"#;
     let quality = Quality::Known {
         status: "known",
         cached: true,

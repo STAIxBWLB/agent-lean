@@ -158,6 +158,10 @@ Git, ignored files are read too. Paths in the result are relative to that
 directory, with one-based lines. Use `--offset N` to skip groups. The default page and
 `--limit 0` show up to 80 groups. Totals cover the full scan.
 
+The JSON field `unsupported_language` counts files the scan reached outside
+the supported extensions, including documents. The table reports nonzero
+counts. For Swift and other languages, try `alean rw DIR --clones`.
+
 The detector reads named functions and methods in the same languages as
 `facts`. It ignores comments and spacing, normalizes identifiers and literals,
 and keeps operators and control flow. It also considers the structure inside
@@ -335,7 +339,7 @@ dependencies added and removed per manifest (`Cargo.toml`, `package.json`,
 `pyproject.toml`, where only `project.dependencies`, `project.optional-dependencies`
 and `dependency-groups` are read, so `tool.poetry` or `tool.uv` tables are not
 seen; a version change is not a new dependency; other known
-manifests and a manifest that does not parse are listed as `unread`), and
+manifests including `Package.swift` and a manifest that does not parse are listed as `unread`), and
 `ponytail:` markers added and removed, compared as a multiset of text per file,
 so a marker that only moved is neither. `--json` prints `lean.delta/v1`.
 
@@ -351,6 +355,9 @@ A report the engine marks as narrowed (kinds skipped, changed-files ingest, a
 memory stop, unread history, ack facts skipped) is `unknown` with
 `engine-partial: <why>` and is never cached. The cache is read without the
 engine; the engine is resolved only to compute.
+Check `quality.unscanned_langs` (defect-shape), `quality.api_unread` and
+`quality.coupling_unread_for_lang` for languages missed by individual checks.
+A known report with no rows does not prove those checks ran.
 A report is cached in `$XDG_CACHE_HOME/alean/delta` (or `~/.cache/alean/delta`),
 one file per key over base, head, the engine's sha256, the contract version and
 the content of `.ripwire_quality_acks` (or its absence); entries are checked

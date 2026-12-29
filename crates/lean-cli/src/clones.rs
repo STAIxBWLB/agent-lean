@@ -39,6 +39,7 @@ pub struct ClonesArgs {
 struct Scan {
     files: usize,
     skipped: usize,
+    unsupported_language: usize,
     report: Report,
 }
 
@@ -350,6 +351,8 @@ fn scan(root: &Path) -> Result<Scan, String> {
         };
         if let Some(lang) = Lang::of(name) {
             sources.push((name.to_owned(), lang));
+        } else {
+            scan.unsupported_language += 1;
         }
     }
     sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -446,7 +449,8 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
             "{}",
             json!({
                 "kind":KIND,"v":1,"status":"known","floor":true,"root":root,
-                "files":scan.files,"skipped":scan.skipped,"total_loc":r.total_loc,
+                "files":scan.files,"skipped":scan.skipped,
+                "unsupported_language":scan.unsupported_language,"total_loc":r.total_loc,
                 "dup_loc":r.dup_loc,"dup_pct":pct,"type2":exact,"type3":near,
                 "type3_candidates":r.type3_candidates,"type3_compared":r.type3_compared,
                 "type3_capped":r.type3_capped,"clone_groups":r.clusters,
@@ -520,7 +524,7 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
     if xml {
         writeln!(out, "</clones>")
     } else {
-        writeln!(
+        write!(
             out,
             "{} of {total} groups ({exact} exact, {near} near), {} of {} lines duplicated ({pct:.1}%), {} files, {} skipped",
             page.len(),
@@ -529,6 +533,14 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
             scan.files,
             scan.skipped
         )?;
+        if scan.unsupported_language > 0 {
+            write!(
+                out,
+                ", {} outside supported languages",
+                scan.unsupported_language
+            )?;
+        }
+        writeln!(out)?;
         if r.type3_capped {
             writeln!(
                 out,

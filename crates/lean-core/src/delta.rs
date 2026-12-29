@@ -1069,6 +1069,7 @@ fn base_name(path: &str) -> &str {
 /// Manifests that changed but are not read.
 fn unsupported_manifest(name: &str) -> bool {
     name == "go.mod"
+        || name == "Package.swift"
         || name == "Gemfile"
         || name == "pom.xml"
         || name.starts_with("build.gradle")

@@ -17,7 +17,7 @@ Use the narrowest command that answers:
 - `--calls` shows `skipped` even for known bare names and up to 20 call lines per row. For more (`calls_total`), use `--all`. Verify test paths and execution separately.
 - When `callees` joins several definitions of `<symbol>` (`defs` above 1), add `--in <file>` to ask about one file's. `omitted` lists called names with too many possible definitions; `--all` gives their rows.
 - `alean facts pr-context <base>` lists symbols in changed files since the merge base.
-- `alean clones DIR` finds repeated functions without an engine. Use `alean test --clones` for XML in a directory named `test`. Check `skipped`, `type3_capped` and `has_more` before interpreting a page.
+- `alean clones DIR` finds repeated functions without an engine. Use `alean test --clones` for XML in a directory named `test`. Check `unsupported_language`, `skipped`, `type3_capped` and `has_more`. For more languages, try `alean rw DIR --clones`.
 - `alean rw . --for="<question>"` gives a read-only code map when facts are not enough. It needs the optional engine.
 
 `floor` is a lower bound. Check the source before stating a fact. Unknown, empty, ambiguous, truncated or partial results alone cannot justify deleting code or merging behaviors.
