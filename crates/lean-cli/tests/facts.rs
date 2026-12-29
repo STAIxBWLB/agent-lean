@@ -1806,3 +1806,27 @@ fn python_stubs_add_definitions_and_can_make_calls_ambiguous() {
         );
     }
 }
+
+#[test]
+fn rust_imports_hint_at_original_names_for_plain_calls_only() {
+    let d = Dir::repo("rust-renames");
+    d.write("api.rs", "pub fn save() {}\npub fn load() {}\n");
+    d.write("other.py", "def save(): pass\n");
+    d.write("main.rs", "use crate::api::{save as write, load as read};\nfn run() { write(); read(); }\nfn ignore() { other.write(); other::read(); }\n");
+    let rev = d.commit();
+    for tree in [&[][..], &["--rev", &rev]] {
+        let query = |args: &[&str]| known(&d.0, &[args, tree].concat());
+        for name in ["save", "load"] {
+            let callers = query(&["callers", name, "--in", "api.rs", "--calls"]);
+            assert_eq!(rows(&callers), ["main.rs:2 fn run ?"]);
+            assert_eq!(callers["symbols"][0]["calls"][0]["line"], 2);
+        }
+        assert_eq!(
+            rows(&query(&["callees", "run"])),
+            ["api.rs:1 fn save ?", "api.rs:2 fn load ?"]
+        );
+        if tree.is_empty() {
+            d.write("main.rs", "");
+        }
+    }
+}

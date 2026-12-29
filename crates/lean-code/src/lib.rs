@@ -1575,18 +1575,36 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
                             .any(|t| t.kind() == "type");
                     }
                     "binding" => {
-                        if !type_only
-                            && !c
-                                .node
-                                .children(&mut c.node.walk())
-                                .any(|t| t.kind() == "type")
+                        let orig = if lang == Lang::Rust {
+                            // A macro's tokens can be parsed as their own source file.
+                            if piece.depth != 0
+                                || !tree.root_node().child_with_descendant(c.node).is_some_and(
+                                    |item| item.kind() == "use_declaration" && !item.has_error(),
+                                )
+                            {
+                                continue;
+                            }
+                            c.node.child_by_field_name("path").and_then(type_name)
+                        } else {
+                            if type_only
+                                || c.node
+                                    .children(&mut c.node.walk())
+                                    .any(|t| t.kind() == "type")
+                            {
+                                continue;
+                            }
+                            c.node.child_by_field_name("name")
+                        };
+                        if let Some(orig) = orig
                             && let Some(local) = c.node.child_by_field_name("alias")
-                            && let Some(orig) = c.node.child_by_field_name("name")
                             && !local.is_missing()
                             && !orig.is_missing()
                         {
                             let original = &src[orig.byte_range()];
                             let alias = &src[local.byte_range()];
+                            if lang == Lang::Rust && (alias == "_" || original == "_") {
+                                continue;
+                            }
                             if !alias.is_empty() && !original.is_empty() && alias != original {
                                 imports
                                     .entry(alias.to_owned())
