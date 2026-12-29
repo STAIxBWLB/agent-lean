@@ -10,3 +10,5 @@
 (assignment left: (identifier) @name right: (lambda)) @fn
 (assignment left: (identifier) @name) @var
 (assignment left: (pattern_list (identifier) @name)) @var
+(module (import_from_statement name: (aliased_import
+  name: (dotted_name . (identifier) .) alias: (identifier)) @binding))

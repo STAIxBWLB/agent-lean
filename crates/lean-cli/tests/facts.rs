@@ -1601,3 +1601,35 @@ fn file_usage_errors_name_the_reason() {
         }
     }
 }
+
+#[test]
+fn explicit_import_aliases_add_only_uncertain_plain_calls() {
+    let d = Dir::repo("named-alias");
+    d.write("lib.js", "export function taskJs() {}\n");
+    d.write("lib.py", "def taskPy(): pass\n");
+    d.write("run.ts", "import { taskJs as job } from './lib';\nfunction doTs() { job(); }\nfunction unrelated() { x.job(); }\n");
+    d.write("types.ts", "import type { taskJs as T } from './lib';\nimport { type taskJs as U } from './lib';\nfunction nope() { T(); U(); }\n");
+    d.write(
+        "run.js",
+        "import { taskJs as other } from './lib';\nfunction doJs() { other(); }\n",
+    );
+    d.write(
+        "run.py",
+        "from lib import taskPy as job\ndef doPy(): job()\ndef unrelated(): x.job()\n",
+    );
+    d.commit();
+    for (name, callers) in [("taskJs", &["doJs", "doTs"][..]), ("taskPy", &["doPy"][..])] {
+        let edges = known(&d.0, &["callers", name, "--calls", "--rev", "HEAD"]);
+        let rows = edges["symbols"].as_array().unwrap();
+        assert_eq!(rows.len(), callers.len(), "{edges}");
+        for (row, caller) in rows.iter().zip(callers) {
+            assert_eq!(row["name"], *caller);
+            assert_eq!(row["ambiguous"], true);
+            assert_eq!(row["calls"][0]["line"], 2);
+            let direct = known(&d.0, &["callees", caller]);
+            assert_eq!(direct["symbols"].as_array().unwrap().len(), 1, "{direct}");
+            assert_eq!(direct["symbols"][0]["name"], name);
+            assert_eq!(direct["symbols"][0]["ambiguous"], true);
+        }
+    }
+}

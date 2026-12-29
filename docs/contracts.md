@@ -75,6 +75,12 @@ definitions for calls without a receiver or on the object itself. If a
 called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
 
+For plain calls in JavaScript, TypeScript and Python the reader also tries
+the original name of an explicitly renamed top-level named import. Both
+the spelling in the call and that inferred name give ambiguous edges.
+This does not resolve module paths, shadowing, default or namespace imports,
+or re-exports. A miss still counts only written calls of that name.
+
 Rust trait method signatures count as methods even without a body. Signatures
 in extern blocks do not. A trait and its implementation can both contribute
 a definition. In JavaScript, TypeScript and TSX an object property with an

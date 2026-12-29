@@ -15,3 +15,6 @@
 ; it merges objects.
 ((lexical_declaration (variable_declarator name: (identifier) @name value: (call_expression function: (member_expression property: (property_identifier) @_extend) arguments: (arguments . (string . (string_fragment) @_of .) (object [(method_definition) (pair value: [(arrow_function) (function_expression)])])))) @cls) (#eq? @_extend "extend") (#eq? @_of @name))
 ((variable_declaration (variable_declarator name: (identifier) @name value: (call_expression function: (member_expression property: (property_identifier) @_extend) arguments: (arguments . (string . (string_fragment) @_of .) (object [(method_definition) (pair value: [(arrow_function) (function_expression)])])))) @cls) (#eq? @_extend "extend") (#eq? @_of @name))
+; Only named imports, never a default or namespace binding.
+(program (import_statement (import_clause (named_imports
+  (import_specifier name: (identifier) alias: (identifier)) @binding))) @statement)

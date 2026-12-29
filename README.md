@@ -405,8 +405,10 @@ as it does for `at`. This is the nearest enclosing type or module, or `null`
 at top level. Rust methods use the implementing type, including in
 `impl<T> Trait for Job<T>`. Go methods use the declared receiver type.
 Only one owner is matched. The reader recognizes explicit qualifiers and
-self calls. It cannot infer the type of an arbitrary variable, follow
-imports or distinguish overloads by signature.
+self calls. For a plain call through a top-level named import such as
+`import { save as put }` or `from db import save as put`, the lookup keeps
+`put` and can also find `save`. These edges are ambiguous. It cannot infer
+variable types, follow re-exports or distinguish overloads by signature.
 
 When `callers` or `callees` finds no definition, it returns `unknown` with
 `symbol-not-found` and `skipped` counts, even for a bare name. If
