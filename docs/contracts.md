@@ -182,7 +182,17 @@ required blob, malformed diff or timeout during that work yields `unknown`
 without `base`, even if Git found the merge base. Both modes keep a recorded
 `base` if the final deadline check fails.
 
-The reader supports Rust, TypeScript, JavaScript, Python and Go. It skips
+For shell, `.sh` and `.bash` share one language. Both `f() { ...; }` and
+`function f { ...; }` define functions. Top-level assignments whose names
+match `^[A-Z][A-Z0-9_]+$` are variables, including declared constants.
+A plain command word counts as a call, including in pipelines and command
+substitutions. Quoted names, expansions, paths and strings passed to
+`eval` or `trap` do not. The reader does not follow `source`, `.` or aliases.
+A builtin or external command can match a same-named shell function even
+where it is never loaded. The ambiguity flag cannot distinguish these.
+Scripts without an extension and other dialects such as `.zsh` are skipped.
+
+The reader supports Rust, TypeScript, JavaScript, Python, Go and shell. It skips
 non-regular files, invalid UTF-8 paths or content, files over 8 MiB,
 Python files with more than 383 indent widths and files nested deeper than
 65,535 syntax nodes. The parser's query would lose calls and definitions in the

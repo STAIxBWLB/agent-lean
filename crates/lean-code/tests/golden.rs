@@ -48,6 +48,7 @@ fn every_fixture_matches_its_list() {
         "javascript.js",
         "python.py",
         "go.go",
+        "shell.sh",
     ] {
         let src = std::fs::read_to_string(dir.join(name)).unwrap();
         let lang = Lang::of(name).unwrap();
@@ -88,12 +89,41 @@ fn the_extension_names_the_language() {
         ("b.jsx", Lang::Js),
         ("b.py", Lang::Python),
         ("b.go", Lang::Go),
+        ("b.sh", Lang::Shell),
+        ("b.bash", Lang::Shell),
     ] {
         assert_eq!(Lang::of(path), Some(lang), "{path}");
     }
-    for path in ["rs", "Makefile", "a.sh", "a.rs/b", "a.RS", "a."] {
+    for path in ["rs", "Makefile", "a.zsh", "a.swift", "a.rs/b", "a.RS", "a."] {
         assert_eq!(Lang::of(path), None, "{path}");
     }
+}
+
+#[test]
+fn shell_recovers_after_errors_and_handles_truncated_input() {
+    let broken = "before() { :; }\n)\nafter() { :; }\n";
+    let file = read(Lang::Shell, broken, true);
+    for expected in ["before", "after"] {
+        assert!(file.defs.iter().any(|d| d.name == expected));
+    }
+    for src in [
+        "cat <<",
+        "cat <<'END'\ntext",
+        "a() { echo $(b",
+        "한글=1\n$(¿",
+    ] {
+        read(Lang::Shell, src, true);
+    }
+}
+
+#[test]
+fn shell_checks_nesting_before_querying_a_long_list() {
+    let src = "ok && ".repeat(65_536) + "done_now";
+    let until = Instant::now() + Duration::from_secs(30);
+    assert_eq!(
+        lean_code::read(Lang::Shell, &src, true, until).err(),
+        Some(Unread::Nesting)
+    );
 }
 
 #[test]

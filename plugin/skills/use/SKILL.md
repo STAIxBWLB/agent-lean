@@ -7,6 +7,8 @@ Identify the requested behavior and one boundary that must survive. If the code 
 
 On `symbol-not-found`, check `skipped.unsupported_language`. If positive, an unread file may define the name. Try `alean rw . --callers=NAME` for more languages. Check `similar` and retry with a verified name. `similar_complete: false` means the suggestion search timed out. `calls_by_name` is a name-only floor. For calls without a definition, trace imports or inspect call sites.
 
+Use native facts for shell scripts ending in `.sh` or `.bash`. For Swift, try `alean rw . --callers=NAME`.
+
 Use the narrowest command that answers:
 
 - `alean facts at <file>:<line>` finds enclosing definitions.

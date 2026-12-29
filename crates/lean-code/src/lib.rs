@@ -20,6 +20,7 @@ pub enum Lang {
     Js,
     Python,
     Go,
+    Shell,
 }
 
 /// The kind and name of the row that stands for code outside every definition.
@@ -74,12 +75,13 @@ impl Lang {
             "js" | "mjs" | "cjs" | "jsx" => Lang::Js,
             "py" => Lang::Python,
             "go" => Lang::Go,
+            "sh" | "bash" => Lang::Shell,
             _ => return None,
         })
     }
 
     fn compiled(self, calls: bool) -> &'static (Language, Query) {
-        static TABLE: [OnceLock<(Language, Query)>; 12] = [const { OnceLock::new() }; 12];
+        static TABLE: [OnceLock<(Language, Query)>; 14] = [const { OnceLock::new() }; 14];
         TABLE[self as usize * 2 + usize::from(calls)].get_or_init(|| {
             let ecma = include_str!("../queries/ecma.scm");
             let ts = include_str!("../queries/typescript.scm");
@@ -108,6 +110,10 @@ impl Lang {
                 Lang::Go => (
                     tree_sitter_go::LANGUAGE.into(),
                     include_str!("../queries/go.scm").into(),
+                ),
+                Lang::Shell => (
+                    tree_sitter_bash::LANGUAGE.into(),
+                    include_str!("../queries/shell.scm").into(),
                 ),
             };
             let mut query = Query::new(&lang, &query).expect("the query fits its grammar");
@@ -1334,7 +1340,7 @@ fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
         (Lang::Rust, name) => matches!(name, "self" | "Self"),
         (Lang::Python, name) => matches!(name, "self" | "cls"),
         (Lang::Ts | Lang::Tsx | Lang::Js, name) => name == "this",
-        (Lang::Go, _) => false,
+        (Lang::Go | Lang::Shell, _) => false,
     }
 }
 

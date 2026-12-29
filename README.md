@@ -363,8 +363,11 @@ and its part is unknown), 2 usage error.
 
 ### `alean facts`
 
-Reads Rust, TypeScript, JavaScript, Python and Go itself; it needs no engine and
-no network. `alean facts at <file>:<line>` names the definitions enclosing one
+Reads Rust, TypeScript, JavaScript, Python, Go and shell (`.sh` and `.bash`)
+without an engine or network. For Swift and other languages outside this
+set, use the optional engine with `alean rw . --callers=NAME`.
+
+`alean facts at <file>:<line>` names the definitions enclosing one
 line, outermost first. `callers <symbol>` and `callees <symbol>` list the direct
 edges, sorted by path, line and name, with `defs` (definitions of that name).
 `pr-context <base>` lists every definition in each file changed since the merge
@@ -559,7 +562,7 @@ scripts/check.sh
 - [ripwire](https://github.com/redhat-et/ripwire) (Apache-2.0): the optional
   engine, and the model for which definitions and calls `alean facts` finds.
 - [tree-sitter](https://github.com/tree-sitter/tree-sitter) and its grammars for
-  Rust, TypeScript, JavaScript, Python and Go (all MIT): the parsers behind
+  Rust, TypeScript, JavaScript, Python, Go and shell (all MIT): the parsers behind
   `alean facts`.
 
 The specifications are STAIxBWLB/agent-lean#1, #8, #15, #24, #32 and #39.

@@ -294,6 +294,8 @@ fn supported_grammars_handle_named_functions_and_methods() {
         ("ts", "class A { NAME() { BODY } }", "ping(1);"),
         ("tsx", "const NAME = () => { BODY };", "ping(1);"),
         ("js", "function NAME() { BODY }", "ping(1);"),
+        ("sh", "NAME() { BODY }", "ping one two three; "),
+        ("bash", "function NAME { BODY }", "ping one two three; "),
     ] {
         let text = template.replace("BODY", &statement.repeat(12));
         let path = d.0.join(format!("test/code.{ext}"));
@@ -532,7 +534,8 @@ fn the_ignore_file_of_the_user_counts_and_no_other_setting() {
     d.copy("mine/c.ts");
     let rules = "*.mine.ts\n/mine/\n";
     let ran = d.0.join("ran");
-    program(&d.0.join("monitor.sh"), &format!(": > '{}'", ran.display()));
+    let monitor = d.0.join("monitor");
+    program(&monitor, &format!(": > '{}'", ran.display()));
     fs::create_dir_all(d.0.join("home/.config/git")).unwrap();
     fs::write(d.0.join("home/rules"), rules).unwrap();
     let files = |dir: &str, config: Option<&str>| {
@@ -555,7 +558,6 @@ fn the_ignore_file_of_the_user_counts_and_no_other_setting() {
         }
     };
     assert_eq!(files(".", None), Ok(3));
-    let monitor = d.0.join("monitor.sh");
     let config = format!(
         "[core]\n\texcludesFile = ~/rules\n\tfsmonitor = {}\n",
         monitor.display()
@@ -769,7 +771,7 @@ fn the_monitor_of_the_repository_is_not_started() {
     d.copy("a.ts");
     d.git("", &["add", "."]);
     let ran = d.0.join("ran");
-    let monitor = d.0.join("monitor.sh");
+    let monitor = d.0.join("monitor");
     // A builtin: only git is on PATH.
     program(&monitor, &format!(": > '{}'", ran.display()));
     d.git("", &["config", "core.fsmonitor", monitor.to_str().unwrap()]);

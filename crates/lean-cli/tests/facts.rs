@@ -983,6 +983,32 @@ fn changed_lines_failures() {
 }
 
 #[test]
+fn shell_edges_stay_in_their_language_on_disk_and_at_a_revision() {
+    let d = Dir::repo("shell");
+    d.write("lib.bash", "function shared { :; }\n");
+    d.write("lib.rs", "fn shared() {}\nfn only_rust() {}\n");
+    let base = d.commit();
+    d.write("run.sh", "run-job() { shared; only_rust; }\n");
+    let head = d.commit();
+    for rev in [&[][..], &["--rev", head.as_str()]] {
+        let query = |args: &[&str]| known(&d.0, &[args, rev].concat());
+        assert_eq!(rows(&query(&["at", "run.sh:1"])), ["run.sh:1-1 fn run-job"]);
+        let callers = query(&["callers", "shared", "--calls"]);
+        assert_eq!(callers["defs"], 2);
+        assert_eq!(callers["skipped"]["unsupported_language"], 0);
+        assert_eq!(rows(&callers), ["run.sh:1 fn run-job"]);
+        assert_eq!(
+            rows(&query(&["callees", "run-job"])),
+            ["lib.bash:1 fn shared"]
+        );
+        let changed = query(&["pr-context", &base, "--changed-lines"]);
+        assert_eq!(changed["skipped"]["unsupported_language"], 0);
+        assert_eq!(rows(&changed), ["run.sh:1-1 fn run-job"]);
+        d.write("run.sh", "");
+    }
+}
+
+#[test]
 fn an_edge_stays_in_its_language() {
     let d = Dir::repo("languages");
     d.write("a.rs", "fn a() {\n    shared();\n    script();\n}\n");

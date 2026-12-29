@@ -1,0 +1,19 @@
+def 2-2 var FULL_NAME
+def 3-3 var MAX_RUNS
+def 4-4 var LAST_CMD
+def 7-7 fn print-line
+def 8-25 fn worker
+def 10-10 fn inner
+call 7 plain printf in print-line
+call 10 plain print-line in inner
+call 11 plain inner in worker
+call 11 plain sort in worker
+call 12 plain produce in worker
+call 13 plain eval in worker
+call 14 plain trap in worker
+call 15 plain xargs in worker
+call 16 plain echo in worker
+call 22 plain cat in worker
+call 26 plain source in modscope <file-scope>
+call 27 plain . in modscope <file-scope>
+call 28 plain worker in modscope <file-scope>
