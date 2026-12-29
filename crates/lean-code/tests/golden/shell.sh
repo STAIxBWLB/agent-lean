@@ -26,3 +26,4 @@ NOTE
 source other.sh
 . another.sh
 worker
+trim() { rest=${rest#*\'}; next; }

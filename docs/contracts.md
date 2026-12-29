@@ -218,7 +218,10 @@ and name `sh` or `bash` under `/bin` or `/usr/bin`, or use `/usr/bin/env`
 followed by just `sh` or `bash`. Direct paths allow one flag group of
 ASCII letters. The line is limited to 256 bytes before LF or CRLF.
 Mode bits do not select the interpreter. Files with another suffix such
-as `.zsh` stay outside this check. The same detection applies to
+as `.zsh` stay outside this check. If an escaped apostrophe at the end
+of a parameter pattern breaks the Bash parse, the reader retries once
+with a same-width escape. It accepts a clean parse only when all affected
+escapes are in expansion patterns. The same detection applies to
 `clones` and comment scanning. Python reads `.py` and `.pyi` together.
 A stub counts as its own definition even if a matching implementation
 exists. Overloads are separate definitions. `.pyw` stays unsupported.

@@ -1,3 +1,4 @@
+# The engine loses trim at the escaped apostrophe in the parameter pattern (#152).
 # The engine omits the file-scope variables FULL_NAME, MAX_RUNS and LAST_CMD (#147).
 def 2-2 var FULL_NAME
 def 3-3 var MAX_RUNS
@@ -5,6 +6,7 @@ def 4-4 var LAST_CMD
 def 7-7 fn print-line
 def 8-25 fn worker
 def 10-10 fn inner
+def 29-29 fn trim
 call 7 plain printf in print-line
 call 10 plain print-line in inner
 call 11 plain inner in worker
@@ -18,3 +20,4 @@ call 22 plain cat in worker
 call 26 plain source in modscope <file-scope>
 call 27 plain . in modscope <file-scope>
 call 28 plain worker in modscope <file-scope>
+call 29 plain next in trim

@@ -563,6 +563,37 @@ fn parse(parser: &mut Parser, src: &str, until: Instant) -> Option<Tree> {
     )
 }
 
+/// Bash 0.25 can read the escaped apostrophe in `${rest#*\'}` as the start
+/// of a string, losing the surrounding function. Retry once at identical
+/// byte offsets. Keep the original tree unless every edit is in a pattern.
+fn parse_source(lang: Lang, parser: &mut Parser, src: &str, until: Instant) -> Option<Tree> {
+    let tree = parse(parser, src, until)?;
+    const END: &str = r"\'}";
+    if lang != Lang::Shell || !tree.root_node().has_error() || !src.contains(END) {
+        return Some(tree);
+    }
+    let retry = parse(parser, &src.replace(END, r"\?}"), until)?;
+    let root = retry.root_node();
+    if root.has_error() {
+        return Some(tree);
+    }
+    for (at, _) in src.match_indices(END) {
+        if late(until).is_break() {
+            return None;
+        }
+        if src[..at].ends_with('\\')
+            || !root
+                .named_descendant_for_byte_range(at, at + 2)
+                .is_some_and(|n| {
+                    n.kind() == "regex" && n.parent().is_some_and(|p| p.kind() == "expansion")
+                })
+        {
+            return Some(tree);
+        }
+    }
+    Some(retry)
+}
+
 fn late(until: Instant) -> ControlFlow<()> {
     if Instant::now() >= until {
         ControlFlow::Break(())
@@ -1475,7 +1506,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
     let (language, query) = lang.compiled(with_calls);
     let mut parser = Parser::new();
     parser.set_language(language).expect("a supported grammar");
-    let mut file = parse(&mut parser, src, until).ok_or(Unread::Late)?;
+    let mut file = parse_source(lang, &mut parser, src, until).ok_or(Unread::Late)?;
     if lang == Lang::Js
         && file.root_node().has_error()
         && let Some(named) = this_as_a_name(src)

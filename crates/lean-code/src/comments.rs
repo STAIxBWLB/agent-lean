@@ -1,6 +1,6 @@
 //! Syntax-aware comment spans for the optional marker scan.
 
-use super::{Lang, late, parse, shallow, too_many_indents};
+use super::{Lang, late, parse_source, shallow, too_many_indents};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use tree_sitter::Parser;
@@ -19,7 +19,7 @@ pub fn ranges(path: &str, bytes: &[u8]) -> Option<Vec<Range<usize>>> {
     }
     let mut parser = Parser::new();
     parser.set_language(&lang.compiled(false).0).ok()?;
-    let tree = parse(&mut parser, src, until)?;
+    let tree = parse_source(lang, &mut parser, src, until)?;
     if tree.root_node().has_error() {
         return None;
     }
@@ -109,6 +109,10 @@ mod tests {
         ] {
             assert_eq!(comments(path, text), [expected], "{path}");
         }
+        assert_eq!(
+            comments("tool.sh", r"work() { rest=${rest#*\'}; next; } # tag: real"),
+            ["# tag: real"]
+        );
         assert!(comments("a.py", "s = '# tag: example'").is_empty());
     }
 
