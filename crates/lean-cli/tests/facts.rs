@@ -531,6 +531,35 @@ fn qualified_absence_reports_skipped_paths() {
     }
 }
 
+#[test]
+fn bare_misses_report_skipped_paths() {
+    let d = Dir::repo("bare-skips");
+    d.write("only.swift", "struct Job { func onlyInSwift() {} }\n");
+    d.write("ok.rs", "fn run() {}\n");
+    let indents: String = (1..=384).map(|i| format!("{}x\n", " ".repeat(i))).collect();
+    d.write("deep.py", indents);
+    d.commit();
+
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        for verb in ["callers", "callees"] {
+            let miss = |name: &str| {
+                let out = alean(&d.0, &[&[verb, name], rev].concat());
+                let v = json(&out);
+                assert_eq!(out.status.code(), Some(3), "{v}");
+                assert_eq!(v["reason"], "symbol-not-found", "{v}");
+                v
+            };
+            let bare = miss("onlyInSwift");
+            assert_eq!(bare["skipped"]["unsupported_language"], 1, "{bare}");
+            assert_eq!(bare["skipped"]["python_indentation"], 1, "{bare}");
+            assert_eq!(bare["skipped"], miss("Job.onlyInSwift")["skipped"]);
+
+            let found = known(&d.0, &[&[verb, "run"], rev].concat());
+            assert!(found.get("skipped").is_none(), "{found}");
+        }
+    }
+}
+
 /// A file that is nested too deep holds calls and definitions that no answer has. Every answer that
 /// had to read it says so, also one that has no `skipped` otherwise.
 #[test]
@@ -1283,7 +1312,14 @@ fn symbol_miss_diagnostics() {
   "calls_by_name": {count},
   "root": {},
   "head": "{head}",
-  "engine": "native {}"
+  "engine": "native {}",
+  "skipped": {{
+    "unsupported_language": 0,
+    "unsupported_kind": 0,
+    "size": 0,
+    "encoding": 0,
+    "python_indentation": 0
+  }}
 }}
 "#,
                 serde_json::to_string(&d.0).unwrap(),

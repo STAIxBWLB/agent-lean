@@ -609,14 +609,16 @@ impl Skipped {
         Ok(None)
     }
 
-    /// With the files that a lookup parsed and that are nested too deep. A bare lookup shows its
-    /// skips only for those: without a word on them it would read as complete.
-    fn of_lookup(mut self, shown: bool, sources: &[Source]) -> Option<Self> {
+    /// A bare lookup reports skips on a miss or when a file was nested too deep.
+    fn of_lookup(mut self, shown: bool, sources: &[Source], defs: usize) -> Option<Self> {
         self.nesting = too_deep(sources);
-        if !shown && self.nesting > 0 {
+        if !shown && defs > 0 && self.nesting == 0 {
+            return None;
+        }
+        if !shown {
             self.python_indentation = sources.iter().filter(|s| s.indents()).count();
         }
-        (shown || self.nesting > 0).then_some(self)
+        Some(self)
     }
 
     /// Count a file that the reader refused; `false` when it only ran out of time.
@@ -1613,7 +1615,7 @@ fn answer(
                 } else {
                     files
                 };
-                f.skipped = skipped.of_lookup(shown, &sources);
+                f.skipped = skipped.of_lookup(shown, &sources, total);
                 f.hints = Some(miss_hint(&lookup, from, files, until));
                 return Err(NOT_FOUND.into());
             }
@@ -1657,7 +1659,7 @@ fn answer(
                     }
                 }
             }
-            f.skipped = skipped.of_lookup(shown, &sources);
+            f.skipped = skipped.of_lookup(shown, &sources, total);
         }
     }
     Ok(rows.entries.into_values().collect())
@@ -1844,6 +1846,7 @@ mod tests {
         };
         let miss = |until| {
             let mut f = pending(Path::new("."), &query);
+            f.skipped = Some(Skipped::default());
             f.hints = Some(MissHints {
                 similar: vec!["publish".into()],
                 similar_complete: Some(false),
@@ -1852,12 +1855,13 @@ mod tests {
             serde_json::to_value(finish(f, Err(NOT_FOUND.into()), until)).unwrap()
         };
         let v = miss(Instant::now() + LIMIT);
+        assert!(v.get("skipped").is_some());
         assert_eq!(v["similar"], serde_json::json!(["publish"]));
         assert_eq!(v["similar_complete"], false);
         assert_eq!(v["calls_by_name"], 2);
         let v = miss(Instant::now());
         assert_eq!(v["reason"], TRUNCATED);
-        for absent in ["similar", "similar_complete", "calls_by_name"] {
+        for absent in ["similar", "similar_complete", "calls_by_name", "skipped"] {
             assert!(v.get(absent).is_none(), "{v}");
         }
     }

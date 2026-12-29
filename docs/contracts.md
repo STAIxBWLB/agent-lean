@@ -60,7 +60,7 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
-| `skipped` | Known disk `pr-context`, known `pr-context --changed-lines` and completed `at`, `callers --calls`, qualified or file-scoped lookups. Also any other completed lookup with a nonzero `nesting` | Paths excluded by the reader, counted once each |
+| `skipped` | Every `symbol-not-found` answer. Also known disk `pr-context`, known `pr-context --changed-lines`, completed `at`, `callers --calls`, qualified or file-scoped lookups, and any other completed lookup with nonzero `nesting` | Paths excluded by the reader, counted once each |
 | `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules, or tracked paths missing on disk |
 | `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
 | `skipped.size` | With `skipped` | File over 8 MiB, including an oversized old blob for `--changed-lines` |
@@ -103,8 +103,8 @@ remains a lower bound on actual callers.
 
 `callers --calls` adds `calls` to every row, also on a file-scope row, whose
 own `line` stays 1. A row holds the first 20 lines and then `calls_total`.
-`--all` lifts this bound as well. The flag also reports `skipped` for a bare
-name, on a known answer and on `symbol-not-found`, and changes nothing else.
+`--all` lifts this bound as well. With `--calls`, even a known answer for a
+bare name includes `skipped`.
 
 Read the answer in this order. The first line that fits applies.
 
@@ -149,13 +149,17 @@ identifier on either side of a separator. Use `r.name` or `r::name` for an
 owner named `r`. Rust uses the impl type and Go uses
 the method receiver type. A file scope (`--in`) restricts the requested
 definitions and still permits callers and callees in other files. A bare
-name without `--in` omits `owner` and `definitions`, and without `--calls`
-also `skipped`, unless `skipped.nesting` is not zero.
+name without `--in` omits `owner` and `definitions`. If the lookup finds a
+definition, it also omits `skipped` unless `--calls` is set or `skipped.nesting`
+is nonzero.
 
-`at` counts skips for its requested path. Qualified and file-scoped
-edge queries count skips across tracked paths in the selected tree.
-These lookups keep `skipped` on `symbol-not-found` and `at` also keeps it
-on `file-not-read`. An incomplete scan or failed revision lookup omits it.
+`at` counts skips for its requested path and keeps `skipped` on `file-not-read`.
+`callers` and `callees` count skips across tracked paths in the selected tree.
+On `symbol-not-found` they include `skipped` even for a bare name and even
+when all counts are zero. If `skipped.unsupported_language` is positive, the
+definition may be in an unread file. Try `alean rw . --callers=NAME` with the
+optional engine, which reads more languages. An incomplete scan or failed
+revision lookup omits `skipped`.
 
 Both forms of `pr-context BASE` without `--rev` compare the merge base of
 BASE and HEAD with the disk snapshot described under [lean.delta](#leandelta).

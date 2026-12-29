@@ -394,12 +394,16 @@ Only one owner is matched. The reader recognizes explicit qualifiers and
 self calls. It cannot infer the type of an arbitrary variable, follow
 imports or distinguish overloads by signature.
 
-These queries report `skipped` counts even on `symbol-not-found`. A zero
-match is `unknown`. Check the counts for unread files before interpreting
-an absence. A bare name without `--in` omits `owner`,
-`definitions` and, without `--calls`, `skipped`, unless a file was nested too
-deep to read: then `skipped.nesting` is there. A bounded caller result can still
-include `total` and `has_more`.
+When `callers` or `callees` finds no definition, it returns `unknown` with
+`symbol-not-found` and `skipped` counts, even for a bare name. If
+`skipped.unsupported_language` is positive, an unread file may define the
+name. Try `alean rw . --callers=NAME` with the optional engine, which reads
+more languages. An incomplete lookup omits `skipped`.
+
+A bare name without `--in` omits `owner` and `definitions`. When a definition
+is found, the answer also omits `skipped` unless you use `--calls` or a file
+was nested too deep to read (`skipped.nesting`). A bounded caller result can
+still include `total` and `has_more`.
 
 For line-level review, run `alean facts pr-context BASE --changed-lines`.
 Both this and plain `pr-context` compare the merge base of BASE and HEAD
@@ -438,8 +442,8 @@ and `total` counting both kinds before the limit.
 `"calls": [{"line": 5, "ambiguous": false}]`. A call outside any definition has
 a `<file-scope>` row whose `line` is 1, so `calls` is where its place is. A row
 gives the first 20 lines and, when there are more, `calls_total`. `--all` gives
-every line. The flag also reports `skipped` for a bare name, so an empty answer
-says how many files were not read. To check that a test calls a symbol, compare
+every line. With `--calls`, a bare lookup reports `skipped` even when it finds
+the definition but no callers. To check that a test calls a symbol, compare
 the paths with your own list of test files. The answer does not say that the
 test ran or what it checks.
 
