@@ -444,14 +444,14 @@ const EMPTY: &str = "/* ponytail: */";
     assert!(v.get("comments").is_none());
 
     fs::write(d.0.join("notes.md"), "# ponytail:\n").unwrap();
-    fs::write(d.0.join("lib.py"), "# ponytail: fallback\n").unwrap();
+    fs::write(d.0.join("lib.py"), "# ponytail: parsed\n").unwrap();
     fs::write(d.0.join("other.txt"), "a ponytail: mention\n").unwrap();
     git(&d.0, &["add", "notes.md", "lib.py", "other.txt"]);
     let v = check(3);
     assert_eq!(v["status"], "known");
     assert_eq!(
         v["comments"]["unsupported_files"],
-        serde_json::json!(["lib.py", "notes.md"])
+        serde_json::json!(["notes.md"])
     );
     let table = alean(&d.0, &["debt", "--comments"]);
     assert!(table.status.success());
@@ -494,4 +494,44 @@ fn comments_keep_custom_words_and_references_inside_the_comment() {
         assert_eq!(m["text"], text);
         assert_eq!(m["issues"], serde_json::json!([issue]));
     }
+}
+
+#[test]
+fn comments_separate_examples_from_real_markers_and_report_fallback() {
+    let d = Dir::new("more-comments");
+    git(&d.0, &["init", "-q"]);
+    for (name, text) in [
+        (
+            "a.ts",
+            "const text = '// ponytail: example'; /* ponytail: actual */",
+        ),
+        ("b.py", "print('# ponytail: example')\n# ponytail: actual"),
+        ("c.sh", "echo '# ponytail: example'\n# ponytail: actual"),
+        (
+            "d.go",
+            "package p\nvar s = `// ponytail: example` // ponytail: actual",
+        ),
+        ("broken.js", "const = ;\n// ponytail: fallback"),
+    ] {
+        fs::write(d.0.join(name), text).unwrap();
+    }
+    git(&d.0, &["add", "."]);
+    let out = alean(&d.0, &["debt", "--comments", "--json"]);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["comments"]["unsupported_files"],
+        serde_json::json!(["broken.js"])
+    );
+    assert_eq!(v["totals"]["markers"], 5, "{v}");
+    assert_eq!(
+        v["markers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["text"] == "actual")
+            .count(),
+        4,
+        "{v}"
+    );
 }

@@ -243,15 +243,16 @@ codes: 0 known, 3 unknown (for example outside a git work tree), 2 usage error,
 1 only with `--fail-on empty` when a marker has no text. `--age` adds the
 commit and age in days of each marker from `git blame`.
 
-Use `alean debt --comments` to apply these rules only inside Rust comments
-in `.rs` files, including tests. A lexical scan skips character and string
-literals and tracks nested block comments. It does not validate Rust syntax.
+Use `alean debt --comments` to restrict markers to comments. Rust uses
+a lexical scan that skips literals and tracks nested block comments.
+JavaScript, TypeScript, Python, Go and shell use their syntax trees.
+If a parse fails, line rules apply and fallback markers are listed.
 A line with only a literal example stays a mention. A real marker later on
 that line counts. The default scan still accepts examples inside strings.
 
 Other files, including prose, keep the line rules. Check the listed fallback
 paths (`comments.unsupported_files` in JSON) before treating their markers
-as comments. With `--comments --fail-on empty`, a real empty Rust marker
+as comments. With `--comments --fail-on empty`, an empty marker in a verified comment
 exits 1 even if other files have empty markers. If only fallback markers
 are empty, the known ledger exits 3. Otherwise a known ledger exits 0.
 

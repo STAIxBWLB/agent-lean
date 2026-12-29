@@ -11,7 +11,7 @@ pub struct DebtArgs {
     /// Print the lean.debt/v1 JSON contract instead of a table.
     #[arg(long)]
     json: bool,
-    /// Count Rust markers only in comments and list files using fallback line rules.
+    /// Count markers inside comments and list files using fallback line rules.
     #[arg(long)]
     comments: bool,
     /// Marker word to look for (written as `<word>:`).
@@ -83,7 +83,7 @@ pub fn run(args: DebtArgs) -> ExitCode {
         &Options {
             marker: args.marker,
             age: args.age,
-            comments: args.comments,
+            comments: args.comments.then_some(lean_code::comments::ranges),
         },
     );
     if let Some(reason) = &ledger.reason {
@@ -127,7 +127,7 @@ pub fn run(args: DebtArgs) -> ExitCode {
                     .filter(|m| m.empty)
                     .all(|m| coverage.unsupported_files.contains(&m.path))
             {
-                diag!("alean: empty markers outside Rust, inspect the listed files");
+                diag!("alean: empty markers under fallback rules, inspect the listed files");
                 return ExitCode::from(3);
             }
             ExitCode::from(1)

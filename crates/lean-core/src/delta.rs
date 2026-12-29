@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::scan::{rust_path, scan_path};
+use crate::scan::{CommentReader, scan_path};
 use crate::{MAX_FILE_BYTES, git_notes, git_reason};
 
 /// The marker word `delta` compares.
@@ -1220,15 +1220,17 @@ fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
 fn markers_of(
     bytes: &[u8],
     path: &str,
+    reader: Option<CommentReader>,
     comments: &mut Option<crate::Comments>,
 ) -> Vec<(usize, String)> {
-    let markers: Vec<_> = scan_path(bytes, WORD, path, comments.is_some())
+    let (hits, fallback) = scan_path(bytes, WORD, path, reader);
+    let markers: Vec<_> = hits
         .into_iter()
         .filter_map(|h| h.marker.map(|t| (h.line, t)))
         .collect();
     if let Some(coverage) = comments
         && !markers.is_empty()
-        && !rust_path(path)
+        && fallback
     {
         coverage.unsupported_files.insert(path.to_string());
     }
@@ -1269,11 +1271,11 @@ fn partial_hint(mut d: Delta, objects: &str, base: &str, head: &str) -> Delta {
 }
 
 /// Build `lean.delta/v1` for `range` in the repository containing `cwd`.
-pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
+pub fn delta(cwd: &Path, range: &Range, comments: Option<CommentReader>) -> Delta {
     compare(cwd, range, comments, false)
 }
 
-pub fn worktree_delta(cwd: &Path, base: &str, comments: bool) -> Delta {
+pub fn worktree_delta(cwd: &Path, base: &str, comments: Option<CommentReader>) -> Delta {
     let range = Range {
         base: base.into(),
         head: base.into(),
@@ -1283,9 +1285,14 @@ pub fn worktree_delta(cwd: &Path, base: &str, comments: bool) -> Delta {
     d
 }
 
-fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
+fn compare(cwd: &Path, range: &Range, comments: Option<CommentReader>, worktree: bool) -> Delta {
     let cwd_s = cwd.to_string_lossy().into_owned();
-    let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone(), comments);
+    let empty = Delta::new(
+        cwd_s,
+        range.base.clone(),
+        range.head.clone(),
+        comments.is_some(),
+    );
     let base_rev = format!("{}^{{commit}}", range.base);
     let head_rev = format!("{}^{{commit}}", range.head);
     // `--end-of-options` keeps a revision that starts with `-` from reading as an option, and
@@ -1364,7 +1371,7 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
         root.to_string(),
         base.to_string(),
         head.to_string(),
-        comments,
+        comments.is_some(),
     );
     let mut git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
         Ok(g) => g,
@@ -1490,7 +1497,7 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
             let mut markers = |side, path: &str| {
                 marker_side(side).map(|content| {
                     content
-                        .map(|b| markers_of(b, path, &mut d.comments))
+                        .map(|b| markers_of(b, path, comments, &mut d.comments))
                         .unwrap_or_default()
                 })
             };

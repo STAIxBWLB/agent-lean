@@ -21,7 +21,7 @@ pub struct DeltaArgs {
     /// Print the lean.delta/v1 JSON contract instead of a table.
     #[arg(long)]
     json: bool,
-    /// Count Rust markers only in comments and list files using fallback line rules.
+    /// Count markers inside comments and list files using fallback line rules.
     #[arg(long)]
     comments: bool,
     /// Compute the engine's quality report (and cache it); without it a cached report is
@@ -195,12 +195,14 @@ fn table(d: &Delta) -> String {
 
 pub fn run(args: DeltaArgs) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    let comments: Option<lean_core::scan::CommentReader> =
+        args.comments.then_some(lean_code::comments::ranges);
     let d = if args.worktree {
         if args.range.is_empty() || parse_range(&format!("{}..", args.range)).is_err() {
             diag!("alean: --worktree requires one base commit, for example HEAD");
             return ExitCode::from(2);
         }
-        lean_core::delta::worktree_delta(&cwd, &args.range, args.comments)
+        lean_core::delta::worktree_delta(&cwd, &args.range, comments)
     } else {
         let range = match parse_range(&args.range) {
             Ok(range) => range,
@@ -209,7 +211,7 @@ pub fn run(args: DeltaArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        lean_core::delta::delta(&cwd, &range, args.comments)
+        lean_core::delta::delta(&cwd, &range, comments)
     };
     if let Some(reason) = &d.reason {
         diag!("alean: {reason}");

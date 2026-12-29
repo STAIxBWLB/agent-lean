@@ -908,7 +908,7 @@ fn comments_report_fallback_paths_before_cancelling_marker_texts() {
     let v = json(&out);
     assert_eq!(
         v["comments"]["unsupported_files"],
-        serde_json::json!(["new.txt", "old.md", "same.py"])
+        serde_json::json!(["new.txt", "old.md"])
     );
     assert_eq!(
         v["markers"]["added"],

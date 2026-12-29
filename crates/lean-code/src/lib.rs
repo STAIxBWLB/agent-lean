@@ -11,6 +11,7 @@ use tree_sitter::{
 };
 
 pub mod clones;
+pub mod comments;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
