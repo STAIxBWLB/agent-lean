@@ -1428,3 +1428,56 @@ let package = Package(name: "A", dependencies: [.package(path: "../Old"), .packa
         })
     );
 }
+
+#[test]
+fn sql_compares_declarations_without_leaking_statement_text() {
+    let (d, base) = one_commit(
+        "schema",
+        &[
+            (
+                "up.sql",
+                b"CREATE TABLE jobs(id INT);\nDROP VIEW v;\nDROP VIEW v;\n",
+            ),
+            ("unsupported.sql", b"CREATE VIEW v AS SELECT 1;"),
+        ],
+    );
+    write(&d.0, "up.sql", b"-- DROP TABLE hidden;\nCREATE TABLE jobs(id TEXT DEFAULT 'private; value');\nDROP VIEW v;\nCREATE UNIQUE INDEX ids ON jobs(id);");
+    write(
+        &d.0,
+        "unsupported.sql",
+        b"DROP VIEW v; INSERT INTO t VALUES (3);",
+    );
+    let check = |out: Output| {
+        assert!(out.status.success(), "{out:?}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+        let v = json(&out);
+        let sql = &v["sql"];
+        assert_eq!(
+            sql["added"],
+            serde_json::json!([
+                {"operation":"create","kind":"table","name":"jobs","path":"up.sql","line":2},
+                {"operation":"create","kind":"index","name":"ids","path":"up.sql","line":4}
+            ])
+        );
+        assert_eq!(
+            sql["removed"],
+            serde_json::json!([
+                {"operation":"create","kind":"table","name":"jobs","path":"up.sql","line":1},
+                {"operation":"drop","kind":"view","name":"v","path":"up.sql","line":3}
+            ])
+        );
+        assert_eq!(
+            sql["unread"],
+            serde_json::json!([
+                {"path":"unsupported.sql","reason":"unsupported-sql"}
+            ])
+        );
+    };
+    check(alean(&d.0, &["delta", &base, "--worktree", "--json"]));
+    let head = commit_all(&d.0, "edit migrations");
+    let range = format!("{base}..{head}");
+    check(alean(&d.0, &["delta", &range, "--json"]));
+    let table = String::from_utf8(alean(&d.0, &["delta", &range]).stdout).unwrap();
+    assert!(table.contains("SQL added create index ids in up.sql:4"));
+    assert!(table.contains("SQL not read unsupported.sql (unsupported-sql)"));
+}

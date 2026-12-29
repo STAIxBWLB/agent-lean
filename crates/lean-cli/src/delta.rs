@@ -59,6 +59,8 @@ struct ContractFields<'a> {
     worktree: Option<bool>,
     files: &'a [lean_core::delta::FileChange],
     dependencies: &'a lean_core::delta::Dependencies,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sql: Option<&'a lean_core::delta::SqlDelta>,
     markers: &'a lean_core::delta::Markers,
     quality: &'a Quality,
     totals: &'a lean_core::delta::Totals,
@@ -78,6 +80,7 @@ fn contract<'a>(d: &'a Delta, quality: &'a Quality, worktree: bool) -> ContractF
         worktree: worktree.then_some(true),
         files: &d.files,
         dependencies: &d.dependencies,
+        sql: d.sql.as_ref(),
         markers: &d.markers,
         quality,
         totals: &d.totals,
@@ -160,6 +163,19 @@ fn table(d: &Delta) -> String {
     }
     for u in &d.dependencies.unread {
         out.push_str(&format!("manifest not read {} ({})\n", u.path, u.reason));
+    }
+    if let Some(sql) = &d.sql {
+        for (label, rows) in [("added", &sql.added), ("removed", &sql.removed)] {
+            for row in rows {
+                out.push_str(&format!(
+                    "SQL {label} {} {} {} in {}:{}\n",
+                    row.operation, row.kind, row.name, row.path, row.line
+                ));
+            }
+        }
+        for u in &sql.unread {
+            out.push_str(&format!("SQL not read {} ({})\n", u.path, u.reason));
+        }
     }
     for m in &d.markers.added {
         out.push_str(&format!("marker added {}:{}  {}\n", m.path, m.line, m.text));

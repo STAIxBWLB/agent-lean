@@ -345,6 +345,11 @@ manifests including dynamic `Package.swift` declarations and a manifest that doe
 `ponytail:` markers added and removed, compared as a multiset of text per file,
 so a marker that only moved is neither. `--json` prints `lean.delta/v1`.
 
+For changed `.sql` migrations, check `sql.added`, `sql.removed` and
+`sql.unread` for table, view and index statements. A removed DROP means
+the migration no longer contains that statement. Files with unsupported
+statements are listed as unread. The comparison never connects to a database.
+
 `--quality` needs the optional engine unless the report is in the cache. It runs
 the verified engine once as `--quality-delta=<base>..<head>`
 with the two full hashes (never the form without a range, which can rewrite a

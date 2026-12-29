@@ -6,6 +6,8 @@
 //! repository's object store (see [`Isolated`]).
 
 mod manifests;
+mod sql;
+pub use sql::SqlDelta;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -186,6 +188,8 @@ pub struct Delta {
     pub head: String,
     pub files: Vec<FileChange>,
     pub dependencies: Dependencies,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql: Option<SqlDelta>,
     pub markers: Markers,
     pub quality: Quality,
     pub totals: Totals,
@@ -208,6 +212,7 @@ impl Delta {
             head,
             files: Vec::new(),
             dependencies: Dependencies::default(),
+            sql: None,
             markers: Markers {
                 word: WORD.to_string(),
                 added: Vec::new(),
@@ -229,6 +234,7 @@ impl Delta {
         self.reason = Some(reason);
         self.files.clear();
         self.dependencies = Dependencies::default();
+        self.sql = None;
         self.markers.added.clear();
         self.markers.removed.clear();
         self.markers.unread.clear();
@@ -892,6 +898,23 @@ enum Side<'a> {
     Unread(&'static str),
 }
 
+impl<'a> Side<'a> {
+    fn text(self) -> Result<Option<&'a str>, &'static str> {
+        match self {
+            Self::Absent => Ok(None),
+            Self::Unread(reason) => Err(reason),
+            Self::Content(bytes) => {
+                if let Some(reason) = unreadable(bytes) {
+                    return Err(reason);
+                }
+                std::str::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|_| "not-utf-8")
+            }
+        }
+    }
+}
+
 /// A manifest path with its old and new side.
 type ManifestSides<'a> = Vec<(&'a str, Side<'a>, Side<'a>)>;
 
@@ -1519,6 +1542,12 @@ fn compare(cwd: &Path, range: &Range, comments: Option<CommentReader>, worktree:
             }
         }
 
+        if old_path.ends_with(".sql") || r.path.ends_with(".sql") {
+            d.sql
+                .get_or_insert_default()
+                .compare(old_path, old, &r.path, new);
+        }
+
         // Dependencies, compared per manifest path. Known manifests that are not read are
         // listed, so a reader knows a dependency change may hide there.
         for path in [old_path, r.path.as_str()] {
@@ -1541,24 +1570,17 @@ fn compare(cwd: &Path, range: &Range, comments: Option<CommentReader>, worktree:
             if !supported_manifest(name) {
                 continue;
             }
-            let read = |b: Side| -> Result<BTreeSet<String>, &'static str> {
-                match b {
-                    Side::Absent => Ok(BTreeSet::new()),
-                    Side::Unread(r) => Err(r),
-                    Side::Content(b) => {
-                        if let Some(r) = unreadable(b) {
-                            return Err(r);
-                        }
-                        let t = std::str::from_utf8(b).map_err(|_| "not-utf-8")?;
-                        manifest_names(name, t).map_err(|()| {
-                            if name == "Package.swift" {
-                                "unsupported-manifest"
-                            } else {
-                                "parse-error"
-                            }
-                        })
+            let read = |side: Side| {
+                let Some(text) = side.text()? else {
+                    return Ok(BTreeSet::new());
+                };
+                manifest_names(name, text).map_err(|()| {
+                    if name == "Package.swift" {
+                        "unsupported-manifest"
+                    } else {
+                        "parse-error"
                     }
-                }
+                })
             };
             match (read(before), read(after)) {
                 (Ok(a), Ok(b)) => {
@@ -1584,6 +1606,11 @@ fn compare(cwd: &Path, range: &Range, comments: Option<CommentReader>, worktree:
     }
 
     d.files.sort_by(|a, b| a.path.cmp(&b.path));
+    if let Some(sql) = &mut d.sql {
+        sql.added.sort();
+        sql.removed.sort();
+        sql.unread.sort();
+    }
     d.dependencies.added.sort();
     d.dependencies.removed.sort();
     d.dependencies.unread.sort();

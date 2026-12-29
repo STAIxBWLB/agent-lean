@@ -340,6 +340,22 @@ to `not-computed`. All file paths are repository-relative.
 | `files[].change` | Each file | `added`, `modified`, `deleted`, `renamed` or `type` |
 | `files[].added` | Each file | Lines added, `null` for a binary diff |
 | `files[].removed` | Each file | Lines removed, `null` for a binary diff |
+| `sql` | Changed .sql paths | Static migration statements by file |
+| `sql.added` | With `sql` | New or edited statements on the head side |
+| `sql.added[].path` | Each row | Migration file |
+| `sql.added[].line` | Each row | First line of the statement, one-based |
+| `sql.added[].operation` | Each row | create, alter or drop |
+| `sql.added[].kind` | Each row | table, view or index |
+| `sql.added[].name` | Each row | Object name with qualifiers and original identifier quotes |
+| `sql.removed` | With `sql` | Removed or edited statements on the base side |
+| `sql.removed[].path` | Each row | Migration file |
+| `sql.removed[].line` | Each row | First line of the statement, one-based |
+| `sql.removed[].operation` | Each row | create, alter or drop |
+| `sql.removed[].kind` | Each row | table, view or index |
+| `sql.removed[].name` | Each row | Object name with qualifiers and original identifier quotes |
+| `sql.unread` | With `sql` | Migrations with no reliable comparison |
+| `sql.unread[].path` | Each unread migration | File path |
+| `sql.unread[].reason` | Each unread migration | Blob reason, `not-utf-8` or `unsupported-sql` |
 | `dependencies` | Always | Dependency names compared per manifest path, ignoring version-only edits |
 | `dependencies.added` | Always | Array of introduced names |
 | `dependencies.added[].manifest` | Each addition | Manifest path |
@@ -389,7 +405,16 @@ to `not-computed`. All file paths are repository-relative.
 | `quality.rows[].severity` | Each regression | `major` or `minor` |
 | `quality.rows[].origin` | Each regression | `preexisting-worse`, `new-symbol` or `moved` |
 
-Both unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
+SQL compares the tokens of CREATE, ALTER and DROP statements for tables,
+indexes and views, including duplicates. A body edit removes the old
+statement and adds the new one. Spacing and ordinary comments between
+tokens do not matter. Transaction wrappers contribute no rows. This is a
+header scan with opaque expressions. Unsupported statements, mixed DML,
+dollar strings, unbalanced input and over-budget files make the entire
+file unread. The limits are 4,096 statements per file, 65,536 tokens per
+statement and 1,024 bytes per qualified object name. No SQL runs.
+
+The unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
 8 MiB per blob) and `binary` (NUL in the first 8,000 bytes). Dependency
 extraction supports `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod` and static `Package.swift`.
 Go compares module paths in direct and block `require` directives, including
