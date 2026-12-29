@@ -86,11 +86,47 @@ impl Lang {
             "ts" | "mts" | "cts" => Lang::Ts,
             "tsx" => Lang::Tsx,
             "js" | "mjs" | "cjs" | "jsx" => Lang::Js,
-            "py" => Lang::Python,
+            "py" | "pyi" => Lang::Python,
             "go" => Lang::Go,
             "sh" | "bash" => Lang::Shell,
             _ => return None,
         })
+    }
+
+    /// Extensionless files need a second check against the actual source.
+    pub fn candidate(path: &str) -> Option<Lang> {
+        Self::of(path).or_else(|| {
+            let name = path.rsplit('/').next()?;
+            (!name.is_empty() && !name.contains('.')).then_some(Lang::Shell)
+        })
+    }
+
+    /// Check the first line only, without resolving or executing an interpreter.
+    pub fn accepts(self, path: &str, source: &str) -> bool {
+        if self != Lang::Shell || Self::of(path).is_some() {
+            return true;
+        }
+        let Some(line) = source.strip_prefix("#!").and_then(|s| s.lines().next()) else {
+            return false;
+        };
+        if line.len() > 254 || line.contains(['\0', '\r']) {
+            return false;
+        }
+        let mut words = line.split([' ', '\t']).filter(|s| !s.is_empty());
+        match words.next() {
+            Some("/bin/sh" | "/bin/bash" | "/usr/bin/sh" | "/usr/bin/bash") => {
+                words.next().is_none_or(|flag| {
+                    flag.starts_with('-')
+                        && flag.len() > 1
+                        && flag[1..].bytes().all(|c| c.is_ascii_alphabetic())
+                        && words.next().is_none()
+                })
+            }
+            Some("/usr/bin/env") => {
+                matches!(words.next(), Some("sh" | "bash")) && words.next().is_none()
+            }
+            _ => false,
+        }
     }
 
     fn compiled(self, calls: bool) -> &'static (Language, Query) {

@@ -33,6 +33,9 @@ pub struct FactsArgs {
     /// Describe this commit instead of the files on disk.
     #[arg(long, global = true, value_name = "COMMIT", value_parser = check_value, allow_hyphen_values = true)]
     rev: Option<String>,
+    /// Break down unsupported files by extension and include skipped counts.
+    #[arg(long, global = true)]
+    extensions: bool,
     #[command(subcommand)]
     verb: Verb,
 }
@@ -220,8 +223,23 @@ struct QueryView {
     scope: Option<&'static str>,
 }
 
+pub(crate) type Extensions = BTreeMap<String, usize>;
+
+pub(crate) fn count_extension(counts: &mut Option<Extensions>, path: &str) {
+    if let Some(counts) = counts {
+        let key = match Path::new(path).extension().and_then(OsStr::to_str) {
+            Some(ext) if !ext.is_empty() => format!(".{ext}"),
+            _ => "(none)".to_owned(),
+        };
+        *counts.entry(key).or_default() += 1;
+    }
+}
+
 #[derive(Default, Serialize)]
 struct Skipped {
+    // Report separately because downstream readers validate the exact skipped keys.
+    #[serde(skip)]
+    extensions: Option<Extensions>,
     unsupported_language: usize,
     unsupported_kind: usize,
     size: usize,
@@ -328,6 +346,8 @@ struct Facts {
     base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skipped: Option<Skipped>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsupported_extensions: Option<Extensions>,
 }
 
 /// What a miss of `callers` or `callees` also says on stderr.
@@ -417,7 +437,13 @@ pub fn run(args: FactsArgs) -> ExitCode {
     let dir = args
         .root
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let f = facts(&dir, &query, args.rev.as_deref(), Instant::now() + LIMIT);
+    let f = facts(
+        &dir,
+        &query,
+        args.rev.as_deref(),
+        args.extensions,
+        Instant::now() + LIMIT,
+    );
     let mut out = serde_json::to_string_pretty(&f).expect("facts serialize");
     out.push('\n');
     if std::io::stdout().write_all(out.as_bytes()).is_err() {
@@ -429,10 +455,11 @@ pub fn run(args: FactsArgs) -> ExitCode {
     }
 }
 
-fn facts(dir: &Path, query: &Query, rev: Option<&str>, until: Instant) -> Facts {
+fn facts(dir: &Path, query: &Query, rev: Option<&str>, extensions: bool, until: Instant) -> Facts {
     let mut f = pending(dir, query);
-    let answered = answer(dir, query, rev, until, &mut f);
+    let answered = answer(dir, query, rev, extensions, until, &mut f);
     let mut f = finish(f, answered, until);
+    f.unsupported_extensions = f.skipped.as_mut().and_then(|s| s.extensions.take());
     if let Query::Callers { limit, calls, .. } = query {
         f.limit_callers(*limit);
         f.limit_calls(calls.unwrap_or_default());
@@ -459,6 +486,7 @@ fn pending(dir: &Path, query: &Query) -> Facts {
         floor: None,
         base: None,
         skipped: None,
+        unsupported_extensions: None,
     }
 }
 
@@ -588,20 +616,25 @@ struct Source {
     nested: AtomicBool,
 }
 
-enum Skip {
+enum Skip<'a> {
     Kind,
-    Language,
+    Language(&'a str),
     Encoding,
     Size,
     Unreadable(String),
 }
 
 impl Skipped {
-    fn keep(&mut self, result: Result<Source, Skip>) -> Result<Option<Source>, String> {
+    fn unsupported(&mut self, path: &str) {
+        self.unsupported_language += 1;
+        count_extension(&mut self.extensions, path);
+    }
+
+    fn keep(&mut self, result: Result<Source, Skip<'_>>) -> Result<Option<Source>, String> {
         match result {
             Ok(source) => return Ok(Some(source)),
             Err(Skip::Kind) => self.unsupported_kind += 1,
-            Err(Skip::Language) => self.unsupported_language += 1,
+            Err(Skip::Language(path)) => self.unsupported(path),
             Err(Skip::Encoding) => self.encoding += 1,
             Err(Skip::Size) => self.size += 1,
             Err(Skip::Unreadable(reason)) => return Err(reason),
@@ -719,8 +752,8 @@ impl Tree {
                         skipped.encoding += 1;
                         continue;
                     };
-                    let Some(lang) = Lang::of(path) else {
-                        skipped.unsupported_language += 1;
+                    let Some(lang) = Lang::candidate(path) else {
+                        skipped.unsupported(path);
                         continue;
                     };
                     files.push((path, lang, blob));
@@ -740,6 +773,7 @@ impl Tree {
                     match blobs.get(id).ok_or("git-failed: missing blob")? {
                         None => skipped.size += 1,
                         Some(None) => skipped.encoding += 1,
+                        Some(Some(text)) if !lang.accepts(path, text) => skipped.unsupported(path),
                         Some(Some(text)) => sources.push(Source {
                             path: path.to_owned(),
                             lang,
@@ -773,7 +807,12 @@ impl Tree {
 
     /// Only additions, modifications and type changes have a head to inspect after exact
     /// renames are removed. Read names from raw records, never from quoted patch headers.
-    fn changed_lines(&self, base: &str, until: Instant) -> Result<(Vec<Symbol>, Skipped), String> {
+    fn changed_lines(
+        &self,
+        base: &str,
+        until: Instant,
+        mut skipped: Skipped,
+    ) -> Result<(Vec<Symbol>, Skipped), String> {
         let Tree::Snapshot { git, .. } = self else {
             return Err("git-failed: missing comparison tree".into());
         };
@@ -783,10 +822,20 @@ impl Tree {
                 &["--raw", "--no-abbrev", "-M100%", "--diff-filter=AMT"],
             )
             .map_err(diff_error)?;
-        let mut skipped = Skipped::default();
-        let files = head_files(&raw, &mut skipped)?;
+        let mut files = head_files(&raw, &mut skipped)?;
         let ids = files.iter().map(|f| f.new.to_string()).collect();
         let blobs = read_blobs(git, &ids, Some(until)).map_err(diff_error)?;
+        files.retain(|file| {
+            if file.lang == Lang::Shell
+                && let Some(Some(bytes)) = blobs.get(file.new)
+                && let Ok(text) = std::str::from_utf8(bytes)
+                && !file.lang.accepts(file.path, text)
+            {
+                skipped.unsupported(file.path);
+                return false;
+            }
+            true
+        });
         let old_sizes = old_blob_sizes(git, base, &files, until)?;
         // The rows of one file and what of it was skipped.
         let one = |file: &HeadFile<'_>| {
@@ -971,8 +1020,8 @@ fn head_files<'a>(raw: &'a [u8], skipped: &mut Skipped) -> Result<Vec<HeadFile<'
             skipped.encoding += 1;
             continue;
         };
-        let Some(lang) = Lang::of(path) else {
-            skipped.unsupported_language += 1;
+        let Some(lang) = Lang::candidate(path) else {
+            skipped.unsupported(path);
             continue;
         };
         // A new regular file (including a rename with edits) is all new content.
@@ -1058,9 +1107,8 @@ fn head_ranges(patch: &[u8], head_lines: usize) -> Result<Vec<(usize, usize)>, S
 
 /// A regular file below `root`, reached through no symlink: git does not look behind one. `None` is
 /// a file that is gone or left out by a rule; one that is there and cannot be read is an error.
-fn on_disk(root: &Path, path: &str) -> Result<Source, Skip> {
+fn on_disk<'a>(root: &Path, path: &'a str) -> Result<Source, Skip<'a>> {
     use std::io::ErrorKind::{InvalidData, NotADirectory, NotFound};
-    let lang = Lang::of(path).ok_or(Skip::Language)?;
     let failed = |e: std::io::Error| match e.kind() {
         NotFound | NotADirectory => Skip::Kind,
         InvalidData => Skip::Encoding,
@@ -1077,13 +1125,18 @@ fn on_disk(root: &Path, path: &str) -> Result<Source, Skip> {
     {
         return Err(Skip::Kind);
     }
+    let lang = Lang::candidate(path).ok_or(Skip::Language(path))?;
     if meta.len() > MAX_FILE_BYTES {
         return Err(Skip::Size);
+    }
+    let text = std::fs::read_to_string(full).map_err(failed)?;
+    if !lang.accepts(path, &text) {
+        return Err(Skip::Language(path));
     }
     Ok(Source {
         path: path.to_owned(),
         lang,
-        text: Arc::new(std::fs::read_to_string(full).map_err(failed)?),
+        text: Arc::new(text),
         nested: AtomicBool::new(false),
     })
 }
@@ -1456,6 +1509,7 @@ fn answer(
     dir: &Path,
     query: &Query,
     rev: Option<&str>,
+    extensions: bool,
     until: Instant,
     f: &mut Facts,
 ) -> Result<Vec<Symbol>, String> {
@@ -1497,9 +1551,13 @@ fn answer(
         }
     };
     let mut rows = Rows::default();
+    let mut skipped = Skipped {
+        extensions: extensions.then(Extensions::new),
+        ..Skipped::default()
+    };
     match query {
         Query::At { file, line } => {
-            let skipped = f.skipped.insert(Skipped::default());
+            let skipped = f.skipped.insert(skipped);
             return at(root, &tree, file, *line, until, skipped);
         }
         Query::PrContext {
@@ -1519,7 +1577,7 @@ fn answer(
                 other => (other, 0),
             };
             if *changed_lines {
-                let (spans, mut skipped) = tree.changed_lines(&fork, until)?;
+                let (spans, mut skipped) = tree.changed_lines(&fork, until, skipped)?;
                 skipped.unsupported_kind += nested;
                 f.base = Some(fork);
                 f.floor = Some(true);
@@ -1531,11 +1589,10 @@ fn answer(
                 .map_err(git_failed)?;
             let changed = out.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
             f.base = Some(fork);
-            let mut skipped = Skipped::default();
             let sources = tree.sources(root, Some(&changed), until, &mut skipped)?;
             let files = each(&sources, until, |s| s.parse(true, until))?;
             skipped.nesting = too_deep(&sources);
-            if rev.is_none() || skipped.nesting > 0 {
+            if extensions || rev.is_none() || skipped.nesting > 0 {
                 skipped.unsupported_kind += nested;
                 skipped.python_indentation = sources.len() - files.len() - skipped.nesting;
                 f.skipped = Some(skipped);
@@ -1558,9 +1615,8 @@ fn answer(
             };
             rows.detailed = lookup.detailed();
             let lines = matches!(query, Query::Callers { calls: Some(_), .. });
-            let mut skipped = Skipped::default();
             let mut sources = tree.sources(root, None, until, &mut skipped)?;
-            let shown = rows.detailed || lines;
+            let shown = rows.detailed || lines || extensions;
             if shown {
                 // Count a Python refusal once per path, even if a name filter would skip it
                 // or the callee search would visit it a second time.

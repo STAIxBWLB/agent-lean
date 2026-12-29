@@ -88,15 +88,52 @@ fn the_extension_names_the_language() {
         ("b.cjs", Lang::Js),
         ("b.jsx", Lang::Js),
         ("b.py", Lang::Python),
+        ("b.pyi", Lang::Python),
         ("b.go", Lang::Go),
         ("b.sh", Lang::Shell),
         ("b.bash", Lang::Shell),
     ] {
         assert_eq!(Lang::of(path), Some(lang), "{path}");
     }
-    for path in ["rs", "Makefile", "a.zsh", "a.swift", "a.rs/b", "a.RS", "a."] {
+    for path in [
+        "rs", "Makefile", "a.zsh", "a.pyw", "a.swift", "a.rs/b", "a.RS", "a.",
+    ] {
         assert_eq!(Lang::of(path), None, "{path}");
     }
+}
+
+#[test]
+fn extensionless_shell_requires_an_explicit_interpreter() {
+    let script = |path, text: &str| Lang::candidate(path).filter(|l| l.accepts(path, text));
+    for header in [
+        "#!/bin/sh",
+        "#! /usr/bin/bash -eu",
+        "#!/usr/bin/env bash\r\n",
+        "#!/usr/bin/env\tsh",
+    ] {
+        assert_eq!(script("dir.with.dots/tool", header), Some(Lang::Shell));
+    }
+    for header in [
+        "",
+        "sh",
+        "x\n#!/bin/bash",
+        "#!/usr/bin/env zsh",
+        "#!/bin/shadow",
+        "#!/usr/bin/env bash -e",
+        "#!/usr/bin/env -S bash",
+        "#!/bin/bash run",
+        "#!/bin/sh\0",
+    ] {
+        assert_eq!(script("tool", header), None, "{header}");
+    }
+    assert_eq!(
+        script("tool", &format!("#!/bin/sh{}", " ".repeat(256))),
+        None
+    );
+    assert_eq!(script("tool.py", "#!/bin/sh"), Some(Lang::Python));
+    assert_eq!(script("tool.txt", "#!/bin/sh"), None);
+    assert_eq!(script(".profile", "#!/bin/sh"), None);
+    assert_eq!(script("tool.sh", ""), Some(Lang::Shell));
 }
 
 #[test]
