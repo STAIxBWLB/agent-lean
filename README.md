@@ -383,6 +383,10 @@ deleted file has no rows. `base` is the merge base as a full hash. `--root DIR`
 names the repository; the file in `at` and `--in` is relative to its top
 directory.
 
+A Rust trait signature and its implementation count separately.
+In JS, TS and TSX, `{ run: () => work() }` defines a function named `run`.
+Its body can also appear in clone results.
+
 To distinguish definitions of `run`, use `Job.run`, `Job::run` or `Job#run`.
 All three select the same owner. Both edge queries accept `--in FILE` to
 restrict the definitions counted in `defs`. Calls can still cross files.

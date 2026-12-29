@@ -1,6 +1,7 @@
 (function_declaration name: (identifier) @name) @fn
 (generator_function_declaration name: (identifier) @name) @fn
 (method_definition name: [(property_identifier) (private_property_identifier)] @name) @method
+(pair key: (property_identifier) @name value: [(arrow_function) (function_expression)]) @fn
 ; A call on something ends at `@member`, which `read` takes apart: a pattern that waits for the name
 ; after the object stays open for every link of a chain `a.b().c()`.
 (new_expression constructor: (identifier) @call)

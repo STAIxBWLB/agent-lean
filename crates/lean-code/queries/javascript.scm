@@ -10,6 +10,5 @@
 ; The engine names this one after the file.
 ((assignment_expression left: (member_expression object: (identifier) @_module property: (property_identifier) @name) right: [(arrow_function) (function_expression !name)]) @fn (#eq? @_module "module") (#eq? @name "exports"))
 ((assignment_expression left: (member_expression object: (member_expression property: (property_identifier) @_prototype) property: (property_identifier) @name) right: [(arrow_function) (function_expression !name)]) @method (#eq? @_prototype "prototype"))
-(pair key: (property_identifier) @name value: [(arrow_function) (function_expression)]) @fn
 (function_expression name: (identifier) @name) @fn
 (class name: (identifier) @name) @cls

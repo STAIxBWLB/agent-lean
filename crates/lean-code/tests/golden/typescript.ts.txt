@@ -24,6 +24,9 @@ def 30-30 fn typed
 def 31-31 fn CONST_FN
 def 33-33 var WRAPPED
 def 34-34 method m
+def 34-34 fn arrow
+def 34-34 fn asyncArrow
+def 34-34 fn fnp
 def 38-44 fn outer
 def 40-40 fn nested
 def 41-41 fn arrow
@@ -89,6 +92,7 @@ def 108-108 fn genSatisfies
 def 110-110 cls GenField
 call 32 plain memo in modscope <file-scope>
 call 33 plain memo in WRAPPED
+call 34 plain t01 in asyncArrow
 call 71 plain t01 in uPlain
 call 72 recv t02 in uMethod
 call 73 recv t03 in uOptional

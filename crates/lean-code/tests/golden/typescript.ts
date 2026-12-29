@@ -31,7 +31,7 @@ const typed = ((x: number) => x) as Fn;
 const CONST_FN = () => 1;
 const wrapped = memo(() => 1);
 const WRAPPED = memo(function Inside() {});
-const obj = { m() {}, arrow: () => 1, fnp: function () {}, "q-k": () => 1, NESTED: 1 };
+const obj = { m() {}, arrow: () => 1, asyncArrow: async () => t01(), fnp: function () {}, "q-k": () => 1, NESTED: 1 };
 x.y = () => 1;
 const { dA, DB } = obj;
 export default function () {}

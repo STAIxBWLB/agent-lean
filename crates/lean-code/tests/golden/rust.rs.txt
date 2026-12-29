@@ -9,6 +9,7 @@ def 4-4 cls E
 def 5-5 cls Un
 def 6-6 cls Alias
 def 7-12 iface Tr
+def 8-8 method required in Tr
 def 9-9 method provided in Tr
 def 10-10 var TC in Tr
 def 14-14 method required in S

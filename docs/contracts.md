@@ -75,6 +75,13 @@ definitions for calls without a receiver or on the object itself. If a
 called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
 
+Rust trait method signatures count as methods even without a body. Signatures
+in extern blocks do not. A trait and its implementation can both contribute
+a definition. In JavaScript, TypeScript and TSX an object property with an
+identifier key and an arrow or function expression as its value defines a
+function. These bodies can also be clone candidates. A string or computed
+key contributes no such definition.
+
 A generator function expression is a definition where a variable is declared
 with it: `const g = function* () {}`, also with `let`, in JavaScript with
 `var`, and in TypeScript under `as` or `satisfies`. As an object property, a

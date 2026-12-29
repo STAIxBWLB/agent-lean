@@ -983,6 +983,29 @@ fn changed_lines_failures() {
 }
 
 #[test]
+fn trait_signatures_and_typescript_property_functions_are_definitions() {
+    let d = Dir::repo("trait-and-pair");
+    d.write(
+        "job.rs",
+        "trait Task {\n    fn run(&self);\n}\nstruct Job;\nimpl Task for Job { fn run(&self) {} }\n",
+    );
+    d.write("table.ts", "export const table = { pairTs: () => 1 };\n");
+    d.write("call.tsx", "function useTable() { table.pairTs(); }\n");
+    d.commit();
+    let at = known(&d.0, &["at", "job.rs:2"]);
+    assert_eq!(
+        rows(&at),
+        ["job.rs:1-3 iface Task", "job.rs:2-2 method run"]
+    );
+    assert_eq!(at["symbols"][1]["owner"], "Task");
+    assert_eq!(known(&d.0, &["callers", "run"])["defs"], 2);
+    let callers = known(&d.0, &["callers", "pairTs"]);
+    assert_eq!(rows(&callers), ["call.tsx:1 fn useTable ?"]);
+    let callees = known(&d.0, &["callees", "useTable", "--rev", "HEAD"]);
+    assert_eq!(rows(&callees), ["table.ts:1 fn pairTs ?"]);
+}
+
+#[test]
 fn shell_edges_stay_in_their_language_on_disk_and_at_a_revision() {
     let d = Dir::repo("shell");
     d.write("lib.bash", "function shared { :; }\n");
