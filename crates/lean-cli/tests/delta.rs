@@ -1404,3 +1404,27 @@ fn disk_ignore_precedence_and_pinned_isolation() {
         assert_eq!(out.stdout, original.stdout);
     }
 }
+
+#[test]
+fn static_go_and_swift_dependencies_compare_identities_on_both_sides() {
+    let (d, base) = one_commit("static-packages", &[
+        ("go.mod", b"module demo\nrequire (\nexample.org/old v1.0.0\nexample.org/kept v1.0.0\n)\n"),
+        ("app/Package.swift", br#"import PackageDescription
+let package = Package(name: "A", dependencies: [.package(path: "../Old"), .package(url: "https://example.org/kept", from: "1.0.0")])"#)
+    ]);
+    write(&d.0,"go.mod",b"module demo\nrequire example.org/new v1.0.0 // indirect\nrequire example.org/kept v1.1.0\n");
+    write(&d.0,"app/Package.swift",br#"let package = Package(name: "A", dependencies: [.package(path: "../New"), .package(url: "https://example.org/kept", from: "1.1.0")])"#);
+    let head = commit_all(&d.0, "update modules");
+    let v = json(&alean(
+        &d.0,
+        &["delta", &format!("{base}..{head}"), "--json"],
+    ));
+    assert_eq!(
+        v["dependencies"],
+        serde_json::json!({
+            "added":[{"manifest":"app/Package.swift","name":"../New"},{"manifest":"go.mod","name":"example.org/new"}],
+            "removed":[{"manifest":"app/Package.swift","name":"../Old"},{"manifest":"go.mod","name":"example.org/old"}],
+            "unread":[]
+        })
+    );
+}

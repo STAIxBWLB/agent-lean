@@ -391,7 +391,13 @@ to `not-computed`. All file paths are repository-relative.
 
 Both unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
 8 MiB per blob) and `binary` (NUL in the first 8,000 bytes). Dependency
-extraction supports `Cargo.toml`, `package.json` and `pyproject.toml`. Changes to `Package.swift` are listed as `unsupported-manifest`.
+extraction supports `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod` and static `Package.swift`.
+Go compares module paths in direct and block `require` directives, including
+indirect dependencies. Replacements and version changes do not add names.
+Swift compares literal URLs and paths from the package dependency array,
+excluding target dependencies. Dynamic manifests, interpolated values and
+URLs containing user information, queries or fragments are reported as
+`unsupported-manifest`. No manifest code is run.
 With `--comments`, both revisions use the comment rules of `debt`.
 Coverage includes readable fallback markers before pairing, even when
 their texts cancel. Check `markers.unread` separately. An unknown result

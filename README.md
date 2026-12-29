@@ -337,10 +337,11 @@ from the versions named above.
 
 It reports the changed files with their line counts (`null` for a binary file),
 dependencies added and removed per manifest (`Cargo.toml`, `package.json`,
+`go.mod` require paths, static `Package.swift` package URLs or paths,
 `pyproject.toml`, where only `project.dependencies`, `project.optional-dependencies`
 and `dependency-groups` are read, so `tool.poetry` or `tool.uv` tables are not
 seen; a version change is not a new dependency; other known
-manifests including `Package.swift` and a manifest that does not parse are listed as `unread`), and
+manifests including dynamic `Package.swift` declarations and a manifest that does not parse are listed as `unread`), and
 `ponytail:` markers added and removed, compared as a multiset of text per file,
 so a marker that only moved is neither. `--json` prints `lean.delta/v1`.
 

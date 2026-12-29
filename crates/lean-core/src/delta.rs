@@ -5,6 +5,8 @@
 //! the diff and the blob reads run against a scratch git directory that borrows only the
 //! repository's object store (see [`Isolated`]).
 
+mod manifests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1068,16 +1070,17 @@ fn base_name(path: &str) -> &str {
 
 /// Manifests that changed but are not read.
 fn unsupported_manifest(name: &str) -> bool {
-    name == "go.mod"
-        || name == "Package.swift"
-        || name == "Gemfile"
+    name == "Gemfile"
         || name == "pom.xml"
         || name.starts_with("build.gradle")
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
 fn supported_manifest(name: &str) -> bool {
-    matches!(name, "Cargo.toml" | "package.json" | "pyproject.toml")
+    matches!(
+        name,
+        "Cargo.toml" | "package.json" | "pyproject.toml" | "go.mod" | "Package.swift"
+    )
 }
 
 /// PEP 503 name normalization, applied to the name part of a requirement string.
@@ -1112,6 +1115,8 @@ fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
     // A dependency field of the wrong type is unreadable, not empty.
     let bad = std::cell::Cell::new(false);
     match name {
+        "go.mod" => return manifests::go_modules(text),
+        "Package.swift" => return manifests::swift_packages(text),
         "Cargo.toml" => {
             let v: toml::Table = text.parse().map_err(|_| ())?;
             // `dev_dependencies` and `build_dependencies` are the legacy spellings Cargo still reads.
@@ -1545,7 +1550,13 @@ fn compare(cwd: &Path, range: &Range, comments: Option<CommentReader>, worktree:
                             return Err(r);
                         }
                         let t = std::str::from_utf8(b).map_err(|_| "not-utf-8")?;
-                        manifest_names(name, t).map_err(|()| "parse-error")
+                        manifest_names(name, t).map_err(|()| {
+                            if name == "Package.swift" {
+                                "unsupported-manifest"
+                            } else {
+                                "parse-error"
+                            }
+                        })
                     }
                 }
             };
