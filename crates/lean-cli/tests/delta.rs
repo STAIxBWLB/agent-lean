@@ -1438,15 +1438,23 @@ fn sql_compares_declarations_without_leaking_statement_text() {
                 "up.sql",
                 b"CREATE TABLE jobs(id INT);\nDROP VIEW v;\nDROP VIEW v;\n",
             ),
-            ("unsupported.sql", b"CREATE VIEW v AS SELECT 1;"),
+            ("mixed.sql", b"UPDATE seeds SET code = 1;\nCREATE VIEW old_v AS SELECT 1;\nDROP TABLE gone;\nDROP TABLE gone;"),
+            ("unsafe.sql", b"DROP TABLE old;"),
         ],
     );
     write(&d.0, "up.sql", b"-- DROP TABLE hidden;\nCREATE TABLE jobs(id TEXT DEFAULT 'sql_fixture_literal; value');\nDROP VIEW v;\nCREATE UNIQUE INDEX ids ON jobs(id);");
     write(
         &d.0,
-        "unsupported.sql",
-        b"DROP VIEW v; INSERT INTO t VALUES (3);",
+        "mixed.sql",
+        b"DROP TABLE gone;\nINSERT INTO seeds(code) VALUES ('sql_fixture_literal; DROP TABLE fake;');\n-- DROP TABLE fake;\nDELETE FROM seeds WHERE code=2;\nCREATE TABLE ready(id int);",
     );
+    write(&d.0, "unsupported.sql", b"INSERT INTO seeds VALUES (3);");
+    write(
+        &d.0,
+        "unsafe.sql",
+        b"CREATE TABLE leaked(i int); INSERT INTO seeds VALUES ('cut; DROP TABLE fake;",
+    );
+
     let check = |out: Output| {
         assert!(out.status.success(), "{out:?}");
         assert!(!String::from_utf8_lossy(&out.stdout).contains("sql_fixture_literal"));
@@ -1455,6 +1463,7 @@ fn sql_compares_declarations_without_leaking_statement_text() {
         assert_eq!(
             sql["added"],
             serde_json::json!([
+                {"operation":"create","kind":"table","name":"ready","path":"mixed.sql","line":5},
                 {"operation":"create","kind":"table","name":"jobs","path":"up.sql","line":2},
                 {"operation":"create","kind":"index","name":"ids","path":"up.sql","line":4}
             ])
@@ -1462,6 +1471,8 @@ fn sql_compares_declarations_without_leaking_statement_text() {
         assert_eq!(
             sql["removed"],
             serde_json::json!([
+                {"operation":"create","kind":"view","name":"old_v","path":"mixed.sql","line":2},
+                {"operation":"drop","kind":"table","name":"gone","path":"mixed.sql","line":4},
                 {"operation":"create","kind":"table","name":"jobs","path":"up.sql","line":1},
                 {"operation":"drop","kind":"view","name":"v","path":"up.sql","line":3}
             ])
@@ -1469,6 +1480,8 @@ fn sql_compares_declarations_without_leaking_statement_text() {
         assert_eq!(
             sql["unread"],
             serde_json::json!([
+                {"path":"mixed.sql","reason":"partial-sql"},
+                {"path":"unsafe.sql","reason":"unsupported-sql"},
                 {"path":"unsupported.sql","reason":"unsupported-sql"}
             ])
         );
@@ -1480,5 +1493,7 @@ fn sql_compares_declarations_without_leaking_statement_text() {
     let table = String::from_utf8(alean(&d.0, &["delta", &range]).stdout).unwrap();
     assert!(!table.contains("sql_fixture_literal"));
     assert!(table.contains("SQL added create index ids in up.sql:4"));
+    assert!(table.contains("SQL added create table ready in mixed.sql:5"));
+    assert!(table.contains("SQL partially read mixed.sql (partial-sql)"));
     assert!(table.contains("SQL not read unsupported.sql (unsupported-sql)"));
 }

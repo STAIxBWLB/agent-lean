@@ -86,11 +86,47 @@ impl Lang {
             "ts" | "mts" | "cts" => Lang::Ts,
             "tsx" => Lang::Tsx,
             "js" | "mjs" | "cjs" | "jsx" => Lang::Js,
-            "py" => Lang::Python,
+            "py" | "pyi" => Lang::Python,
             "go" => Lang::Go,
             "sh" | "bash" => Lang::Shell,
             _ => return None,
         })
+    }
+
+    /// Extensionless files need a second check against the actual source.
+    pub fn candidate(path: &str) -> Option<Lang> {
+        Self::of(path).or_else(|| {
+            let name = path.rsplit('/').next()?;
+            (!name.is_empty() && !name.contains('.')).then_some(Lang::Shell)
+        })
+    }
+
+    /// Check the first line only, without resolving or executing an interpreter.
+    pub fn accepts(self, path: &str, source: &str) -> bool {
+        if self != Lang::Shell || Self::of(path).is_some() {
+            return true;
+        }
+        let Some(line) = source.strip_prefix("#!").and_then(|s| s.lines().next()) else {
+            return false;
+        };
+        if line.len() > 254 || line.contains(['\0', '\r']) {
+            return false;
+        }
+        let mut words = line.split([' ', '\t']).filter(|s| !s.is_empty());
+        match words.next() {
+            Some("/bin/sh" | "/bin/bash" | "/usr/bin/sh" | "/usr/bin/bash") => {
+                words.next().is_none_or(|flag| {
+                    flag.starts_with('-')
+                        && flag.len() > 1
+                        && flag[1..].bytes().all(|c| c.is_ascii_alphabetic())
+                        && words.next().is_none()
+                })
+            }
+            Some("/usr/bin/env") => {
+                matches!(words.next(), Some("sh" | "bash")) && words.next().is_none()
+            }
+            _ => false,
+        }
     }
 
     fn compiled(self, calls: bool) -> &'static (Language, Query) {
@@ -525,6 +561,37 @@ fn parse(parser: &mut Parser, src: &str, until: Instant) -> Option<Tree> {
         None,
         Some(ParseOptions::new().progress_callback(&mut check)),
     )
+}
+
+/// Bash 0.25 can read the escaped apostrophe in `${rest#*\'}` as the start
+/// of a string, losing the surrounding function. Retry once at identical
+/// byte offsets. Keep the original tree unless every edit is in a pattern.
+fn parse_source(lang: Lang, parser: &mut Parser, src: &str, until: Instant) -> Option<Tree> {
+    let tree = parse(parser, src, until)?;
+    const END: &str = r"\'}";
+    if lang != Lang::Shell || !tree.root_node().has_error() || !src.contains(END) {
+        return Some(tree);
+    }
+    let retry = parse(parser, &src.replace(END, r"\?}"), until)?;
+    let root = retry.root_node();
+    if root.has_error() {
+        return Some(tree);
+    }
+    for (at, _) in src.match_indices(END) {
+        if late(until).is_break() {
+            return None;
+        }
+        if src[..at].ends_with('\\')
+            || !root
+                .named_descendant_for_byte_range(at, at + 2)
+                .is_some_and(|n| {
+                    n.kind() == "regex" && n.parent().is_some_and(|p| p.kind() == "expansion")
+                })
+        {
+            return Some(tree);
+        }
+    }
+    Some(retry)
 }
 
 fn late(until: Instant) -> ControlFlow<()> {
@@ -1439,7 +1506,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
     let (language, query) = lang.compiled(with_calls);
     let mut parser = Parser::new();
     parser.set_language(language).expect("a supported grammar");
-    let mut file = parse(&mut parser, src, until).ok_or(Unread::Late)?;
+    let mut file = parse_source(lang, &mut parser, src, until).ok_or(Unread::Late)?;
     if lang == Lang::Js
         && file.root_node().has_error()
         && let Some(named) = this_as_a_name(src)
@@ -1539,18 +1606,36 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
                             .any(|t| t.kind() == "type");
                     }
                     "binding" => {
-                        if !type_only
-                            && !c
-                                .node
-                                .children(&mut c.node.walk())
-                                .any(|t| t.kind() == "type")
+                        let orig = if lang == Lang::Rust {
+                            // A macro's tokens can be parsed as their own source file.
+                            if piece.depth != 0
+                                || !tree.root_node().child_with_descendant(c.node).is_some_and(
+                                    |item| item.kind() == "use_declaration" && !item.has_error(),
+                                )
+                            {
+                                continue;
+                            }
+                            c.node.child_by_field_name("path").and_then(type_name)
+                        } else {
+                            if type_only
+                                || c.node
+                                    .children(&mut c.node.walk())
+                                    .any(|t| t.kind() == "type")
+                            {
+                                continue;
+                            }
+                            c.node.child_by_field_name("name")
+                        };
+                        if let Some(orig) = orig
                             && let Some(local) = c.node.child_by_field_name("alias")
-                            && let Some(orig) = c.node.child_by_field_name("name")
                             && !local.is_missing()
                             && !orig.is_missing()
                         {
                             let original = &src[orig.byte_range()];
                             let alias = &src[local.byte_range()];
+                            if lang == Lang::Rust && (alias == "_" || original == "_") {
+                                continue;
+                            }
                             if !alias.is_empty() && !original.is_empty() && alias != original {
                                 imports
                                     .entry(alias.to_owned())

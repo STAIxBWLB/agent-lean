@@ -60,9 +60,10 @@ it reads files on disk, so `head` alone cannot identify their contents.
 | `omitted` | `callees` when rows were withheld | Array of called names over the ambiguity limit |
 | `omitted[].name` | Each omission | Called name |
 | `omitted[].defs` | Each omission | Number of withheld rows |
-| `skipped` | Every `symbol-not-found` answer. Also known disk `pr-context`, known `pr-context --changed-lines`, completed `at`, `callers --calls`, qualified or file-scoped lookups, and any other completed lookup with nonzero `nesting` | Paths excluded by the reader, counted once each |
+| `unsupported_extensions` | Completed scans with `--extensions` | Counts by final suffix, totaling `skipped.unsupported_language` |
+| `skipped` | Completed scans with `--extensions`. Every `symbol-not-found` answer. Also known disk `pr-context`, known `pr-context --changed-lines`, completed `at`, `callers --calls`, qualified or file-scoped lookups, and any other completed lookup with nonzero `nesting` | Paths excluded by the reader, counted once each |
 | `skipped.unsupported_kind` | With `skipped` | Non-regular files, including symlinks and submodules, or tracked paths missing on disk |
-| `skipped.unsupported_language` | With `skipped` | Unrecognized file extensions |
+| `skipped.unsupported_language` | With `skipped` | Unsupported extensions and unrecognized extensionless files |
 | `skipped.size` | With `skipped` | File over 8 MiB, including an oversized old blob for `--changed-lines` |
 | `skipped.encoding` | With `skipped` | Non-UTF-8 path or head content |
 | `skipped.python_indentation` | With `skipped` | Python sources over 383 indent widths |
@@ -75,9 +76,12 @@ definitions for calls without a receiver or on the object itself. If a
 called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
 
-For plain calls in JavaScript, TypeScript and Python the reader also tries
+For plain calls in Rust, JavaScript, TypeScript and Python the reader also tries
 the original name of an explicitly renamed top-level named import. Both
 the spelling in the call and that inferred name give ambiguous edges.
+Rust includes grouped imports such as `use api::{save as put, load as get}`.
+Only file-level imports count. Globs, `self as`, `as _`, conflicting aliases
+and renames inside modules or functions give no inferred name.
 This does not resolve module paths, shadowing, default or namespace imports,
 or re-exports. A miss still counts only written calls of that name.
 
@@ -163,7 +167,7 @@ owner named `r`. Rust uses the impl type and Go uses
 the method receiver type. A file scope (`--in`) restricts the requested
 definitions and still permits callers and callees in other files. A bare
 name without `--in` omits `owner` and `definitions`. If the lookup finds a
-definition, it also omits `skipped` unless `--calls` is set or `skipped.nesting`
+definition, it also omits `skipped` unless `--calls` or `--extensions` is set or `skipped.nesting`
 is nonzero.
 
 `at` counts skips for its requested path and keeps `skipped` on `file-not-read`.
@@ -172,14 +176,20 @@ On `symbol-not-found` they include `skipped` even for a bare name and even
 when all counts are zero. If `skipped.unsupported_language` is positive, the
 definition may be in an unread file. Try `alean rw . --callers=NAME` with the
 optional engine, which reads more languages. An incomplete scan or failed
-revision lookup omits `skipped`.
+revision lookup omits `skipped` and `unsupported_extensions`.
+
+For both `facts` and `clones`, `--extensions` groups unsupported paths by
+their last suffix, including the dot and preserving case. `(none)` covers
+names with no suffix, including `.profile` and names ending in a dot.
+A completed scan with no such paths gives `{}`. The flag adds no key to
+the `skipped` object. It does not expand the set of paths scanned.
 
 Both forms of `pr-context BASE` without `--rev` compare the merge base of
 BASE and HEAD with the disk snapshot described under [lean.delta](#leandelta).
 `head` identifies HEAD. Both return `skipped` for changed destination paths.
 With `--rev COMMIT`, the comparison uses the merge base with COMMIT and
-the committed files only. Plain pinned queries omit `skipped`, unless
-`skipped.nesting` is not zero.
+the committed files only. Plain pinned queries omit `skipped` unless
+`--extensions` is set or `skipped.nesting` is nonzero.
 
 Plain `pr-context` includes all definitions in changed files. `--changed-lines`
 selects definitions spanning added or replaced head
@@ -203,7 +213,18 @@ substitutions. Quoted names, expansions, paths and strings passed to
 `eval` or `trap` do not. The reader does not follow `source`, `.` or aliases.
 A builtin or external command can match a same-named shell function even
 where it is never loaded. The ambiguity flag cannot distinguish these.
-Scripts without an extension and other dialects such as `.zsh` are skipped.
+For a basename containing no dot, the first line must start with `#!`
+and name `sh` or `bash` under `/bin` or `/usr/bin`, or use `/usr/bin/env`
+followed by just `sh` or `bash`. Direct paths allow one flag group of
+ASCII letters. The line is limited to 256 bytes before LF or CRLF.
+Mode bits do not select the interpreter. Files with another suffix such
+as `.zsh` stay outside this check. If an escaped apostrophe at the end
+of a parameter pattern breaks the Bash parse, the reader retries once
+with a same-width escape. It accepts a clean parse only when all affected
+escapes are in expansion patterns. The same detection applies to
+`clones` and comment scanning. Python reads `.py` and `.pyi` together.
+A stub counts as its own definition even if a matching implementation
+exists. Overloads are separate definitions. `.pyw` stays unsupported.
 For Swift, C, Java and Ruby use `alean rw . --callers=NAME` and check
 `alean rw . --skipped`. The engine has its own index and contracts.
 Reading a Swift package manifest in `delta` does not enable Swift facts.
@@ -356,9 +377,9 @@ to `not-computed`. All file paths are repository-relative.
 | `sql.removed[].operation` | Each row | create, alter or drop |
 | `sql.removed[].kind` | Each row | table, view or index |
 | `sql.removed[].name` | Each row | Object name with qualifiers and original identifier quotes |
-| `sql.unread` | With `sql` | Migrations with no reliable comparison |
+| `sql.unread` | With `sql` | Migrations with partial or unavailable comparisons |
 | `sql.unread[].path` | Each unread migration | File path |
-| `sql.unread[].reason` | Each unread migration | Blob reason, `not-utf-8` or `unsupported-sql` |
+| `sql.unread[].reason` | Each unread migration | Blob reason, `not-utf-8`, `partial-sql` or `unsupported-sql` |
 | `dependencies` | Always | Dependency names compared per manifest path, ignoring version-only edits |
 | `dependencies.added` | Always | Array of introduced names |
 | `dependencies.added[].manifest` | Each addition | Manifest path |
@@ -409,12 +430,19 @@ to `not-computed`. All file paths are repository-relative.
 | `quality.rows[].origin` | Each regression | `preexisting-worse`, `new-symbol` or `moved` |
 
 SQL compares the tokens of CREATE, ALTER and DROP statements for tables,
-indexes and views, including duplicates. A body edit removes the old
+indexes and views, including duplicates and index access methods such as
+`USING gin`. A body edit removes the old
 statement and adds the new one. Spacing and ordinary comments between
 tokens do not matter. Transaction wrappers contribute no rows. This is a
-header scan with opaque expressions. Unsupported statements, mixed DML,
-dollar strings, unbalanced input and over-budget files make the entire
-file unread. The limits are 4,096 statements per file, 65,536 tokens per
+header scan with opaque expressions. In a mixed migration, ordinary
+INSERT INTO, UPDATE and DELETE FROM statements can be skipped. The same
+holds for CREATE SEQUENCE, PostgreSQL functions with a single dollar-quoted
+body after AS, and triggers using EXECUTE FUNCTION or PROCEDURE. A path
+with skipped statements and supported declarations on either side stays
+in `sql.unread` with `partial-sql` even if all declarations cancel.
+Only the comparable statements produce rows. A file containing only
+skipped statements, an unrecognized statement, unsafe boundaries or
+over-budget input gives `unsupported-sql` and no rows for the path. The limits are 4,096 statements per file, 65,536 tokens per
 statement and 1,024 bytes per qualified object name. No SQL runs.
 
 The unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
@@ -541,7 +569,8 @@ means `unknown` or a write failure. Without
 | `floor` | Known | `true`. Findings are lower bounds |
 | `files` | Known | Source files analyzed |
 | `skipped` | Known | Files skipped by the rules below |
-| `unsupported_language` | Known JSON | Reached files outside the recognized extensions, including documents and data |
+| `unsupported_language` | Known JSON | Reached files outside supported languages, including documents and data |
+| `unsupported_extensions` | Known JSON with `--extensions` | Counts by suffix as in `facts`, totaling `unsupported_language` |
 | `total_loc` | Known | Sum of inclusive function spans, including short functions and overlaps |
 | `dup_loc` | Known | Lines in matched spans, excluding one longest member per cluster |
 | `dup_pct` | Known | Duplicated percentage of `total_loc` rounded to one decimal, zero if empty |
@@ -590,9 +619,9 @@ repository is the one around the directory: an inherited `GIT_DIR`,
 it cannot read a directory or an ignore file, the answer is `unknown`, never a
 walk.
 
-The scan uses the languages of `facts`. Other extensions count in
-`unsupported_language` separately from `skipped`. This count is absent from
-XML. For more languages try `alean rw DIR --clones`. The scan ignores
+The scan uses the languages of `facts`. Files outside them count in
+`unsupported_language` separately from `skipped`. The `--extensions` flag
+also breaks down the table by suffix. XML omits both counts. For more languages try `alean rw DIR --clones`. The scan ignores
 symlinks and, below the scan directory, directories named `.git`,
 `.worktrees`, `target`, `node_modules`, `.venv` or `__pycache__`. It counts invalid UTF-8 file
 paths in `skipped`, as well as selected files that exceed 8 MiB, contain

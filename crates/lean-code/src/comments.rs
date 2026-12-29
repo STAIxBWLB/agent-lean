@@ -1,6 +1,6 @@
 //! Syntax-aware comment spans for the optional marker scan.
 
-use super::{Lang, late, parse, shallow, too_many_indents};
+use super::{Lang, late, parse_source, shallow, too_many_indents};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use tree_sitter::Parser;
@@ -8,18 +8,18 @@ use tree_sitter::Parser;
 /// Keep delimiters and group consecutive line comments for marker continuations.
 /// `None` means no reliable scan. Rust already has a dedicated lexical scanner.
 pub fn ranges(path: &str, bytes: &[u8]) -> Option<Vec<Range<usize>>> {
-    let lang = Lang::of(path)?;
+    let lang = Lang::candidate(path)?;
     if lang == Lang::Rust || bytes.len() > 8 * 1024 * 1024 || bytes.contains(&0) {
         return None;
     }
     let until = Instant::now() + Duration::from_secs(30);
     let src = std::str::from_utf8(bytes).ok()?;
-    if lang == Lang::Python && too_many_indents(src) {
+    if !lang.accepts(path, src) || (lang == Lang::Python && too_many_indents(src)) {
         return None;
     }
     let mut parser = Parser::new();
     parser.set_language(&lang.compiled(false).0).ok()?;
-    let tree = parse(&mut parser, src, until)?;
+    let tree = parse_source(lang, &mut parser, src, until)?;
     if tree.root_node().has_error() {
         return None;
     }
@@ -109,6 +109,10 @@ mod tests {
         ] {
             assert_eq!(comments(path, text), [expected], "{path}");
         }
+        assert_eq!(
+            comments("tool.sh", r"work() { rest=${rest#*\'}; next; } # tag: real"),
+            ["# tag: real"]
+        );
         assert!(comments("a.py", "s = '# tag: example'").is_empty());
     }
 

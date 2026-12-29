@@ -14,6 +14,9 @@
 (declaration_list (const_item name: (identifier) @name) @var)
 (declaration_list (static_item name: (identifier) @name) @var)
 
+; Groups nest. The reader checks the outermost item for a file-scope use.
+(use_as_clause) @binding
+
 (call_expression function: (identifier) @call)
 ; `read` takes `@member` apart: see ecma.scm. In `Self::f()` and `<Self as T>::f()` the path is the
 ; object, in `self::f()` a module.

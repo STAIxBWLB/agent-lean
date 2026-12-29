@@ -11,6 +11,7 @@ use std::process::{Command, ExitCode};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::facts::{Extensions, count_extension};
 use clap::Args;
 use lean_code::Lang;
 use lean_code::clones::{Detector, Group, Report};
@@ -27,6 +28,9 @@ pub struct ClonesArgs {
     /// Print lean.clones/v1 JSON.
     #[arg(long)]
     json: bool,
+    /// Show counts by unsupported extension in JSON or the table.
+    #[arg(long)]
+    extensions: bool,
     /// Show at most N groups, keeping full totals.
     #[arg(long, value_name = "N", default_value_t = 80)]
     limit: usize,
@@ -40,7 +44,15 @@ struct Scan {
     files: usize,
     skipped: usize,
     unsupported_language: usize,
+    extensions: Option<Extensions>,
     report: Report,
+}
+
+impl Scan {
+    fn unsupported(&mut self, name: &str) {
+        self.unsupported_language += 1;
+        count_extension(&mut self.extensions, name);
+    }
 }
 
 /// Most directory entries walked, or listed files looked at.
@@ -308,31 +320,37 @@ fn plain_dir(root: &Path, dir: &Path, seen: &mut HashMap<PathBuf, bool>) -> Resu
 
 type Parsed = (Detector, Result<(), &'static str>);
 
-fn read_file(
-    root: &Path,
-    name: &str,
-    lang: Lang,
-    until: Instant,
-) -> Result<Option<Parsed>, &'static str> {
+enum ReadError {
+    Skipped,
+    Unsupported,
+    Failed(&'static str),
+}
+
+fn read_file(root: &Path, name: &str, lang: Lang, until: Instant) -> Result<Parsed, ReadError> {
     let path = root.join(name);
     let meta = path
         .symlink_metadata()
-        .map_err(|_| "cannot inspect source")?;
+        .map_err(|_| ReadError::Failed("cannot inspect source"))?;
     if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return Ok(None);
+        return Err(ReadError::Skipped);
     }
     let src = match fs::read_to_string(path) {
         Ok(s) if !s.contains(char::from(0)) => s,
-        Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err("cannot read source"),
-        _ => return Ok(None),
+        Err(e) if e.kind() != io::ErrorKind::InvalidData => {
+            return Err(ReadError::Failed("cannot read source"));
+        }
+        _ => return Err(ReadError::Skipped),
     };
+    if !lang.accepts(name, &src) {
+        return Err(ReadError::Unsupported);
+    }
     let mut file = Detector::default();
     // The prefix may hit a cumulative limit before this file's own error.
     let status = file.add(name, lang, &src, until);
-    Ok(Some((file, status)))
+    Ok((file, status))
 }
 
-fn scan(root: &Path) -> Result<Scan, String> {
+fn scan(root: &Path, extensions: bool) -> Result<Scan, String> {
     let until = Instant::now() + Duration::from_secs(30);
     let root: PathBuf = root.components().collect();
     if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -343,16 +361,19 @@ fn scan(root: &Path) -> Result<Scan, String> {
         None => walk(&root, until)?,
     };
     let mut sources = Vec::new();
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        extensions: extensions.then(Extensions::new),
+        ..Scan::default()
+    };
     for path in files {
         let Some(name) = path.to_str() else {
             scan.skipped += 1;
             continue;
         };
-        if let Some(lang) = Lang::of(name) {
+        if let Some(lang) = Lang::candidate(name) {
             sources.push((name.to_owned(), lang));
         } else {
-            scan.unsupported_language += 1;
+            scan.unsupported(name);
         }
     }
     sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -365,7 +386,7 @@ fn scan_sources(
     mut scan: Scan,
     sources: &[(String, Lang)],
     until: Instant,
-    read: impl Fn(&str, Lang) -> Result<Option<Parsed>, &'static str> + Sync,
+    read: impl Fn(&str, Lang) -> Result<Parsed, ReadError> + Sync,
 ) -> Result<Scan, String> {
     let mut detector = Detector::default();
     // Bound read-ahead and commit errors and token numbers in path order.
@@ -380,10 +401,18 @@ fn scan_sources(
             let _ = slot.get_or_init(|| read(name, *lang));
             None::<()>
         });
-        for (_, slot) in files {
-            let Some((file, status)) = slot.into_inner().ok_or("truncated")?? else {
-                scan.skipped += 1;
-                continue;
+        for ((name, _), slot) in files {
+            let (file, status) = match slot.into_inner().ok_or("truncated")? {
+                Ok(parsed) => parsed,
+                Err(ReadError::Skipped) => {
+                    scan.skipped += 1;
+                    continue;
+                }
+                Err(ReadError::Unsupported) => {
+                    scan.unsupported(name);
+                    continue;
+                }
+                Err(ReadError::Failed(reason)) => return Err(reason.into()),
             };
             detector.merge(file)?;
             status?;
@@ -444,20 +473,20 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
     let root = args.dir.to_string_lossy();
     if args.json {
         let groups: Vec<_> = page.iter().map(|g| group_json(r, g)).collect();
-        return writeln!(
-            out,
-            "{}",
-            json!({
-                "kind":KIND,"v":1,"status":"known","floor":true,"root":root,
-                "files":scan.files,"skipped":scan.skipped,
-                "unsupported_language":scan.unsupported_language,"total_loc":r.total_loc,
-                "dup_loc":r.dup_loc,"dup_pct":pct,"type2":exact,"type3":near,
-                "type3_candidates":r.type3_candidates,"type3_compared":r.type3_compared,
-                "type3_capped":r.type3_capped,"clone_groups":r.clusters,
-                "total":total,"shown":page.len(),"capped":capped,"offset":start,
-                "limit":limit,"has_more":end<total,"next_offset":end,"groups":groups
-            })
-        );
+        let mut answer = json!({
+            "kind":KIND,"v":1,"status":"known","floor":true,"root":root,
+            "files":scan.files,"skipped":scan.skipped,
+            "unsupported_language":scan.unsupported_language,"total_loc":r.total_loc,
+            "dup_loc":r.dup_loc,"dup_pct":pct,"type2":exact,"type3":near,
+            "type3_candidates":r.type3_candidates,"type3_compared":r.type3_compared,
+            "type3_capped":r.type3_capped,"clone_groups":r.clusters,
+            "total":total,"shown":page.len(),"capped":capped,"offset":start,
+            "limit":limit,"has_more":end<total,"next_offset":end,"groups":groups
+        });
+        if let Some(counts) = &scan.extensions {
+            answer["unsupported_extensions"] = json!(counts);
+        }
+        return writeln!(out, "{answer}");
     }
     if xml {
         writeln!(
@@ -541,6 +570,15 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
             )?;
         }
         writeln!(out)?;
+        if let Some(counts) = &scan.extensions {
+            for (extension, count) in counts {
+                writeln!(
+                    out,
+                    "  {} outside supported languages: {count}",
+                    printable(extension)
+                )?;
+            }
+        }
         if r.type3_capped {
             writeln!(
                 out,
@@ -554,7 +592,7 @@ fn render(out: &mut impl Write, args: &ClonesArgs, xml: bool, scan: &Scan) -> io
 
 pub fn run(args: ClonesArgs, xml: bool) -> ExitCode {
     let mut out = io::stdout().lock();
-    match scan(&args.dir) {
+    match scan(&args.dir, args.extensions) {
         Ok(scan) => match render(&mut out, &args, xml, &scan).and_then(|()| out.flush()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(3),
@@ -590,10 +628,10 @@ mod tests {
             let until = Instant::now() + Duration::from_millis(250);
             let result = scan_sources(Scan::default(), &paths, until, |name, _| {
                 if name == "a.py" {
-                    return first.map_or(Ok(None), Err);
+                    return Err(first.map_or(ReadError::Skipped, ReadError::Failed));
                 }
                 std::thread::sleep(until.saturating_duration_since(Instant::now()));
-                Err("truncated")
+                Err(ReadError::Failed("truncated"))
             });
             assert_eq!(result.err().as_deref(), Some(first.unwrap_or("truncated")));
         }

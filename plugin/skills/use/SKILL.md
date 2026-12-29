@@ -7,7 +7,7 @@ Identify the behavior and one boundary. If both are covered, recommend no change
 
 On `symbol-not-found`, a positive `skipped.unsupported_language` means an unread file may define the name. Check `similar` and retry a verified name. `similar_complete: false` means a timeout. `calls_by_name` is a name-only floor. For calls without a definition, trace imports or inspect call sites.
 
-Use facts for `.sh` and `.bash`. For Swift, C, Java or Ruby try `alean rw . --callers=NAME` and check `alean rw . --skipped`. Check `sql.unread` in `alean delta HEAD^..HEAD --json` for SQL gaps.
+Use facts for `.sh`, `.bash`, extensionless sh/bash scripts with a shebang and `.pyi` stubs. Add `--extensions` to facts or clones for unsupported suffix counts. For Swift, C, Java or Ruby try `alean rw . --callers=NAME` and check `alean rw . --skipped`. Check `sql.unread` in `alean delta HEAD^..HEAD --json` for SQL gaps.
 
 Choose the narrowest command.
 

@@ -564,7 +564,7 @@ fn the_ignore_file_of_the_user_counts_and_no_other_setting() {
     d.copy("mine/c.ts");
     let rules = "*.mine.ts\n/mine/\n";
     let ran = d.0.join("ran");
-    let monitor = d.0.join("monitor");
+    let monitor = d.0.join("monitor.helper");
     program(&monitor, &format!(": > '{}'", ran.display()));
     fs::create_dir_all(d.0.join("home/.config/git")).unwrap();
     fs::write(d.0.join("home/rules"), rules).unwrap();
@@ -787,7 +787,7 @@ fn the_git_of_macos_without_developer_tools_is_no_git() {
         let out = with_fake_git(&d, &format!("echo '{message}' >&2; exit 1"));
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(report["files"], 1);
+        assert_eq!(report["files"], 2); // a.ts and the shell stub in bin/git
     }
     // Any other failure stays one.
     let out = with_fake_git(&d, "echo 'error: xcrun: error: no' >&2; exit 1");
@@ -801,7 +801,7 @@ fn the_monitor_of_the_repository_is_not_started() {
     d.copy("a.ts");
     d.git("", &["add", "."]);
     let ran = d.0.join("ran");
-    let monitor = d.0.join("monitor");
+    let monitor = d.0.join("monitor.helper");
     // A builtin: only git is on PATH.
     program(&monitor, &format!(": > '{}'", ran.display()));
     d.git("", &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
@@ -881,4 +881,104 @@ fn ending_alean_ends_the_program_it_runs() {
         stat.trim().is_empty() || stat.trim().starts_with('Z')
     });
     assert!(gone, "{pid} is still running");
+}
+
+#[test]
+fn extensionless_shell_clones_require_an_unambiguous_first_line() {
+    let d = Dir::new("shebang");
+    for (file, line) in [
+        ("build", "#!/bin/sh"),
+        ("deploy", "#!/usr/bin/env bash\r"),
+        ("later", "\n#!/bin/bash"),
+        ("python", "#!/usr/bin/env python3"),
+        ("other.txt", "#!/bin/sh"),
+    ] {
+        let body = "ping one two three; ".repeat(12);
+        fs::write(
+            d.0.join("test").join(file),
+            format!("{line}\nworker() {{ {body}}}\n"),
+        )
+        .unwrap();
+    }
+    symlink("build", d.0.join("test/link")).unwrap();
+    let plain = d.json();
+    assert_eq!(members(&plain), ["build", "deploy"]);
+    assert_eq!(plain["unsupported_language"], 3);
+    assert_eq!(plain["skipped"], 0);
+    d.git("", &["init", "-q"]);
+    d.git("", &["add", "test"]);
+    assert_eq!(d.clones("test", 0), plain);
+}
+
+#[test]
+fn extension_counts_are_opt_in_and_respect_the_clone_scan() {
+    let d = Dir::new("extensions");
+    let args = ["clones", "test", "--extensions", "--json"];
+    let plain = || serde_json::from_slice::<Value>(&d.run(&args, 0).stdout).unwrap();
+    d.copy("test/ok.ts");
+    assert_eq!(plain()["unsupported_extensions"], serde_json::json!({}));
+    for path in [
+        "a.swift",
+        "b.spec.swift",
+        "notes.md",
+        "book.MD",
+        "dir.v1/README",
+        "target/skip.swift",
+    ] {
+        d.copy(&format!("test/{path}"));
+    }
+    symlink("a.swift", d.0.join("test/link.swift")).unwrap();
+    fs::write(d.0.join("test/bad.rs"), [255]).unwrap();
+    assert!(d.json().get("unsupported_extensions").is_none());
+    assert_eq!(
+        d.run(&["test", "--clones", "--extensions"], 0).stdout,
+        d.run(&["test", "--clones"], 0).stdout
+    );
+    let report = plain();
+    assert_eq!(
+        report["unsupported_extensions"],
+        serde_json::json!({
+            ".swift": 2, ".md": 1, ".MD": 1, "(none)": 1
+        })
+    );
+    assert_eq!(report["unsupported_language"], 5);
+    assert_eq!(report["skipped"], 1);
+    let table = String::from_utf8(d.run(&args[..3], 0).stdout).unwrap();
+    for label in [".swift", ".md", ".MD", "(none)"] {
+        assert!(table.contains(label), "{table}");
+    }
+
+    d.git("", &["init", "-q"]);
+    d.git("", &["add", "test"]);
+    fs::write(d.0.join(".gitignore"), "*.swift\n").unwrap();
+    d.copy("test/ignored.swift");
+    let output = common::command(env!("CARGO_BIN_EXE_alean"))
+        .current_dir(&d.0)
+        .env("PATH", git_only_path())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        report
+    );
+}
+
+#[test]
+fn python_stubs_are_scanned_with_the_python_clone_threshold() {
+    let d = Dir::new("python-stubs");
+    let test = d.0.join("test");
+    for file in ["one.pyi", "two.pyi", "ignored.pyw"] {
+        fs::write(test.join(file), "def task() -> int: ...\n").unwrap();
+    }
+    let report = d.json();
+    assert_eq!(report["files"], 2);
+    assert_eq!(report["unsupported_language"], 1);
+    assert_eq!(report["total"], 0);
+    let long = format!("def task():\n{}", "    ping(1)\n".repeat(12));
+    for file in ["one.pyi", "two.pyi"] {
+        fs::write(test.join(file), &long).unwrap();
+    }
+    assert_eq!(members(&d.json()), ["one.pyi", "two.pyi"]);
 }

@@ -511,6 +511,14 @@ fn comments_separate_examples_from_real_markers_and_report_fallback() {
             "d.go",
             "package p\nvar s = `// ponytail: example` // ponytail: actual",
         ),
+        (
+            "api.pyi",
+            "def call(arg: str = '# ponytail: example') -> None: ...  # ponytail: actual",
+        ),
+        (
+            "launch",
+            "#!/bin/sh\necho '# ponytail: example'\n# ponytail: actual",
+        ),
         ("broken.js", "const = ;\n// ponytail: fallback"),
     ] {
         fs::write(d.0.join(name), text).unwrap();
@@ -523,7 +531,7 @@ fn comments_separate_examples_from_real_markers_and_report_fallback() {
         v["comments"]["unsupported_files"],
         serde_json::json!(["broken.js"])
     );
-    assert_eq!(v["totals"]["markers"], 5, "{v}");
+    assert_eq!(v["totals"]["markers"], 7, "{v}");
     assert_eq!(
         v["markers"]
             .as_array()
@@ -531,7 +539,7 @@ fn comments_separate_examples_from_real_markers_and_report_fallback() {
             .iter()
             .filter(|m| m["text"] == "actual")
             .count(),
-        4,
+        6,
         "{v}"
     );
 }

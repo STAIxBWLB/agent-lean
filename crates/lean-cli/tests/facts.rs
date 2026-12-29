@@ -1633,3 +1633,200 @@ fn explicit_import_aliases_add_only_uncertain_plain_calls() {
         }
     }
 }
+
+#[test]
+fn extensionless_shell_uses_the_selected_tree() {
+    let d = Dir::repo("shebang");
+    d.write("lib", "#!/bin/sh\nwork() { :; }\n");
+    let base = d.commit();
+    // These are regular non-executable files. Only the basename matters.
+    d.write("bin.v1/task", "#!/usr/bin/env bash\r\nrun() { work; }\r\n");
+    let head = d.commit();
+    for rev in [&[][..], &["--rev", &head]] {
+        let query = |args: &[&str]| known(&d.0, &[args, rev].concat());
+        assert_eq!(
+            rows(&query(&["at", "bin.v1/task:2"])),
+            ["bin.v1/task:2-2 fn run"]
+        );
+        assert_eq!(rows(&query(&["callers", "work"])), ["bin.v1/task:2 fn run"]);
+        assert_eq!(rows(&query(&["callees", "run"])), ["lib:2 fn work"]);
+        let changed = query(&["pr-context", &base, "--changed-lines"]);
+        assert_eq!(rows(&changed), ["bin.v1/task:2-2 fn run"]);
+        assert_eq!(changed["skipped"]["unsupported_language"], 0);
+        if rev.is_empty() {
+            d.write("bin.v1/task", "#!/usr/bin/env python3\nrun() { work; }\n");
+            assert_eq!(reason(&d.0, &["at", "bin.v1/task:2"]), "file-not-read");
+        }
+    }
+}
+
+#[test]
+fn non_shell_or_ambiguous_shebangs_stay_unread() {
+    let d = Dir::repo("shebang-skips");
+    d.write("entry.py", "#!/bin/sh\ndef start(): pass\n");
+    let skipped = [
+        ("notes.txt", "#!/bin/bash"),
+        (".profile", "#!/bin/sh"),
+        ("later", "\n#!/bin/sh"),
+        ("opts", "#!/usr/bin/env -S bash"),
+        ("other", "#!/usr/bin/env zsh"),
+        ("prefix", "#!/bin/shim"),
+    ];
+    for (path, first) in skipped {
+        d.write(path, format!("{first}\nstart() {{ :; }}\n"));
+    }
+    std::os::unix::fs::symlink("entry.py", d.0.join("link")).unwrap();
+    d.commit();
+    for rev in [&[][..], &["--rev", "HEAD"]] {
+        let v = known(&d.0, &[&["callers", "start", "--calls"], rev].concat());
+        assert_eq!(v["defs"], 1);
+        assert_eq!(v["skipped"]["unsupported_language"], skipped.len());
+        assert_eq!(v["skipped"]["unsupported_kind"], 1);
+    }
+}
+
+#[test]
+fn extensions_follow_the_files_each_facts_query_reached() {
+    let d = Dir::repo("extensions");
+    d.write("known.rs", "fn entry() {}\n");
+    d.write("notes.md", "before\n");
+    let base = d.commit();
+    d.write("one.test.swift", "one\n");
+    d.write("two.swift", "two\n");
+    d.write("more.MD", "after\n");
+    d.write("dir.v1/README", "plain\n");
+    d.write("dir.v1/script", "#!/bin/sh\nwork() { :; }\n");
+    d.write("bad.rs", [255]);
+    std::os::unix::fs::symlink("one.test.swift", d.0.join("link.swift")).unwrap();
+    let head = d.commit();
+    d.write("untracked.sql", "select 1;\n");
+    d.write(".git/info/exclude", "*.ignored\n");
+    d.write("hidden.ignored", "ignored\n");
+
+    let check = |v: Value, expected: Value| {
+        let total: u64 = expected
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|n| n.as_u64().unwrap())
+            .sum();
+        assert_eq!(v["unsupported_extensions"], expected, "{v}");
+        assert_eq!(v["skipped"]["unsupported_language"], total);
+        assert!(v["skipped"].get("unsupported_extensions").is_none());
+    };
+    let all = serde_json::json!({".swift":2, ".md":1, ".MD":1, "(none)":1});
+    for rev in [&[][..], &["--rev", &head]] {
+        let query = |args: &[&str]| known(&d.0, &[args, rev].concat());
+        let plain = query(&["callers", "entry"]);
+        assert!(plain.get("unsupported_extensions").is_none());
+        assert!(plain.get("skipped").is_none());
+        check(query(&["callers", "entry", "--extensions"]), all.clone());
+        let miss = alean(
+            &d.0,
+            &[&["callees", "absent", "--extensions"], rev].concat(),
+        );
+        assert_eq!(miss.status.code(), Some(3));
+        assert_eq!(json(&miss)["reason"], "symbol-not-found");
+        check(json(&miss), all.clone());
+        check(
+            query(&["at", "known.rs:1", "--extensions"]),
+            serde_json::json!({}),
+        );
+        let unread = alean(
+            &d.0,
+            &[&["at", "two.swift:1", "--extensions"], rev].concat(),
+        );
+        assert_eq!(json(&unread)["reason"], "file-not-read");
+        check(json(&unread), serde_json::json!({".swift":1}));
+        let mut changed = serde_json::json!({".swift":2, ".MD":1, "(none)":1});
+        if rev.is_empty() {
+            changed[".sql"] = 1.into();
+        }
+        check(
+            query(&["pr-context", &base, "--extensions"]),
+            changed.clone(),
+        );
+        check(
+            query(&["pr-context", &base, "--extensions", "--changed-lines"]),
+            changed,
+        );
+    }
+    let refused = alean(
+        &d.0,
+        &[
+            "callers",
+            "entry",
+            "--rev",
+            "missing-revision",
+            "--extensions",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(json(&refused).get("unsupported_extensions").is_none());
+}
+
+#[test]
+fn python_stubs_add_definitions_and_can_make_calls_ambiguous() {
+    let d = Dir::repo("python-stubs");
+    d.write("api.py", "def task(): return 1\n");
+    d.write("run.py", "def run(): task(); stub_only()\n");
+    d.write("other.pyw", "def stub_only(): pass\n");
+    let base = d.commit();
+    d.write(
+        "api.pyi",
+        "def task() -> int: ...\ndef stub_only() -> None: ...\nclass Job:\n    def step(self) -> int: ...\n",
+    );
+    let head = d.commit();
+    for rev in [&[][..], &["--rev", &head]] {
+        let query = |args: &[&str]| known(&d.0, &[args, rev].concat());
+        let at = query(&["at", "api.pyi:4"]);
+        assert_eq!(rows(&at), ["api.pyi:3-4 cls Job", "api.pyi:4-4 fn step"]);
+        assert_eq!(at["symbols"][1]["owner"], "Job");
+        let callers = query(&["callers", "task", "--calls"]);
+        assert_eq!(callers["defs"], 2);
+        assert_eq!(rows(&callers), ["run.py:1 fn run ?"]);
+        assert_eq!(callers["skipped"]["unsupported_language"], 1);
+        assert_eq!(rows(&query(&["callers", "stub_only"])), ["run.py:1 fn run"]);
+        assert_eq!(
+            rows(&query(&["callees", "run"])),
+            [
+                "api.py:1 fn task ?",
+                "api.pyi:1 fn task ?",
+                "api.pyi:2 fn stub_only"
+            ]
+        );
+        assert_eq!(
+            rows(&query(&["pr-context", &base, "--changed-lines"])),
+            [
+                "api.pyi:1-1 fn task",
+                "api.pyi:2-2 fn stub_only",
+                "api.pyi:3-4 cls Job",
+                "api.pyi:4-4 fn step"
+            ]
+        );
+    }
+}
+
+#[test]
+fn rust_imports_hint_at_original_names_for_plain_calls_only() {
+    let d = Dir::repo("rust-renames");
+    d.write("api.rs", "pub fn save() {}\npub fn load() {}\n");
+    d.write("other.py", "def save(): pass\n");
+    d.write("main.rs", "use crate::api::{save as write, load as read};\nfn run() { write(); read(); }\nfn ignore() { other.write(); other::read(); }\n");
+    let rev = d.commit();
+    for tree in [&[][..], &["--rev", &rev]] {
+        let query = |args: &[&str]| known(&d.0, &[args, tree].concat());
+        for name in ["save", "load"] {
+            let callers = query(&["callers", name, "--in", "api.rs", "--calls"]);
+            assert_eq!(rows(&callers), ["main.rs:2 fn run ?"]);
+            assert_eq!(callers["symbols"][0]["calls"][0]["line"], 2);
+        }
+        assert_eq!(
+            rows(&query(&["callees", "run"])),
+            ["api.rs:1 fn save ?", "api.rs:2 fn load ?"]
+        );
+        if tree.is_empty() {
+            d.write("main.rs", "");
+        }
+    }
+}

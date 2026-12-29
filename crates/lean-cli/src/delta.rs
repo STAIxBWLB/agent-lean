@@ -174,7 +174,12 @@ fn table(d: &Delta) -> String {
             }
         }
         for u in &sql.unread {
-            out.push_str(&format!("SQL not read {} ({})\n", u.path, u.reason));
+            let coverage = if u.reason == "partial-sql" {
+                "partially read"
+            } else {
+                "not read"
+            };
+            out.push_str(&format!("SQL {coverage} {} ({})\n", u.path, u.reason));
         }
     }
     for m in &d.markers.added {
