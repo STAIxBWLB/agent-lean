@@ -128,7 +128,7 @@ and exit codes for each command that returns a versioned answer.
 | Command | What it does |
 | --- | --- |
 | `alean version` | Prints the version and exits 0. |
-| `alean clones [DIR] [--json] [--limit N] [--offset N]` | Finds duplicate and similar functions without an engine. `alean DIR --clones` gives the XML view. |
+| `alean clones [DIR] [--json] [--extensions] [--limit N] [--offset N]` | Finds duplicate and similar functions without an engine. `alean DIR --clones` gives the XML view. |
 | `alean debt [--comments] [--json] [--marker WORD] [--age] [--fail-on empty]` | Lists the marked shortcuts (`ponytail:` by default) of the current git work tree. |
 | `alean delta A --worktree [--comments] [--json]` | Compares commit A directly with files on disk, including nonignored untracked files. |
 | `alean delta A..B [--comments] [--quality] [--json]` | Facts about a committed range: files, dependencies added and removed, markers added and removed, and with `--quality` the engine's quality report. |
@@ -159,8 +159,10 @@ directory, with one-based lines. Use `--offset N` to skip groups. The default pa
 `--limit 0` show up to 80 groups. Totals cover the full scan.
 
 The JSON field `unsupported_language` counts files the scan reached outside
-the supported extensions, including documents. The table reports nonzero
-counts. For Swift and other languages, try `alean rw DIR --clones`.
+the supported languages, including documents. The table reports nonzero
+counts. Use `alean clones DIR --extensions` to break down the total by
+suffix, or add `--json` for `unsupported_extensions`. For Swift and other
+languages, try `alean rw DIR --clones`.
 
 The detector reads named functions and methods in the same languages as
 `facts`. It ignores comments and spacing, normalizes identifiers and literals,
@@ -347,8 +349,10 @@ so a marker that only moved is neither. `--json` prints `lean.delta/v1`.
 
 For changed `.sql` migrations, check `sql.added`, `sql.removed` and
 `sql.unread` for table, view and index statements. A removed DROP means
-the migration no longer contains that statement. Files with unsupported
-statements are listed as unread. The comparison never connects to a database.
+the migration no longer contains that statement. A file marked `partial-sql`
+can still have rows. For example, a migration that creates a table and inserts
+seed data reports the table and flags the gap. Ambiguous boundaries make the
+whole file unread. The comparison never connects to a database.
 
 `--quality` needs the optional engine unless the report is in the cache. It runs
 the verified engine once as `--quality-delta=<base>..<head>`
@@ -377,8 +381,11 @@ and its part is unknown), 2 usage error.
 
 ### `alean facts`
 
-Reads Rust, TypeScript, JavaScript, Python, Go and shell (`.sh` and `.bash`)
-without an engine or network. Installing ripwire leaves this set unchanged.
+Reads Rust, TypeScript, JavaScript, Python, Go and shell without an engine
+or network. Python includes `.pyi` stubs. A stub and its implementation
+can both define the same name, making calls ambiguous. Shell includes `.sh`,
+`.bash` and extensionless files starting with a sh or bash shebang such as
+`#!/bin/sh` or `#!/usr/bin/env bash`. The reader never runs the script.
 
 | What you need | Command |
 |---|---|
@@ -423,7 +430,8 @@ at top level. Rust methods use the implementing type, including in
 `impl<T> Trait for Job<T>`. Go methods use the declared receiver type.
 Only one owner is matched. The reader recognizes explicit qualifiers and
 self calls. For a plain call through a top-level named import such as
-`import { save as put }` or `from db import save as put`, the lookup keeps
+`use db::save as put`, `import { save as put }` or `from db import save as put`,
+the lookup keeps
 `put` and can also find `save`. These edges are ambiguous. It cannot infer
 variable types, follow re-exports or distinguish overloads by signature.
 
@@ -433,8 +441,14 @@ When `callers` or `callees` finds no definition, it returns `unknown` with
 name. Try `alean rw . --callers=NAME` with the optional engine, which reads
 more languages. An incomplete lookup omits `skipped`.
 
+Use `alean facts callers NAME --extensions` to see which file types were
+left out. This flag works with every facts verb. A completed scan includes
+`skipped` and a top-level `unsupported_extensions` object. For example,
+`{".swift":2,"(none)":1}` counts two Swift files and one file with no
+extension. The counts describe only the paths reached by that query.
+
 A bare name without `--in` omits `owner` and `definitions`. When a definition
-is found, the answer also omits `skipped` unless you use `--calls` or a file
+is found, the answer also omits `skipped` unless you use `--calls`, `--extensions` or a file
 was nested too deep to read (`skipped.nesting`). A bounded caller result can
 still include `total` and `has_more`.
 
@@ -456,7 +470,7 @@ An empty result cannot establish that a file was untouched.
 
 For this scope, `skipped` counts changed head paths once each by the first
 applicable rule. `unsupported_kind` counts non-regular files, `encoding` counts
-non-UTF-8 names, `unsupported_language` counts unrecognized extensions,
+non-UTF-8 names, `unsupported_language` counts files outside the supported languages,
 `size` counts blobs over 8 MiB, `encoding` also counts non-UTF-8 content,
 and `python_indentation` counts Python sources with more than 383 indent widths.
 `nesting`, present only when not zero, counts files nested deeper than 65,535
