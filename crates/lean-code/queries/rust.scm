@@ -5,6 +5,8 @@
 (trait_item name: (type_identifier) @name) @iface
 (function_item name: (identifier) @name) @fn
 (declaration_list (function_item name: (identifier) @name) @method)
+; An extern block also has signatures in a declaration list.
+(trait_item body: (declaration_list (function_signature_item name: (identifier) @name) @method))
 (macro_definition name: (identifier) @name) @macro
 (mod_item name: (identifier) @name) @other
 (source_file (const_item name: (identifier) @name) @var)

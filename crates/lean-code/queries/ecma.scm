@@ -1,6 +1,7 @@
 (function_declaration name: (identifier) @name) @fn
 (generator_function_declaration name: (identifier) @name) @fn
 (method_definition name: [(property_identifier) (private_property_identifier)] @name) @method
+(pair key: (property_identifier) @name value: [(arrow_function) (function_expression)]) @fn
 ; A call on something ends at `@member`, which `read` takes apart: a pattern that waits for the name
 ; after the object stays open for every link of a chain `a.b().c()`.
 (new_expression constructor: (identifier) @call)
@@ -14,3 +15,6 @@
 ; it merges objects.
 ((lexical_declaration (variable_declarator name: (identifier) @name value: (call_expression function: (member_expression property: (property_identifier) @_extend) arguments: (arguments . (string . (string_fragment) @_of .) (object [(method_definition) (pair value: [(arrow_function) (function_expression)])])))) @cls) (#eq? @_extend "extend") (#eq? @_of @name))
 ((variable_declaration (variable_declarator name: (identifier) @name value: (call_expression function: (member_expression property: (property_identifier) @_extend) arguments: (arguments . (string . (string_fragment) @_of .) (object [(method_definition) (pair value: [(arrow_function) (function_expression)])])))) @cls) (#eq? @_extend "extend") (#eq? @_of @name))
+; Only named imports, never a default or namespace binding.
+(program (import_statement (import_clause (named_imports
+  (import_specifier name: (identifier) alias: (identifier)) @binding))) @statement)

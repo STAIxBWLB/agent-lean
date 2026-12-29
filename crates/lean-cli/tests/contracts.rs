@@ -119,6 +119,7 @@ fn json_contracts() {
     git(&["init", "-q"]);
     let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
     let marker = "ponytail";
+    write("migration.sql", "CREATE TABLE jobs(id int);");
     write("old.rs", include_str!("golden/repo/other.rs"));
     write("notes.rs", &format!("// {marker}: old\n"));
     write("Cargo.toml", "[dependencies]\nold = '1'\n");
@@ -131,6 +132,8 @@ fn json_contracts() {
     write("more.rs", &"fn shared() {}\n".repeat(4));
     write("notes.rs", &format!("// {marker}: new\n"));
     write("Cargo.toml", "[dependencies]\nnew = '1'\n");
+    write("migration.sql", "DROP TABLE jobs;");
+    write("mixed.sql", "SELECT 1;");
     write("go.mod", "module x\n");
     write("binary", "\0");
     let body = "ping(1);\n".repeat(12);
@@ -250,7 +253,7 @@ fn engine_fields(root: &Path) {
     );
 
     let xml = br#"<quality-delta schema="ripwire.quality-delta/v1" base_ref="a" target_ref="b"
-        regressions="1" gating="0" minor="0"><r kind="size" sym="f" p="main.rs:4"/></quality-delta>"#;
+        regressions="1" gating="0" minor="0" unscanned_langs="rs,go" api-unread="proto" coupling_unread_for_lang="go"><r kind="size" sym="f" p="main.rs:4"/></quality-delta>"#;
     let quality = Quality::Known {
         status: "known",
         cached: true,

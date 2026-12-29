@@ -294,6 +294,8 @@ fn supported_grammars_handle_named_functions_and_methods() {
         ("ts", "class A { NAME() { BODY } }", "ping(1);"),
         ("tsx", "const NAME = () => { BODY };", "ping(1);"),
         ("js", "function NAME() { BODY }", "ping(1);"),
+        ("sh", "NAME() { BODY }", "ping one two three; "),
+        ("bash", "function NAME { BODY }", "ping one two three; "),
     ] {
         let text = template.replace("BODY", &statement.repeat(12));
         let path = d.0.join(format!("test/code.{ext}"));
@@ -327,7 +329,36 @@ fn files_skipped_by_rule_are_visible() {
     fs::write(test.join("node_modules/dep.js"), "function f() {}").unwrap();
     let report = d.json();
     assert_eq!(report["skipped"], 3);
+    assert_eq!(report["unsupported_language"], 0);
     assert_eq!(report["files"], 0);
+}
+
+#[test]
+fn unsupported_languages_count_only_files_reached_by_the_scan() {
+    let d = Dir::new("languages");
+    let test = d.0.join("test");
+    fs::write(test.join("build.sh"), "build() { :; }\n").unwrap();
+    let xml = d.run(&["test", "--clones"], 0).stdout;
+    let summary = || String::from_utf8(d.run(&["clones", "test"], 0).stdout).unwrap();
+    assert!(summary().ends_with("0 skipped\n"));
+
+    fs::write(test.join("job.swift"), "func run() {}\n").unwrap();
+    fs::write(test.join("README"), "notes\n").unwrap();
+    fs::create_dir(test.join("target")).unwrap();
+    fs::write(test.join("target/generated.swift"), "").unwrap();
+    symlink("job.swift", test.join("alias.swift")).unwrap();
+    let walked = d.json();
+    assert_eq!(walked["files"], 1);
+    assert_eq!(walked["skipped"], 0);
+    assert_eq!(walked["unsupported_language"], 2);
+    assert!(summary().ends_with("0 skipped, 2 outside supported languages\n"));
+    assert_eq!(d.run(&["test", "--clones"], 0).stdout, xml);
+
+    d.git("", &["init", "-q"]);
+    d.git("", &["add", "test"]);
+    fs::write(d.0.join(".gitignore"), "*.swift\n").unwrap();
+    fs::write(test.join("ignored.swift"), "").unwrap();
+    assert_eq!(d.clones("test", 0), walked);
 }
 
 #[test]
@@ -477,6 +508,7 @@ fn links_submodules_missing_files_and_fixed_names_are_not_read() {
     let report = d.clones(".", 0);
     assert_eq!(members(&report), ["a.ts", "b.ts"]);
     assert_eq!(report["skipped"], 0);
+    assert_eq!(report["unsupported_language"], 0);
     // Named, a submodule is a work tree of its own.
     assert_eq!(d.clones("sub", 0)["files"], 1);
 }
@@ -532,7 +564,8 @@ fn the_ignore_file_of_the_user_counts_and_no_other_setting() {
     d.copy("mine/c.ts");
     let rules = "*.mine.ts\n/mine/\n";
     let ran = d.0.join("ran");
-    program(&d.0.join("monitor.sh"), &format!(": > '{}'", ran.display()));
+    let monitor = d.0.join("monitor");
+    program(&monitor, &format!(": > '{}'", ran.display()));
     fs::create_dir_all(d.0.join("home/.config/git")).unwrap();
     fs::write(d.0.join("home/rules"), rules).unwrap();
     let files = |dir: &str, config: Option<&str>| {
@@ -555,7 +588,6 @@ fn the_ignore_file_of_the_user_counts_and_no_other_setting() {
         }
     };
     assert_eq!(files(".", None), Ok(3));
-    let monitor = d.0.join("monitor.sh");
     let config = format!(
         "[core]\n\texcludesFile = ~/rules\n\tfsmonitor = {}\n",
         monitor.display()
@@ -769,7 +801,7 @@ fn the_monitor_of_the_repository_is_not_started() {
     d.copy("a.ts");
     d.git("", &["add", "."]);
     let ran = d.0.join("ran");
-    let monitor = d.0.join("monitor.sh");
+    let monitor = d.0.join("monitor");
     // A builtin: only git is on PATH.
     program(&monitor, &format!(": > '{}'", ran.display()));
     d.git("", &["config", "core.fsmonitor", monitor.to_str().unwrap()]);

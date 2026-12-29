@@ -983,6 +983,55 @@ fn changed_lines_failures() {
 }
 
 #[test]
+fn trait_signatures_and_typescript_property_functions_are_definitions() {
+    let d = Dir::repo("trait-and-pair");
+    d.write(
+        "job.rs",
+        "trait Task {\n    fn run(&self);\n}\nstruct Job;\nimpl Task for Job { fn run(&self) {} }\n",
+    );
+    d.write("table.ts", "export const table = { pairTs: () => 1 };\n");
+    d.write("call.tsx", "function useTable() { table.pairTs(); }\n");
+    d.commit();
+    let at = known(&d.0, &["at", "job.rs:2"]);
+    assert_eq!(
+        rows(&at),
+        ["job.rs:1-3 iface Task", "job.rs:2-2 method run"]
+    );
+    assert_eq!(at["symbols"][1]["owner"], "Task");
+    assert_eq!(known(&d.0, &["callers", "run"])["defs"], 2);
+    let callers = known(&d.0, &["callers", "pairTs"]);
+    assert_eq!(rows(&callers), ["call.tsx:1 fn useTable ?"]);
+    let callees = known(&d.0, &["callees", "useTable", "--rev", "HEAD"]);
+    assert_eq!(rows(&callees), ["table.ts:1 fn pairTs ?"]);
+}
+
+#[test]
+fn shell_edges_stay_in_their_language_on_disk_and_at_a_revision() {
+    let d = Dir::repo("shell");
+    d.write("lib.bash", "function shared { :; }\n");
+    d.write("lib.rs", "fn shared() {}\nfn only_rust() {}\n");
+    let base = d.commit();
+    d.write("run.sh", "run-job() { shared; only_rust; }\n");
+    let head = d.commit();
+    for rev in [&[][..], &["--rev", head.as_str()]] {
+        let query = |args: &[&str]| known(&d.0, &[args, rev].concat());
+        assert_eq!(rows(&query(&["at", "run.sh:1"])), ["run.sh:1-1 fn run-job"]);
+        let callers = query(&["callers", "shared", "--calls"]);
+        assert_eq!(callers["defs"], 2);
+        assert_eq!(callers["skipped"]["unsupported_language"], 0);
+        assert_eq!(rows(&callers), ["run.sh:1 fn run-job"]);
+        assert_eq!(
+            rows(&query(&["callees", "run-job"])),
+            ["lib.bash:1 fn shared"]
+        );
+        let changed = query(&["pr-context", &base, "--changed-lines"]);
+        assert_eq!(changed["skipped"]["unsupported_language"], 0);
+        assert_eq!(rows(&changed), ["run.sh:1-1 fn run-job"]);
+        d.write("run.sh", "");
+    }
+}
+
+#[test]
 fn an_edge_stays_in_its_language() {
     let d = Dir::repo("languages");
     d.write("a.rs", "fn a() {\n    shared();\n    script();\n}\n");
@@ -1549,6 +1598,38 @@ fn file_usage_errors_name_the_reason() {
             assert!(o.stdout.is_empty(), "{args:?}");
             let stderr = String::from_utf8(o.stderr).unwrap();
             assert!(stderr.contains(message), "{args:?}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn explicit_import_aliases_add_only_uncertain_plain_calls() {
+    let d = Dir::repo("named-alias");
+    d.write("lib.js", "export function taskJs() {}\n");
+    d.write("lib.py", "def taskPy(): pass\n");
+    d.write("run.ts", "import { taskJs as job } from './lib';\nfunction doTs() { job(); }\nfunction unrelated() { x.job(); }\n");
+    d.write("types.ts", "import type { taskJs as T } from './lib';\nimport { type taskJs as U } from './lib';\nfunction nope() { T(); U(); }\n");
+    d.write(
+        "run.js",
+        "import { taskJs as other } from './lib';\nfunction doJs() { other(); }\n",
+    );
+    d.write(
+        "run.py",
+        "from lib import taskPy as job\ndef doPy(): job()\ndef unrelated(): x.job()\n",
+    );
+    d.commit();
+    for (name, callers) in [("taskJs", &["doJs", "doTs"][..]), ("taskPy", &["doPy"][..])] {
+        let edges = known(&d.0, &["callers", name, "--calls", "--rev", "HEAD"]);
+        let rows = edges["symbols"].as_array().unwrap();
+        assert_eq!(rows.len(), callers.len(), "{edges}");
+        for (row, caller) in rows.iter().zip(callers) {
+            assert_eq!(row["name"], *caller);
+            assert_eq!(row["ambiguous"], true);
+            assert_eq!(row["calls"][0]["line"], 2);
+            let direct = known(&d.0, &["callees", caller]);
+            assert_eq!(direct["symbols"].as_array().unwrap().len(), 1, "{direct}");
+            assert_eq!(direct["symbols"][0]["name"], name);
+            assert_eq!(direct["symbols"][0]["ambiguous"], true);
         }
     }
 }

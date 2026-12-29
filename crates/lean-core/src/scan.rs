@@ -1,4 +1,4 @@
-//! Per-line marker rules, optionally restricted to Rust comments.
+//! Per-line marker rules, optionally restricted to comments.
 
 /// Most bytes kept for a marker's text.
 pub const TEXT_LIMIT: usize = 400;
@@ -410,14 +410,19 @@ fn rust_comments(bytes: &[u8], mut visit: impl FnMut(usize, usize)) {
     }
 }
 
-pub(crate) fn rust_path(path: &str) -> bool {
-    path.ends_with(".rs")
-}
+/// Supplied by the CLI to keep syntax grammars out of the ledger crate.
+pub type CommentReader = fn(&str, &[u8]) -> Option<Vec<std::ops::Range<usize>>>;
 
-pub(crate) fn scan_path(bytes: &[u8], word: &str, path: &str, comments: bool) -> Vec<Hit> {
-    if !comments || !rust_path(path) {
-        return scan_text(bytes, word, is_code_path(path));
-    }
+/// The flag records fallback on this particular file, including a failed parse.
+pub(crate) fn scan_path(
+    bytes: &[u8],
+    word: &str,
+    path: &str,
+    comments: Option<CommentReader>,
+) -> (Vec<Hit>, bool) {
+    let Some(reader) = comments else {
+        return (scan_text(bytes, word, is_code_path(path)), false);
+    };
     let needle = format!("{word}:");
     let mut hits: Vec<_> = bytes
         .split(|&b| b == b'\n')
@@ -430,7 +435,7 @@ pub(crate) fn scan_path(bytes: &[u8], word: &str, path: &str, comments: bool) ->
         })
         .collect();
     if hits.is_empty() {
-        return hits;
+        return (hits, false);
     }
 
     // Promote only the first accepted occurrence per physical line. A literal
@@ -438,7 +443,7 @@ pub(crate) fn scan_path(bytes: &[u8], word: &str, path: &str, comments: bool) ->
     let mut cursor = 0;
     let mut line_offset = 0;
     let mut index = 0;
-    rust_comments(bytes, |start, end| {
+    let mut visit = |start: usize, end: usize| {
         if find(&bytes[start..end], needle.as_bytes(), 0).is_none() {
             return;
         }
@@ -473,8 +478,25 @@ pub(crate) fn scan_path(bytes: &[u8], word: &str, path: &str, comments: bool) ->
                 *slot = hit;
             }
         }
-    });
-    hits
+    };
+    if path.ends_with(".rs") {
+        rust_comments(bytes, visit);
+    } else if let Some(spans) = reader(path, bytes) {
+        for span in spans {
+            let comment = &bytes[span.clone()];
+            let mut end = span.end;
+            if comment.starts_with(b"/*") && comment.ends_with(b"*/") {
+                end -= 1;
+                while end > span.start + 2 && bytes[end - 1] == b'*' {
+                    end -= 1;
+                }
+            }
+            visit(span.start, end);
+        }
+    } else {
+        return (scan_text(bytes, word, is_code_path(path)), true);
+    }
+    (hits, false)
 }
 
 /// Classify every line of `bytes` that contains `<word>:`.
@@ -604,6 +626,10 @@ pub fn issue_refs(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn rust_hits(bytes: &[u8]) -> Vec<Hit> {
+        scan_path(bytes, "tag", "sample.rs", Some(|_, _| unreachable!())).0
+    }
+
     #[test]
     fn rust_literals_are_mentions_and_comments_survive() {
         let src = r####"let s = "escaped \" // tag: string";
@@ -623,7 +649,7 @@ fn f<'a>(r#type: &'a str) {} // tag: lifetime
 /* outer /* inside */ // tag: still inside */ let x = 1;
 let x = 1;/* tag: first */ /* tag: last */
 "####;
-        let hits = scan_path(src.as_bytes(), "tag", "tests/sample.rs", true);
+        let hits = rust_hits(src.as_bytes());
         let markers: Vec<_> = hits
             .iter()
             .filter_map(|h| h.marker.as_deref().map(|m| (h.line, m)))
@@ -656,7 +682,7 @@ let x = 1;/* tag: first */ /* tag: last */
             r#"let a = [b'\x41',b'"'];"#,
         ] {
             let src = format!("{code}\n// tag:\nlet s = \"// tag: lit\";\n");
-            let hits = scan_path(src.as_bytes(), "tag", "sample.rs", true);
+            let hits = rust_hits(src.as_bytes());
             assert_eq!(hits.len(), 2, "{code}");
             assert_eq!(
                 (hits[0].line, hits[0].marker.as_deref()),
@@ -671,22 +697,17 @@ let x = 1;/* tag: first */ /* tag: last */
     fn rust_comment_boundaries_on_incomplete_or_non_utf8_input() {
         for prefix in ["let s = \"", "let r = r########\"", "let b = br#\""] {
             let src = format!("{prefix}{}// tag: example", "x".repeat(100_000));
-            assert_eq!(
-                scan_path(src.as_bytes(), "tag", "a.rs", true)[0].marker,
-                None
-            );
+            assert_eq!(rust_hits(src.as_bytes())[0].marker, None);
         }
         let mut bytes = vec![255];
         bytes.extend_from_slice(b" // tag: inline\r\n/* tag: open\r\n * next #23");
-        let hits = scan_path(&bytes, "tag", "a.rs", true);
+        let hits = rust_hits(&bytes);
         assert_eq!(hits[0].marker.as_deref(), Some("inline"));
         assert_eq!(hits[1].marker.as_deref(), Some("open next #23"));
         assert_eq!(hits[1].issues, ["#23"]);
         let deep = format!("{} tag: nested", "/*".repeat(50_000));
         assert_eq!(
-            scan_path(deep.as_bytes(), "tag", "a.rs", true)[0]
-                .marker
-                .as_deref(),
+            rust_hits(deep.as_bytes())[0].marker.as_deref(),
             Some("nested")
         );
     }

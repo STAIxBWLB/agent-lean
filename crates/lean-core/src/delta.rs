@@ -5,6 +5,10 @@
 //! the diff and the blob reads run against a scratch git directory that borrows only the
 //! repository's object store (see [`Isolated`]).
 
+mod manifests;
+mod sql;
+pub use sql::SqlDelta;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::scan::{rust_path, scan_path};
+use crate::scan::{CommentReader, scan_path};
 use crate::{MAX_FILE_BYTES, git_notes, git_reason};
 
 /// The marker word `delta` compares.
@@ -184,6 +188,8 @@ pub struct Delta {
     pub head: String,
     pub files: Vec<FileChange>,
     pub dependencies: Dependencies,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql: Option<SqlDelta>,
     pub markers: Markers,
     pub quality: Quality,
     pub totals: Totals,
@@ -206,6 +212,7 @@ impl Delta {
             head,
             files: Vec::new(),
             dependencies: Dependencies::default(),
+            sql: None,
             markers: Markers {
                 word: WORD.to_string(),
                 added: Vec::new(),
@@ -227,6 +234,7 @@ impl Delta {
         self.reason = Some(reason);
         self.files.clear();
         self.dependencies = Dependencies::default();
+        self.sql = None;
         self.markers.added.clear();
         self.markers.removed.clear();
         self.markers.unread.clear();
@@ -890,6 +898,23 @@ enum Side<'a> {
     Unread(&'static str),
 }
 
+impl<'a> Side<'a> {
+    fn text(self) -> Result<Option<&'a str>, &'static str> {
+        match self {
+            Self::Absent => Ok(None),
+            Self::Unread(reason) => Err(reason),
+            Self::Content(bytes) => {
+                if let Some(reason) = unreadable(bytes) {
+                    return Err(reason);
+                }
+                std::str::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|_| "not-utf-8")
+            }
+        }
+    }
+}
+
 /// A manifest path with its old and new side.
 type ManifestSides<'a> = Vec<(&'a str, Side<'a>, Side<'a>)>;
 
@@ -1068,15 +1093,17 @@ fn base_name(path: &str) -> &str {
 
 /// Manifests that changed but are not read.
 fn unsupported_manifest(name: &str) -> bool {
-    name == "go.mod"
-        || name == "Gemfile"
+    name == "Gemfile"
         || name == "pom.xml"
         || name.starts_with("build.gradle")
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
 fn supported_manifest(name: &str) -> bool {
-    matches!(name, "Cargo.toml" | "package.json" | "pyproject.toml")
+    matches!(
+        name,
+        "Cargo.toml" | "package.json" | "pyproject.toml" | "go.mod" | "Package.swift"
+    )
 }
 
 /// PEP 503 name normalization, applied to the name part of a requirement string.
@@ -1111,6 +1138,8 @@ fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
     // A dependency field of the wrong type is unreadable, not empty.
     let bad = std::cell::Cell::new(false);
     match name {
+        "go.mod" => return manifests::go_modules(text),
+        "Package.swift" => return manifests::swift_packages(text),
         "Cargo.toml" => {
             let v: toml::Table = text.parse().map_err(|_| ())?;
             // `dev_dependencies` and `build_dependencies` are the legacy spellings Cargo still reads.
@@ -1219,15 +1248,17 @@ fn manifest_names(name: &str, text: &str) -> Result<BTreeSet<String>, ()> {
 fn markers_of(
     bytes: &[u8],
     path: &str,
+    reader: Option<CommentReader>,
     comments: &mut Option<crate::Comments>,
 ) -> Vec<(usize, String)> {
-    let markers: Vec<_> = scan_path(bytes, WORD, path, comments.is_some())
+    let (hits, fallback) = scan_path(bytes, WORD, path, reader);
+    let markers: Vec<_> = hits
         .into_iter()
         .filter_map(|h| h.marker.map(|t| (h.line, t)))
         .collect();
     if let Some(coverage) = comments
         && !markers.is_empty()
-        && !rust_path(path)
+        && fallback
     {
         coverage.unsupported_files.insert(path.to_string());
     }
@@ -1268,11 +1299,11 @@ fn partial_hint(mut d: Delta, objects: &str, base: &str, head: &str) -> Delta {
 }
 
 /// Build `lean.delta/v1` for `range` in the repository containing `cwd`.
-pub fn delta(cwd: &Path, range: &Range, comments: bool) -> Delta {
+pub fn delta(cwd: &Path, range: &Range, comments: Option<CommentReader>) -> Delta {
     compare(cwd, range, comments, false)
 }
 
-pub fn worktree_delta(cwd: &Path, base: &str, comments: bool) -> Delta {
+pub fn worktree_delta(cwd: &Path, base: &str, comments: Option<CommentReader>) -> Delta {
     let range = Range {
         base: base.into(),
         head: base.into(),
@@ -1282,9 +1313,14 @@ pub fn worktree_delta(cwd: &Path, base: &str, comments: bool) -> Delta {
     d
 }
 
-fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
+fn compare(cwd: &Path, range: &Range, comments: Option<CommentReader>, worktree: bool) -> Delta {
     let cwd_s = cwd.to_string_lossy().into_owned();
-    let empty = Delta::new(cwd_s, range.base.clone(), range.head.clone(), comments);
+    let empty = Delta::new(
+        cwd_s,
+        range.base.clone(),
+        range.head.clone(),
+        comments.is_some(),
+    );
     let base_rev = format!("{}^{{commit}}", range.base);
     let head_rev = format!("{}^{{commit}}", range.head);
     // `--end-of-options` keeps a revision that starts with `-` from reading as an option, and
@@ -1363,7 +1399,7 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
         root.to_string(),
         base.to_string(),
         head.to_string(),
-        comments,
+        comments.is_some(),
     );
     let mut git = match Isolated::new(Path::new(objects), format, Path::new(root)) {
         Ok(g) => g,
@@ -1489,7 +1525,7 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
             let mut markers = |side, path: &str| {
                 marker_side(side).map(|content| {
                     content
-                        .map(|b| markers_of(b, path, &mut d.comments))
+                        .map(|b| markers_of(b, path, comments, &mut d.comments))
                         .unwrap_or_default()
                 })
             };
@@ -1504,6 +1540,12 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
                     d.markers.removed.extend(excess(&before, &after, old_path));
                 }
             }
+        }
+
+        if old_path.ends_with(".sql") || r.path.ends_with(".sql") {
+            d.sql
+                .get_or_insert_default()
+                .compare(old_path, old, &r.path, new);
         }
 
         // Dependencies, compared per manifest path. Known manifests that are not read are
@@ -1528,18 +1570,17 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
             if !supported_manifest(name) {
                 continue;
             }
-            let read = |b: Side| -> Result<BTreeSet<String>, &'static str> {
-                match b {
-                    Side::Absent => Ok(BTreeSet::new()),
-                    Side::Unread(r) => Err(r),
-                    Side::Content(b) => {
-                        if let Some(r) = unreadable(b) {
-                            return Err(r);
-                        }
-                        let t = std::str::from_utf8(b).map_err(|_| "not-utf-8")?;
-                        manifest_names(name, t).map_err(|()| "parse-error")
+            let read = |side: Side| {
+                let Some(text) = side.text()? else {
+                    return Ok(BTreeSet::new());
+                };
+                manifest_names(name, text).map_err(|()| {
+                    if name == "Package.swift" {
+                        "unsupported-manifest"
+                    } else {
+                        "parse-error"
                     }
-                }
+                })
             };
             match (read(before), read(after)) {
                 (Ok(a), Ok(b)) => {
@@ -1565,6 +1606,11 @@ fn compare(cwd: &Path, range: &Range, comments: bool, worktree: bool) -> Delta {
     }
 
     d.files.sort_by(|a, b| a.path.cmp(&b.path));
+    if let Some(sql) = &mut d.sql {
+        sql.added.sort();
+        sql.removed.sort();
+        sql.unread.sort();
+    }
     d.dependencies.added.sort();
     d.dependencies.removed.sort();
     d.dependencies.unread.sort();

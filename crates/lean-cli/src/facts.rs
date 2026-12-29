@@ -1637,7 +1637,11 @@ fn answer(
                     let Some(owners) = matched.get(lang) else {
                         continue;
                     };
-                    for c in file.calls.iter().filter(|c| c.name == name) {
+                    for c in &file.calls {
+                        let imported = file.imported(c);
+                        if c.name != name && (lookup.owner.is_some() || imported != Some(name)) {
+                            continue;
+                        }
                         let from = c.inside.map(|i| &file.defs[i]);
                         // A free function can match a plain call from any scope.
                         // An explicit receiver must still match a selected owner.
@@ -1651,7 +1655,7 @@ fn answer(
                                 continue;
                             }
                         }
-                        let ambiguous = counts[lang] > 1 || c.receiver;
+                        let ambiguous = counts[lang] > 1 || c.receiver || imported.is_some();
                         let row = rows.add(path, from, ambiguous);
                         if lines {
                             row.call(c.line, ambiguous);
@@ -1728,6 +1732,12 @@ fn callees(
             .iter()
             .filter(|c| c.inside.is_some_and(|i| within[i]))
         {
+            // The original name also occurs in the import, so the ordinary word
+            // filter can find the importing file. Never infer an exact binding.
+            let imported = file.imported(c);
+            if let Some(original) = imported {
+                elsewhere.entry((*lang, original, None)).or_insert(true);
+            }
             // A receiver can name a method defined in a different file, even for Self.
             if lookup.owner.is_some()
                 && c.receiver
@@ -1744,14 +1754,16 @@ fn callees(
             match named.get(c.name.as_str()) {
                 Some(here) if !c.receiver || c.own => {
                     for d in here {
-                        rows.add(path, Some(d), here.len() > 1 || c.receiver);
+                        rows.add(
+                            path,
+                            Some(d),
+                            here.len() > 1 || c.receiver || imported.is_some(),
+                        );
                     }
                 }
                 _ => {
-                    let only = elsewhere
-                        .entry((*lang, &c.name, None))
-                        .or_insert(c.receiver);
-                    *only &= c.receiver;
+                    let only = elsewhere.entry((*lang, &c.name, None)).or_insert(true);
+                    *only &= c.receiver || imported.is_some();
                 }
             }
         }

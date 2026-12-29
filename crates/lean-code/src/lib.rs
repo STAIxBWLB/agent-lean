@@ -11,6 +11,7 @@ use tree_sitter::{
 };
 
 pub mod clones;
+pub mod comments;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
@@ -20,6 +21,7 @@ pub enum Lang {
     Js,
     Python,
     Go,
+    Shell,
 }
 
 /// The kind and name of the row that stands for code outside every definition.
@@ -38,7 +40,7 @@ pub struct Def {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
-    /// As written at the call: an import's other name (`a as b`) is not followed.
+    /// The spelling at the call. File::imported gives a possible original name.
     pub name: String,
     pub receiver: bool,
     /// Called on the object itself: `this.f()`, `(this as T).f()`, `self.f()`, `Self::f()`.
@@ -55,6 +57,18 @@ pub struct File {
     /// In the order of their start, an outer definition before those it holds.
     pub defs: Vec<Def>,
     pub calls: Vec<Call>,
+    // Multiple imports under the same local name are not resolved.
+    imports: HashMap<String, Option<String>>,
+}
+
+impl File {
+    /// A top-level named import is a hint, since the name may be shadowed.
+    pub fn imported(&self, call: &Call) -> Option<&str> {
+        if call.receiver {
+            return None;
+        }
+        self.imports.get(&call.name)?.as_deref()
+    }
 }
 
 impl Lang {
@@ -74,12 +88,13 @@ impl Lang {
             "js" | "mjs" | "cjs" | "jsx" => Lang::Js,
             "py" => Lang::Python,
             "go" => Lang::Go,
+            "sh" | "bash" => Lang::Shell,
             _ => return None,
         })
     }
 
     fn compiled(self, calls: bool) -> &'static (Language, Query) {
-        static TABLE: [OnceLock<(Language, Query)>; 12] = [const { OnceLock::new() }; 12];
+        static TABLE: [OnceLock<(Language, Query)>; 14] = [const { OnceLock::new() }; 14];
         TABLE[self as usize * 2 + usize::from(calls)].get_or_init(|| {
             let ecma = include_str!("../queries/ecma.scm");
             let ts = include_str!("../queries/typescript.scm");
@@ -108,6 +123,10 @@ impl Lang {
                 Lang::Go => (
                     tree_sitter_go::LANGUAGE.into(),
                     include_str!("../queries/go.scm").into(),
+                ),
+                Lang::Shell => (
+                    tree_sitter_bash::LANGUAGE.into(),
+                    include_str!("../queries/shell.scm").into(),
                 ),
             };
             let mut query = Query::new(&lang, &query).expect("the query fits its grammar");
@@ -1334,7 +1353,7 @@ fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
         (Lang::Rust, name) => matches!(name, "self" | "Self"),
         (Lang::Python, name) => matches!(name, "self" | "cls"),
         (Lang::Ts | Lang::Tsx | Lang::Js, name) => name == "this",
-        (Lang::Go, _) => false,
+        (Lang::Go | Lang::Shell, _) => false,
     }
 }
 
@@ -1431,6 +1450,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
     // (start of the name, definition)
     let mut defs: Vec<(usize, Def)> = Vec::new();
     let mut called: Vec<Found> = Vec::new();
+    let mut imports = HashMap::new();
     let mut enums = HashMap::new();
     let mut bindings: Option<Bindings> = None;
     // Rust: the words in the rules of each macro that the file defines.
@@ -1506,11 +1526,39 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
         );
         while let Some(m) = matches.next() {
             let (mut name, mut def) = (Vec::new(), None);
+            let mut type_only = false;
             let (mut call, mut object) = (None, None);
             let (mut tokens, mut of, mut path) = (None, "", None);
             let (mut made, mut rule, mut raise) = (None, "", false);
             for c in m.captures() {
                 match names[c.index as usize] {
+                    "statement" => {
+                        type_only = c
+                            .node
+                            .children(&mut c.node.walk())
+                            .any(|t| t.kind() == "type");
+                    }
+                    "binding" => {
+                        if !type_only
+                            && !c
+                                .node
+                                .children(&mut c.node.walk())
+                                .any(|t| t.kind() == "type")
+                            && let Some(local) = c.node.child_by_field_name("alias")
+                            && let Some(orig) = c.node.child_by_field_name("name")
+                            && !local.is_missing()
+                            && !orig.is_missing()
+                        {
+                            let original = &src[orig.byte_range()];
+                            let alias = &src[local.byte_range()];
+                            if !alias.is_empty() && !original.is_empty() && alias != original {
+                                imports
+                                    .entry(alias.to_owned())
+                                    .and_modify(|old| *old = None)
+                                    .or_insert_with(|| Some(original.to_owned()));
+                            }
+                        }
+                    }
                     "name" => name.push(c.node),
                     "call" => call = Some((c.node, How::Plain)),
                     "recv" => call = Some((c.node, How::Receiver)),
@@ -1675,5 +1723,9 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
     if late(until).is_break() {
         return Err(Unread::Late);
     }
-    Ok(File { defs, calls })
+    Ok(File {
+        defs,
+        calls,
+        imports,
+    })
 }

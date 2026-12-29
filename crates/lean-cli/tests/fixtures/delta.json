@@ -79,6 +79,10 @@
         "name": "new-crate"
       },
       {
+        "manifest": "go.mod",
+        "name": "y"
+      },
+      {
         "manifest": "py/pyproject.toml",
         "name": "pytest"
       },
@@ -102,10 +106,6 @@
       }
     ],
     "unread": [
-      {
-        "path": "go.mod",
-        "reason": "unsupported-manifest"
-      },
       {
         "path": "sub/Cargo.toml",
         "reason": "parse-error"

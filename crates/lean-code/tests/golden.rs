@@ -48,6 +48,7 @@ fn every_fixture_matches_its_list() {
         "javascript.js",
         "python.py",
         "go.go",
+        "shell.sh",
     ] {
         let src = std::fs::read_to_string(dir.join(name)).unwrap();
         let lang = Lang::of(name).unwrap();
@@ -88,12 +89,56 @@ fn the_extension_names_the_language() {
         ("b.jsx", Lang::Js),
         ("b.py", Lang::Python),
         ("b.go", Lang::Go),
+        ("b.sh", Lang::Shell),
+        ("b.bash", Lang::Shell),
     ] {
         assert_eq!(Lang::of(path), Some(lang), "{path}");
     }
-    for path in ["rs", "Makefile", "a.sh", "a.rs/b", "a.RS", "a."] {
+    for path in ["rs", "Makefile", "a.zsh", "a.swift", "a.rs/b", "a.RS", "a."] {
         assert_eq!(Lang::of(path), None, "{path}");
     }
+}
+
+#[test]
+fn shell_recovers_after_errors_and_handles_truncated_input() {
+    let broken = "before() { :; }\n)\nafter() { :; }\n";
+    let file = read(Lang::Shell, broken, true);
+    for expected in ["before", "after"] {
+        assert!(file.defs.iter().any(|d| d.name == expected));
+    }
+    for src in [
+        "cat <<",
+        "cat <<'END'\ntext",
+        "a() { echo $(b",
+        "한글=1\n$(¿",
+    ] {
+        read(Lang::Shell, src, true);
+    }
+}
+
+#[test]
+fn shell_handles_mixed_utf8_and_cut_here_documents() {
+    let alphabet: Vec<_> = "한글🙂abc_<>$(){}[]#|&'\"=;\n ".chars().collect();
+    let mut state = 147u32;
+    for size in 0..128 {
+        let mut text = String::from("cat <<END\n");
+        for _ in 0..size {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            text.push(alphabet[state as usize % alphabet.len()]);
+        }
+        read(Lang::Shell, &text, true);
+        read(Lang::Shell, text.trim_start_matches("cat <<END\n"), false);
+    }
+}
+
+#[test]
+fn shell_checks_nesting_before_querying_a_long_list() {
+    let src = "ok && ".repeat(65_536) + "done_now";
+    let until = Instant::now() + Duration::from_secs(30);
+    assert_eq!(
+        lean_code::read(Lang::Shell, &src, true, until).err(),
+        Some(Unread::Nesting)
+    );
 }
 
 #[test]
@@ -1024,6 +1069,8 @@ fn the_patterns_of_the_engine() {
                 ("impl S { fn m() {} }", "method:m"),
                 ("fn f() {}", "fn:f"),
                 ("trait T {}", "iface:T"),
+                ("trait T { fn m(&self); }", "iface:T method:m"),
+                ("extern \"C\" { fn f(); }", ""),
                 ("mod m {}", "other:m"),
                 ("macro_rules! m { () => {} }", "macro:m"),
                 ("const A: u8 = 1;", "var:A"),
@@ -1108,6 +1155,8 @@ fn the_patterns_of_the_engine() {
                 ("const g = async function* () { t() }", "fn:g >t"),
                 ("const G2 = function* () {}", "fn:G2"),
                 ("export const GEN = function* () {}", "fn:GEN"),
+                ("o = { f: () => {} }", "fn:f"),
+                ("o = { f: function () {} }", "fn:f"),
                 ("o = { g: function* () {} }", ""),
                 ("class C { g = function* () {} }", "cls:C"),
                 ("const MAX = 1", "var:MAX"),
@@ -1193,8 +1242,6 @@ fn the_patterns_of_the_engine() {
                 ("module.exports.g = function* () {}", ""),
                 ("module.exports = function* () {}", ""),
                 ("C.prototype.g = function* () {}", ""),
-                ("o = { f: () => {} }", "fn:f"),
-                ("o = { f: function () {} }", "fn:f"),
                 ("exports.f = () => {}", "fn:f"),
                 ("module.exports.f = function () {}", "fn:f"),
                 ("const t = module.exports = () => {}", "fn:exports"),

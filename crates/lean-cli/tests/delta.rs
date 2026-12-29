@@ -410,6 +410,24 @@ fn json(out: &Output) -> serde_json::Value {
 }
 
 #[test]
+fn a_dynamic_swift_manifest_is_unread() {
+    let (d, base) = one_commit("dynamic-swift", &[("readme", b"docs")]);
+    write(
+        &d.0,
+        "app/Package.swift",
+        b"let package = Package(name: \"App\", dependencies: findPackages())",
+    );
+    let head = commit_all(&d.0, "add manifest");
+    let out = alean(&d.0, &["delta", &format!("{base}..{head}"), "--json"]);
+    assert_eq!(
+        json(&out)["dependencies"]["unread"],
+        serde_json::json!([
+            {"path":"app/Package.swift", "reason":"unsupported-manifest"}
+        ])
+    );
+}
+
+#[test]
 fn a_replace_ref_does_not_move_the_range() {
     let (d, first) = one_commit("replace", &[("a.rs", b"fn a() {}\n")]);
     write(&d.0, "a.rs", b"fn a() {}\nfn b() {}\n");
@@ -890,7 +908,7 @@ fn comments_report_fallback_paths_before_cancelling_marker_texts() {
     let v = json(&out);
     assert_eq!(
         v["comments"]["unsupported_files"],
-        serde_json::json!(["new.txt", "old.md", "same.py"])
+        serde_json::json!(["new.txt", "old.md"])
     );
     assert_eq!(
         v["markers"]["added"],
@@ -1385,4 +1403,82 @@ fn disk_ignore_precedence_and_pinned_isolation() {
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, original.stdout);
     }
+}
+
+#[test]
+fn static_go_and_swift_dependencies_compare_identities_on_both_sides() {
+    let (d, base) = one_commit("static-packages", &[
+        ("go.mod", b"module demo\nrequire (\nexample.org/old v1.0.0\nexample.org/kept v1.0.0\n)\n"),
+        ("app/Package.swift", br#"import PackageDescription
+let package = Package(name: "A", dependencies: [.package(path: "../Old"), .package(url: "https://example.org/kept", from: "1.0.0")])"#)
+    ]);
+    write(&d.0,"go.mod",b"module demo\nrequire example.org/new v1.0.0 // indirect\nrequire example.org/kept v1.1.0\n");
+    write(&d.0,"app/Package.swift",br#"let package = Package(name: "A", dependencies: [.package(path: "../New"), .package(url: "https://example.org/kept", from: "1.1.0")])"#);
+    let head = commit_all(&d.0, "update modules");
+    let v = json(&alean(
+        &d.0,
+        &["delta", &format!("{base}..{head}"), "--json"],
+    ));
+    assert_eq!(
+        v["dependencies"],
+        serde_json::json!({
+            "added":[{"manifest":"app/Package.swift","name":"../New"},{"manifest":"go.mod","name":"example.org/new"}],
+            "removed":[{"manifest":"app/Package.swift","name":"../Old"},{"manifest":"go.mod","name":"example.org/old"}],
+            "unread":[]
+        })
+    );
+}
+
+#[test]
+fn sql_compares_declarations_without_leaking_statement_text() {
+    let (d, base) = one_commit(
+        "schema",
+        &[
+            (
+                "up.sql",
+                b"CREATE TABLE jobs(id INT);\nDROP VIEW v;\nDROP VIEW v;\n",
+            ),
+            ("unsupported.sql", b"CREATE VIEW v AS SELECT 1;"),
+        ],
+    );
+    write(&d.0, "up.sql", b"-- DROP TABLE hidden;\nCREATE TABLE jobs(id TEXT DEFAULT 'sql_fixture_literal; value');\nDROP VIEW v;\nCREATE UNIQUE INDEX ids ON jobs(id);");
+    write(
+        &d.0,
+        "unsupported.sql",
+        b"DROP VIEW v; INSERT INTO t VALUES (3);",
+    );
+    let check = |out: Output| {
+        assert!(out.status.success(), "{out:?}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("sql_fixture_literal"));
+        let v = json(&out);
+        let sql = &v["sql"];
+        assert_eq!(
+            sql["added"],
+            serde_json::json!([
+                {"operation":"create","kind":"table","name":"jobs","path":"up.sql","line":2},
+                {"operation":"create","kind":"index","name":"ids","path":"up.sql","line":4}
+            ])
+        );
+        assert_eq!(
+            sql["removed"],
+            serde_json::json!([
+                {"operation":"create","kind":"table","name":"jobs","path":"up.sql","line":1},
+                {"operation":"drop","kind":"view","name":"v","path":"up.sql","line":3}
+            ])
+        );
+        assert_eq!(
+            sql["unread"],
+            serde_json::json!([
+                {"path":"unsupported.sql","reason":"unsupported-sql"}
+            ])
+        );
+    };
+    check(alean(&d.0, &["delta", &base, "--worktree", "--json"]));
+    let head = commit_all(&d.0, "edit migrations");
+    let range = format!("{base}..{head}");
+    check(alean(&d.0, &["delta", &range, "--json"]));
+    let table = String::from_utf8(alean(&d.0, &["delta", &range]).stdout).unwrap();
+    assert!(!table.contains("sql_fixture_literal"));
+    assert!(table.contains("SQL added create index ids in up.sql:4"));
+    assert!(table.contains("SQL not read unsupported.sql (unsupported-sql)"));
 }

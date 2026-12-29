@@ -23,10 +23,10 @@ const BINARY_PROBE: usize = 8000;
 pub struct Options {
     pub marker: String,
     pub age: bool,
-    pub comments: bool,
+    pub comments: Option<scan::CommentReader>,
 }
 
-/// Paths with line-rule markers for which Rust comment filtering does not apply.
+/// Paths with line-rule markers for which comment filtering was unavailable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Comments {
     pub unsupported_files: BTreeSet<String>,
@@ -232,7 +232,7 @@ fn trim_nl(mut v: Vec<u8>) -> Vec<u8> {
 }
 
 enum FileResult {
-    Hits(Vec<scan::Hit>),
+    Hits(Vec<scan::Hit>, bool),
     Skip(&'static str),
 }
 
@@ -258,7 +258,8 @@ fn scan_file(root: &Path, rel: &[u8], path: &str, opts: &Options) -> FileResult 
     if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
         return FileResult::Skip("binary");
     }
-    FileResult::Hits(scan::scan_path(&bytes, &opts.marker, path, opts.comments))
+    let (hits, fallback) = scan::scan_path(&bytes, &opts.marker, path, opts.comments);
+    FileResult::Hits(hits, fallback)
 }
 
 /// The reason for a git that could not be started: `git-not-found` when there is none, else
@@ -274,14 +275,8 @@ pub fn spawn_failure(e: &std::io::Error) -> String {
 /// Build the ledger for the work tree containing `cwd`.
 pub fn debt(cwd: &Path, opts: &Options) -> Ledger {
     let mut ledger = read_ledger(cwd, opts);
-    if opts.comments {
-        let unsupported_files = ledger
-            .markers
-            .iter()
-            .filter(|m| !scan::rust_path(&m.path))
-            .map(|m| m.path.clone())
-            .collect();
-        ledger.comments = Some(Comments { unsupported_files });
+    if opts.comments.is_some() {
+        ledger.comments.get_or_insert_with(Comments::default);
     }
     ledger
 }
@@ -336,7 +331,7 @@ fn read_ledger(cwd: &Path, opts: &Options) -> Ledger {
                         .filter_map(|rel| {
                             let path = String::from_utf8_lossy(rel).into_owned();
                             match scan_file(root, rel, &path, opts) {
-                                FileResult::Hits(h) if h.is_empty() => None,
+                                FileResult::Hits(h, _) if h.is_empty() => None,
                                 r => Some((path, *rel, r)),
                             }
                         })
@@ -357,7 +352,14 @@ fn read_ledger(cwd: &Path, opts: &Options) -> Ledger {
                 path,
                 reason: reason.to_string(),
             }),
-            FileResult::Hits(hits) => {
+            FileResult::Hits(hits, fallback) => {
+                if fallback && hits.iter().any(|h| h.marker.is_some()) {
+                    ledger
+                        .comments
+                        .get_or_insert_with(Comments::default)
+                        .unsupported_files
+                        .insert(path.clone());
+                }
                 ledger.totals.files += 1;
                 raw.insert(path.clone(), rel.to_vec());
                 for hit in hits {

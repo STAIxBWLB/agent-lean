@@ -265,6 +265,50 @@ fn a_cached_report_is_used_without_starting_the_engine() {
 }
 
 #[test]
+fn unread_languages_survive_a_cache_hit() {
+    let xml = good().replace(
+        "regressions=",
+        r#"unscanned_langs="rs,ts" api-unread="proto" coupling_unread_for_lang="go,swift" regressions="#,
+    );
+    let s = setup("languages", &xml, 0);
+    for compute in [true, false] {
+        let q = serde_json::to_value(s.run(compute)).unwrap();
+        assert_eq!(q["cached"], !compute);
+        assert_eq!(q["unscanned_langs"], serde_json::json!(["rs", "ts"]));
+        assert_eq!(q["api_unread"], serde_json::json!(["proto"]));
+        assert_eq!(
+            q["coupling_unread_for_lang"],
+            serde_json::json!(["go", "swift"])
+        );
+    }
+    assert_eq!(s.runs(), 1);
+    let dir = s.tmp.0.join("cache");
+    let file = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+    let mut entry: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    entry["report"]["api_unread"] = serde_json::json!(["bad\ncode"]);
+    fs::write(file, entry.to_string()).unwrap();
+    assert_eq!(reason(&s.run(false)), "not-computed");
+}
+
+#[test]
+fn missing_language_lists_are_omitted_and_malformed_codes_refused() {
+    let plain = serde_json::to_value(parse(&good()).unwrap()).unwrap();
+    for key in ["unscanned_langs", "api_unread", "coupling_unread_for_lang"] {
+        assert!(plain.get(key).is_none());
+    }
+    for attr in [
+        r#"unscanned_langs="rs,,ts""#,
+        r#"api-unread="""#,
+        r#"coupling_unread_for_lang="go, bad""#,
+    ] {
+        let xml = good().replace("regressions=", &format!("{attr} regressions="));
+        assert_eq!(parse(&xml), Err(Refused::Unexpected));
+    }
+    let xml = good().replace("regressions=", r#"unscanned_langs="unknown" regressions="#);
+    assert_eq!(parse(&xml).unwrap().unscanned_langs, ["unknown"]);
+}
+
+#[test]
 fn a_changed_acks_file_another_engine_or_a_damaged_entry_is_a_miss() {
     let s = setup("miss", &good(), 0);
     s.run(true);
@@ -303,6 +347,7 @@ fn a_changed_acks_file_another_engine_or_a_damaged_entry_is_a_miss() {
 fn a_report_cached_under_an_older_contract_is_not_read() {
     older_contract_is_a_miss("v1-entry", "lean.delta.quality/v1");
     older_contract_is_a_miss("v2-entry", "lean.delta.quality/v2");
+    older_contract_is_a_miss("v3-entry", "lean.delta.quality/v3");
 }
 
 fn older_contract_is_a_miss(case: &str, old: &str) {
@@ -540,6 +585,7 @@ fn parse(text: &str) -> Result<Report, Refused> {
 fn recorded_reports_of_the_pinned_engine_are_read() {
     let counts = RECORDED.map(|text| {
         let r = parse(text).unwrap();
+        assert_eq!(r.unscanned_langs, ["rs"]);
         (r.regressions, r.gating, r.minor, r.rows.len())
     });
     assert_eq!(counts, [(4, 1, 0, 4), (16, 3, 5, 16), (16, 2, 10, 16)]);

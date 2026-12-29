@@ -21,7 +21,8 @@ use crate::{Context, PinTable, Status as EngineState, engine_command, resolve};
 /// The version of the cached quality part; part of the cache key. v2: reports computed with
 /// the engine's git and scratch directory kept apart from the user's (#69). v3: the report of
 /// ripwire 0.7.3, where `coupling` keeps only new import cycles between areas (#95).
-pub const CONTRACT: &str = "lean.delta.quality/v3";
+/// v4: preserve the languages each check left out (#150).
+pub const CONTRACT: &str = "lean.delta.quality/v4";
 /// The file the engine applies to its report; its content is part of the cache key.
 pub const ACKS_FILE: &str = ".ripwire_quality_acks";
 /// Most cache entries kept; the oldest are removed above it.
@@ -53,6 +54,23 @@ pub struct Report {
     pub gating: u64,
     pub minor: u64,
     pub rows: Vec<Row>,
+    /// Language lists supplied by the engine. Absence says nothing about coverage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unscanned_langs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_unread: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coupling_unread_for_lang: Vec<String>,
+}
+
+impl Report {
+    fn valid_languages(&self) -> bool {
+        self.unscanned_langs
+            .iter()
+            .chain(&self.api_unread)
+            .chain(&self.coupling_unread_for_lang)
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()))
+    }
 }
 
 /// The `quality` part: known with the report, or unknown with a reason.
@@ -176,6 +194,7 @@ fn consistent(r: &Report) -> bool {
     r.rows.len() as u64 == r.regressions
         && minor == r.minor
         && r.gating <= r.regressions
+        && r.valid_languages()
         && r.rows.iter().all(|x| {
             matches!(x.severity.as_str(), "major" | "minor")
                 && matches!(
@@ -393,13 +412,22 @@ fn check_report(r: roxmltree::Node, base: &str, head: &str, engine: &str) -> Opt
     rows.sort_by(|a, b| {
         (&a.path, a.line, &a.kind, &a.symbol).cmp(&(&b.path, b.line, &b.kind, &b.symbol))
     });
-    Some(Report {
+    let languages = |key: &str| {
+        r.attribute(key)
+            .map(|s| s.split(',').map(str::to_owned).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let report = Report {
         engine: engine.to_string(),
         regressions,
         gating,
         minor,
         rows,
-    })
+        unscanned_langs: languages("unscanned_langs"),
+        api_unread: languages("api-unread"),
+        coupling_unread_for_lang: languages("coupling_unread_for_lang"),
+    };
+    report.valid_languages().then_some(report)
 }
 
 /// Linux exposes the PID namespace as a link to `pid:[<number>]`. Only accept that spelling.

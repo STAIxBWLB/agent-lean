@@ -75,6 +75,19 @@ definitions for calls without a receiver or on the object itself. If a
 called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
 
+For plain calls in JavaScript, TypeScript and Python the reader also tries
+the original name of an explicitly renamed top-level named import. Both
+the spelling in the call and that inferred name give ambiguous edges.
+This does not resolve module paths, shadowing, default or namespace imports,
+or re-exports. A miss still counts only written calls of that name.
+
+Rust trait method signatures count as methods even without a body. Signatures
+in extern blocks do not. A trait and its implementation can both contribute
+a definition. In JavaScript, TypeScript and TSX an object property with an
+identifier key and an arrow or function expression as its value defines a
+function. These bodies can also be clone candidates. A string or computed
+key contributes no such definition.
+
 A generator function expression is a definition where a variable is declared
 with it: `const g = function* () {}`, also with `let`, in JavaScript with
 `var`, and in TypeScript under `as` or `satisfies`. As an object property, a
@@ -182,7 +195,20 @@ required blob, malformed diff or timeout during that work yields `unknown`
 without `base`, even if Git found the merge base. Both modes keep a recorded
 `base` if the final deadline check fails.
 
-The reader supports Rust, TypeScript, JavaScript, Python and Go. It skips
+For shell, `.sh` and `.bash` share one language. Both `f() { ...; }` and
+`function f { ...; }` define functions. Top-level assignments whose names
+match `^[A-Z][A-Z0-9_]+$` are variables, including declared constants.
+A plain command word counts as a call, including in pipelines and command
+substitutions. Quoted names, expansions, paths and strings passed to
+`eval` or `trap` do not. The reader does not follow `source`, `.` or aliases.
+A builtin or external command can match a same-named shell function even
+where it is never loaded. The ambiguity flag cannot distinguish these.
+Scripts without an extension and other dialects such as `.zsh` are skipped.
+For Swift, C, Java and Ruby use `alean rw . --callers=NAME` and check
+`alean rw . --skipped`. The engine has its own index and contracts.
+Reading a Swift package manifest in `delta` does not enable Swift facts.
+
+The reader supports Rust, TypeScript, JavaScript, Python, Go and shell. It skips
 non-regular files, invalid UTF-8 paths or content, files over 8 MiB,
 Python files with more than 383 indent widths and files nested deeper than
 65,535 syntax nodes. The parser's query would lose calls and definitions in the
@@ -200,12 +226,15 @@ over 256 bytes become `git-failed: check the revisions and local objects`.
 
 `alean debt --json` reads tracked files on disk. Exit 0 means a known ledger.
 By default `--fail-on empty` gives exit 1 for any empty marker.
-With `--comments --fail-on empty`, an empty Rust comment takes precedence
+With `--comments --fail-on empty`, an empty marker in a verified comment takes precedence
 (exit 1). Empty markers only in unsupported files give exit 3 with a known
 ledger because their comment status is uncertain. No empty markers gives
 exit 0 for a known ledger. An unknown ledger exits 3 with empty arrays and zero totals.
 
-`--comments` applies the line rules inside Rust comments in `.rs` files.
+`--comments` restricts markers to comment spans. Rust uses lexical matching.
+The other native languages use their grammars. When syntax errors, invalid
+encoding or parser limits prevent a reliable scan, the whole file falls
+back to line rules. Files outside the native languages also use line rules.
 The first qualifying occurrence on each line wins, even after a literal.
 Literal-only matches stay mentions. Other files retain the default rules.
 Coverage lists only files with fallback markers. Inspect skipped files separately.
@@ -217,7 +246,7 @@ within that text are returned.
 | Field | Present | Meaning |
 | --- | --- | --- |
 | `kind` | Always | `lean.debt` |
-| `comments` | Only with `--comments` | Rust comment scan coverage |
+| `comments` | Only with `--comments` | Comment scan coverage |
 | `comments.unsupported_files` | With `comments` | Tracked files on disk with at least one fallback marker, sorted unique paths |
 | `v` | Always | `1` |
 | `status` | Always | `known` or `unknown` |
@@ -299,7 +328,7 @@ to `not-computed`. All file paths are repository-relative.
 | Field | Present | Meaning |
 | --- | --- | --- |
 | `kind` | Always | `lean.delta` |
-| `comments` | Only with `--comments` | Rust comment scan coverage |
+| `comments` | Only with `--comments` | Comment scan coverage |
 | `comments.unsupported_files` | With `comments` | Changed files from either revision, including both names of a rename when applicable with at least one fallback marker, sorted unique paths |
 | `v` | Always | `1` |
 | `status` | Always | `known` or `unknown` for the Git comparison |
@@ -314,6 +343,22 @@ to `not-computed`. All file paths are repository-relative.
 | `files[].change` | Each file | `added`, `modified`, `deleted`, `renamed` or `type` |
 | `files[].added` | Each file | Lines added, `null` for a binary diff |
 | `files[].removed` | Each file | Lines removed, `null` for a binary diff |
+| `sql` | Changed .sql paths | Static migration statements by file |
+| `sql.added` | With `sql` | New or edited statements on the head side |
+| `sql.added[].path` | Each row | Migration file |
+| `sql.added[].line` | Each row | First line of the statement, one-based |
+| `sql.added[].operation` | Each row | create, alter or drop |
+| `sql.added[].kind` | Each row | table, view or index |
+| `sql.added[].name` | Each row | Object name with qualifiers and original identifier quotes |
+| `sql.removed` | With `sql` | Removed or edited statements on the base side |
+| `sql.removed[].path` | Each row | Migration file |
+| `sql.removed[].line` | Each row | First line of the statement, one-based |
+| `sql.removed[].operation` | Each row | create, alter or drop |
+| `sql.removed[].kind` | Each row | table, view or index |
+| `sql.removed[].name` | Each row | Object name with qualifiers and original identifier quotes |
+| `sql.unread` | With `sql` | Migrations with no reliable comparison |
+| `sql.unread[].path` | Each unread migration | File path |
+| `sql.unread[].reason` | Each unread migration | Blob reason, `not-utf-8` or `unsupported-sql` |
 | `dependencies` | Always | Dependency names compared per manifest path, ignoring version-only edits |
 | `dependencies.added` | Always | Array of introduced names |
 | `dependencies.added[].manifest` | Each addition | Manifest path |
@@ -350,6 +395,9 @@ to `not-computed`. All file paths are repository-relative.
 | `quality.regressions` | Quality known | Number of regressions |
 | `quality.gating` | Quality known | Number marked as gating by the engine |
 | `quality.minor` | Quality known | Number with minor severity |
+| `quality.unscanned_langs` | When reported | Language codes outside defect-shape, or `["unknown"]` when unavailable |
+| `quality.api_unread` | When reported | Language codes outside api-surface |
+| `quality.coupling_unread_for_lang` | When reported | Language codes whose imports the coupling check could not read |
 | `quality.rows` | Quality known | Array of regressions |
 | `quality.rows[].kind` | Each regression | Engine finding kind |
 | `quality.rows[].symbol` | Each regression | Symbol or member list as a string |
@@ -360,10 +408,25 @@ to `not-computed`. All file paths are repository-relative.
 | `quality.rows[].severity` | Each regression | `major` or `minor` |
 | `quality.rows[].origin` | Each regression | `preexisting-worse`, `new-symbol` or `moved` |
 
-Both unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
+SQL compares the tokens of CREATE, ALTER and DROP statements for tables,
+indexes and views, including duplicates. A body edit removes the old
+statement and adds the new one. Spacing and ordinary comments between
+tokens do not matter. Transaction wrappers contribute no rows. This is a
+header scan with opaque expressions. Unsupported statements, mixed DML,
+dollar strings, unbalanced input and over-budget files make the entire
+file unread. The limits are 4,096 statements per file, 65,536 tokens per
+statement and 1,024 bytes per qualified object name. No SQL runs.
+
+The unread lists use `missing`, `symlink`, `submodule`, `too-large` (over
 8 MiB per blob) and `binary` (NUL in the first 8,000 bytes). Dependency
-extraction supports `Cargo.toml`, `package.json` and `pyproject.toml`.
-With `--comments`, both revisions use the Rust comment rules of `debt`.
+extraction supports `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod` and static `Package.swift`.
+Go compares module paths in direct and block `require` directives, including
+indirect dependencies. Replacements and version changes do not add names.
+Swift compares literal URLs and paths from the package dependency array,
+excluding target dependencies. Dynamic manifests, interpolated values and
+URLs containing user information, queries or fragments are reported as
+`unsupported-manifest`. No manifest code is run.
+With `--comments`, both revisions use the comment rules of `debt`.
 Coverage includes readable fallback markers before pairing, even when
 their texts cancel. Check `markers.unread` separately. An unknown result
 does not establish coverage.
@@ -387,6 +450,9 @@ it left out (`coupling_changes`, `coupling_cycles_folded`), and those counts
 are not carried over. Its report-only sections (improvements, functions with similar
 names, assertion grades of tests, dependency changes) are not carried over
 either.
+
+These language arrays preserve the order reported by the engine, including
+on a cache hit. An absent field does not establish full coverage.
 
 A known report can still lack rows of one kind where the engine has a limit
 that it does not treat as a partial answer: `defect-shape` reads only C, C++,
@@ -475,6 +541,7 @@ means `unknown` or a write failure. Without
 | `floor` | Known | `true`. Findings are lower bounds |
 | `files` | Known | Source files analyzed |
 | `skipped` | Known | Files skipped by the rules below |
+| `unsupported_language` | Known JSON | Reached files outside the recognized extensions, including documents and data |
 | `total_loc` | Known | Sum of inclusive function spans, including short functions and overlaps |
 | `dup_loc` | Known | Lines in matched spans, excluding one longest member per cluster |
 | `dup_pct` | Known | Duplicated percentage of `total_loc` rounded to one decimal, zero if empty |
@@ -523,8 +590,10 @@ repository is the one around the directory: an inherited `GIT_DIR`,
 it cannot read a directory or an ignore file, the answer is `unknown`, never a
 walk.
 
-The scan uses the languages of `facts`. It ignores symlinks, other
-extensions and, below the scan directory, directories named `.git`,
+The scan uses the languages of `facts`. Other extensions count in
+`unsupported_language` separately from `skipped`. This count is absent from
+XML. For more languages try `alean rw DIR --clones`. The scan ignores
+symlinks and, below the scan directory, directories named `.git`,
 `.worktrees`, `target`, `node_modules`, `.venv` or `__pycache__`. It counts invalid UTF-8 file
 paths in `skipped`, as well as selected files that exceed 8 MiB, contain
 NUL or invalid UTF-8, or cease to be regular files.

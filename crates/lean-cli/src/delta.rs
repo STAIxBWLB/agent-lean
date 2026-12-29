@@ -21,7 +21,7 @@ pub struct DeltaArgs {
     /// Print the lean.delta/v1 JSON contract instead of a table.
     #[arg(long)]
     json: bool,
-    /// Count Rust markers only in comments and list files using fallback line rules.
+    /// Count markers inside comments and list files using fallback line rules.
     #[arg(long)]
     comments: bool,
     /// Compute the engine's quality report (and cache it); without it a cached report is
@@ -59,6 +59,8 @@ struct ContractFields<'a> {
     worktree: Option<bool>,
     files: &'a [lean_core::delta::FileChange],
     dependencies: &'a lean_core::delta::Dependencies,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sql: Option<&'a lean_core::delta::SqlDelta>,
     markers: &'a lean_core::delta::Markers,
     quality: &'a Quality,
     totals: &'a lean_core::delta::Totals,
@@ -78,6 +80,7 @@ fn contract<'a>(d: &'a Delta, quality: &'a Quality, worktree: bool) -> ContractF
         worktree: worktree.then_some(true),
         files: &d.files,
         dependencies: &d.dependencies,
+        sql: d.sql.as_ref(),
         markers: &d.markers,
         quality,
         totals: &d.totals,
@@ -95,6 +98,15 @@ fn quality_line(q: &Quality) -> String {
                 report.minor,
                 if *cached { ", cached" } else { "" }
             );
+            for (check, languages) in [
+                ("defect-shape", &report.unscanned_langs),
+                ("api-surface", &report.api_unread),
+                ("coupling", &report.coupling_unread_for_lang),
+            ] {
+                if !languages.is_empty() {
+                    out.push_str(&format!("  {check} unscanned: {}\n", languages.join(", ")));
+                }
+            }
             for r in &report.rows {
                 let at = match (&r.path, r.line) {
                     (Some(p), Some(l)) => format!(" {p}:{l}"),
@@ -152,6 +164,19 @@ fn table(d: &Delta) -> String {
     for u in &d.dependencies.unread {
         out.push_str(&format!("manifest not read {} ({})\n", u.path, u.reason));
     }
+    if let Some(sql) = &d.sql {
+        for (label, rows) in [("added", &sql.added), ("removed", &sql.removed)] {
+            for row in rows {
+                out.push_str(&format!(
+                    "SQL {label} {} {} {} in {}:{}\n",
+                    row.operation, row.kind, row.name, row.path, row.line
+                ));
+            }
+        }
+        for u in &sql.unread {
+            out.push_str(&format!("SQL not read {} ({})\n", u.path, u.reason));
+        }
+    }
     for m in &d.markers.added {
         out.push_str(&format!("marker added {}:{}  {}\n", m.path, m.line, m.text));
     }
@@ -186,12 +211,14 @@ fn table(d: &Delta) -> String {
 
 pub fn run(args: DeltaArgs) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    let comments: Option<lean_core::scan::CommentReader> =
+        args.comments.then_some(lean_code::comments::ranges);
     let d = if args.worktree {
         if args.range.is_empty() || parse_range(&format!("{}..", args.range)).is_err() {
             diag!("alean: --worktree requires one base commit, for example HEAD");
             return ExitCode::from(2);
         }
-        lean_core::delta::worktree_delta(&cwd, &args.range, args.comments)
+        lean_core::delta::worktree_delta(&cwd, &args.range, comments)
     } else {
         let range = match parse_range(&args.range) {
             Ok(range) => range,
@@ -200,7 +227,7 @@ pub fn run(args: DeltaArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        lean_core::delta::delta(&cwd, &range, args.comments)
+        lean_core::delta::delta(&cwd, &range, comments)
     };
     if let Some(reason) = &d.reason {
         diag!("alean: {reason}");
@@ -265,4 +292,28 @@ pub fn run(args: DeltaArgs) -> ExitCode {
         Status::Known => ExitCode::SUCCESS,
         Status::Unknown => ExitCode::from(3),
     }
+}
+
+#[test]
+fn quality_line_names_the_languages_each_check_missed() {
+    let line = |attrs: &str| {
+        let xml = format!(
+            r#"<quality-delta schema="ripwire.quality-delta/v1" base_ref="a" target_ref="b"
+                regressions="0" gating="0" minor="0" {attrs}/>"#
+        );
+        quality_line(&Quality::Known {
+            status: "known",
+            cached: true,
+            report: lean_engine::quality::parse_report(xml.as_bytes(), "a", "b", "e").unwrap(),
+        })
+    };
+    let summary = "quality: 0 regressions (0 gating, 0 minor), cached\n";
+    assert_eq!(line(""), summary);
+    let attrs = r#"unscanned_langs="js,rs" api-unread="proto" coupling_unread_for_lang="go""#;
+    assert_eq!(
+        line(attrs),
+        format!(
+            "{summary}  defect-shape unscanned: js, rs\n  api-surface unscanned: proto\n  coupling unscanned: go\n"
+        )
+    );
 }
