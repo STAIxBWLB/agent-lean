@@ -1,3 +1,4 @@
+# The engine omits the file-scope variables FULL_NAME, MAX_RUNS and LAST_CMD (#147).
 def 2-2 var FULL_NAME
 def 3-3 var MAX_RUNS
 def 4-4 var LAST_CMD

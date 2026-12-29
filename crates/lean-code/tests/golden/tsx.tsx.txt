@@ -1,3 +1,4 @@
+# The engine omits the show, load and draw property functions on lines 14 to 16 (#148).
 # The engine names a caller inside a type `Type.name`; here the name is plain.
 def 1-1 fn Comp
 def 2-2 fn Parent

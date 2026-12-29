@@ -1,3 +1,4 @@
+# The engine omits the bodyless trait method Tr.required (#148).
 # The engine lists no caller for most `recv` and `own` calls; here each one is kept.
 # The engine names a caller inside a type `Type::name`; here the name is plain.
 # Plain calls in macros that only this list has: `a07` in `m_words`; `Some`, `a05`, `a06` and `a08`
