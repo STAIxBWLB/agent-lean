@@ -167,7 +167,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lean-cli"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "clap",
  "lean-code",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "lean-code"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "tree-sitter",
  "tree-sitter-bash",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "lean-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "lean-engine"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "lean-core",
  "libc",
