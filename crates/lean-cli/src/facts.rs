@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
-use lean_code::{Def, FILE_SCOPE, File, Lang, Unread, read};
+use lean_code::{Binding, Def, FILE_SCOPE, File, Lang, Unread, read};
 use lean_core::delta::{GitError, Isolated, is_blob_mode, is_object_id, local_git, read_blobs};
 use lean_core::{MAX_FILE_BYTES, git_reason, not_a_work_tree, refusal_note};
 use serde::Serialize;
@@ -706,10 +706,21 @@ impl Tree {
         &self,
         root: &Path,
         only: Option<&HashSet<Vec<u8>>>,
+        mut listed: Option<&mut HashSet<String>>,
         until: Instant,
         skipped: &mut Skipped,
     ) -> Result<Vec<Source>, String> {
-        let wanted = |p: &[u8]| !p.is_empty() && only.is_none_or(|o| o.contains(p));
+        let mut wanted = |p: &[u8]| {
+            if p.is_empty() || only.is_some_and(|o| !o.contains(p)) {
+                return false;
+            }
+            if let Some(paths) = &mut listed
+                && let Ok(path) = std::str::from_utf8(p)
+            {
+                paths.insert(path.to_owned());
+            }
+            true
+        };
         let mut sources = Vec::new();
         match self {
             Tree::Disk => {
@@ -1276,6 +1287,46 @@ fn holding<'a>(
     })
 }
 
+/// Resolve only against the listing, including skipped files and those without the
+/// queried word. Never consult the checkout when looking at a revision.
+fn relative_source<'a>(paths: &'a HashSet<String>, caller: &str, source: &str) -> Option<&'a str> {
+    let mut parts = Path::new(source).components();
+    if !matches!(parts.next(), Some(Component::CurDir | Component::ParentDir)) {
+        return None;
+    }
+    let mut base = Path::new(caller).parent()?.to_path_buf();
+    for component in Path::new(source).components() {
+        match component {
+            Component::Normal(part) => base.push(part),
+            Component::CurDir => {}
+            Component::ParentDir if base.pop() => {}
+            _ => return None,
+        }
+    }
+    let find = |p: &str| paths.get(p).map(String::as_str);
+    let extensions = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
+    let candidates = |stem: &str, suffixes: &[&str]| {
+        let mut hits = suffixes
+            .iter()
+            .filter_map(|ext| find(&format!("{stem}.{ext}")));
+        let first = hits.next();
+        hits.next().is_none().then_some(first)
+    };
+    if !matches!(source.rsplit('/').next(), Some("" | "." | "..")) {
+        let stem = base.to_str()?;
+        if let Some(exact) = find(stem) {
+            return Some(exact);
+        }
+        if let Some(ts) = stem.strip_suffix(".js") {
+            return candidates(ts, &["ts", "tsx"])?;
+        }
+        if let Some(file) = candidates(stem, &extensions)? {
+            return Some(file);
+        }
+    }
+    candidates(base.join("index").to_str()?, &extensions)?
+}
+
 struct Lookup<'a> {
     owner: Option<&'a str>,
     name: &'a str,
@@ -1589,7 +1640,7 @@ fn answer(
                 .map_err(git_failed)?;
             let changed = out.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
             f.base = Some(fork);
-            let sources = tree.sources(root, Some(&changed), until, &mut skipped)?;
+            let sources = tree.sources(root, Some(&changed), None, until, &mut skipped)?;
             let files = each(&sources, until, |s| s.parse(true, until))?;
             skipped.nesting = too_deep(&sources);
             if extensions || rev.is_none() || skipped.nesting > 0 {
@@ -1615,7 +1666,15 @@ fn answer(
             };
             rows.detailed = lookup.detailed();
             let lines = matches!(query, Query::Callers { calls: Some(_), .. });
-            let mut sources = tree.sources(root, None, until, &mut skipped)?;
+            let mut listed = HashSet::new();
+            let resolve = matches!(query, Query::Callers { .. }) && owner.is_none();
+            let mut sources = tree.sources(
+                root,
+                None,
+                resolve.then_some(&mut listed),
+                until,
+                &mut skipped,
+            )?;
             let shown = rows.detailed || lines || extensions;
             if shown {
                 // Count a Python refusal once per path, even if a name filter would skip it
@@ -1689,10 +1748,16 @@ fn answer(
                     f.omitted = rows.omit();
                 }
             } else {
+                let import_targets: HashSet<_> = files
+                    .iter()
+                    .filter(|(_, _, file)| file.import_target(name))
+                    .map(|(path, _, _)| *path)
+                    .collect();
                 for (path, lang, file) in &files {
                     let Some(owners) = matched.get(lang) else {
                         continue;
                     };
+                    let mut targets = HashMap::new();
                     for c in &file.calls {
                         let imported = file.imported(c);
                         if c.name != name && (lookup.owner.is_some() || imported != Some(name)) {
@@ -1711,7 +1776,25 @@ fn answer(
                                 continue;
                             }
                         }
-                        let ambiguous = counts[lang] > 1 || c.receiver || imported.is_some();
+                        let mut ambiguous = counts[lang] > 1 || c.receiver || imported.is_some();
+                        if ambiguous
+                            && resolve
+                            && *lang == Lang::Ts
+                            && imported.unwrap_or(&c.name) == name
+                            && let Some(binding) = file.binding(c)
+                        {
+                            let target = targets.entry(&c.name).or_insert_with(|| match binding {
+                                Binding::Local => Some(*path),
+                                Binding::Import(source) => relative_source(&listed, path, source)
+                                    .filter(|p| import_targets.contains(p)),
+                            });
+                            if let Some(target) = *target {
+                                if lookup.file.is_some_and(|selected| selected != target) {
+                                    continue;
+                                }
+                                ambiguous = false;
+                            }
+                        }
                         let row = rows.add(path, from, ambiguous);
                         if lines {
                             row.call(c.line, ambiguous);
@@ -1737,7 +1820,7 @@ fn at(
         Tree::Disk => skipped.keep(on_disk(root, file))?,
         Tree::Snapshot { .. } => {
             let only = HashSet::from([file.as_bytes().to_vec()]);
-            tree.sources(root, Some(&only), until, skipped)?.pop()
+            tree.sources(root, Some(&only), None, until, skipped)?.pop()
         }
     };
     let read = source.and_then(|s| {

@@ -1176,19 +1176,15 @@ fn callers_calls_gives_the_lines_and_what_was_not_read() {
     row.remove("calls");
     assert_eq!(known(&d.0, &["callers", "allowed"]), plain);
 
-    // A second definition makes every call ambiguous.
+    // The named import still settles the plain calls after a second definition appears.
     d.write("src/q.js", source("true"));
     d.commit();
     let v = ask("allowed", &[]);
     assert_eq!(v["defs"], 2);
-    let calls = v["symbols"][0]["calls"].as_array().unwrap();
-    assert!(calls.iter().all(|c| c["ambiguous"] == true));
+    assert_eq!(v["symbols"], first["symbols"]);
     // The owner and the definitions belong to a chosen definition.
     assert!(v.get("definitions").is_none() && v["symbols"][0].get("owner").is_none());
-    // Withheld rows are not the same as no call.
-    let v = ask("allowed", &["--limit", "0"]);
-    assert_eq!(v["symbols"], serde_json::json!([]));
-    assert_eq!((&v["total"], &v["has_more"]), (&1.into(), &true.into()));
+    assert_eq!(ask("allowed", &["--limit", "0"]), v);
     let v = ask("allowed", &["--in", "src/p.js"]);
     assert_eq!(v["definitions"].as_array().unwrap().len(), 1);
     // A chosen definition leaves out the calls whose receiver is unknown, as it always did.
@@ -1603,7 +1599,128 @@ fn file_usage_errors_name_the_reason() {
 }
 
 #[test]
-fn explicit_import_aliases_add_only_uncertain_plain_calls() {
+fn js_callers_settle_plain_calls_against_the_selected_tree() {
+    let d = Dir::repo("js-callers");
+    d.write("src/a.ts", "export function load() {}\nload();");
+    d.write("src/other.ts", "export const load = () => {};\nload();");
+    // A separate syntax error does not erase an intact direct export.
+    d.write(
+        "lib/index.jsx",
+        "export function load() {}\nconst broken = ;",
+    );
+    for (file, code) in [
+        ("exact.js", "import { load } from './a.ts'; load();"),
+        ("alias.tsx", "import { load as get } from './a.js'; get();"),
+        ("ext.mjs", "import { load } from '../src/./a'; load();"),
+        ("other.js", "import { load } from './other.ts'; load();"),
+        ("index.ts", "import { load } from '../lib'; load();"),
+        ("maybe.ts", "import { load } from './missing'; load();"),
+    ] {
+        d.write(&format!("src/{file}"), code);
+    }
+    let rev = d.commit();
+    let ask = |args: &[&str]| {
+        let args = [&["callers", "load", "--calls"], args].concat();
+        let disk = known(&d.0, &args);
+        assert_eq!(disk, known(&d.0, &[args, vec!["--rev", &rev]].concat()));
+        rows(&disk)
+    };
+    let confirmed = [
+        "src/a.ts:1 modscope <file-scope>",
+        "src/alias.tsx:1 modscope <file-scope>",
+        "src/exact.js:1 modscope <file-scope>",
+        "src/ext.mjs:1 modscope <file-scope>",
+    ];
+    assert_eq!(ask(&["--in", "src/a.ts", "--limit", "0"]), confirmed);
+    let mut all = confirmed.to_vec();
+    all.push("src/maybe.ts:1 modscope <file-scope> ?");
+    assert_eq!(ask(&["--in", "src/a.ts"]), all);
+    assert_eq!(
+        ask(&["--in", "src/other.ts", "--limit", "0"]),
+        [
+            "src/other.js:1 modscope <file-scope>",
+            "src/other.ts:1 modscope <file-scope>",
+        ]
+    );
+    let bare = ask(&["--limit", "0"]);
+    assert_eq!(bare.len(), 7);
+    assert_eq!(bare[4], "src/index.ts:1 modscope <file-scope>");
+
+    // A competing path need not contain the word being looked up.
+    d.write("src/a.tsx", "export const unrelated = 1;");
+    d.commit();
+    let args = ["callers", "load", "--in", "src/a.ts", "--limit", "0"];
+    assert_eq!(rows(&known(&d.0, &args)), [confirmed[0], confirmed[2]]);
+    assert_eq!(
+        rows(&known(&d.0, &[&args[..], &["--rev", &rev]].concat())),
+        confirmed
+    );
+}
+
+#[test]
+fn js_callers_keep_doubtful_bindings() {
+    let d = Dir::repo("js-doubt");
+    d.write("a.ts", "export function load() {}");
+    d.write("b.ts", "export function load() {}");
+    d.write("barrel.ts", "export { load } from './b';");
+    d.write("forward.ts", "function load() {} export {load} from './a';");
+    d.write("star.ts", "function load() {} export * from './a';");
+    d.write("nested.ts", "function outer() { function load() {} }");
+    d.write("prop.ts", "const api = { load: () => {} };");
+    let cases = [
+        "import {load} from './b'; function f(load: any) {}",
+        "import {load} from './a'; function f() { const load = x; }",
+        "import {load} from './b'; function f() { function load() {} }",
+        "import {load} from './b'; const f = load => 1;",
+        "import {load} from './b'; const f = ({x: [load]}) => 1;",
+        "import {load} from './b'; try {} catch ({load}) {}",
+        "import {load} from './b'; for (const load of xs) {}",
+        "import {load} from './b'; import {other as load} from './a';",
+        "import {load} from './b'; import load from './a';",
+        "import {load} from './b'; import * as load from './a';",
+        "import {load} from './barrel';",
+        "import {load} from './forward';",
+        "import {load} from './star';",
+        "import {load} from './b'; function f(...load: any[]) {}",
+        "import {load} from './b'; function f(load = fallback) {}",
+        "import {load} from './b'; const f = function load() {};",
+        "import {load} from './b'; function f() { class load {} }",
+        "import {load} from './b'; function f() { const {x: load} = obj; }",
+        "import {load} from './b'; function f() { const {load = fallback} = obj; }",
+        "import {load} from './nested';",
+        "import {load} from './prop';",
+        "import {load} from 'b';",
+        "import load from './b';",
+        "import type {load} from './b';",
+        "import {type load} from './b';",
+        "import {load} from './missing';",
+        "import {load} from './b'; const broken = ;",
+        "import {load} from '../b';",
+        "const {load} = await import('./b');",
+        "function load() {} function f(load: any) {}",
+    ];
+    for (i, setup) in cases.iter().enumerate() {
+        d.write(&format!("case{i}.ts"), format!("{setup}\nload();"));
+    }
+    d.write("namespace.js", "import * as api from './b'; api.load();");
+    d.write(
+        "alias.js",
+        "import {load as get} from './b'; function f(get) {} get();",
+    );
+    d.commit();
+    for args in [&[][..], &["--in", "a.ts"]] {
+        let v = known(&d.0, &[&["callers", "load", "--calls"][..], args].concat());
+        let expected = cases.len() + 1 + usize::from(args.is_empty());
+        assert_eq!(rows(&v).len(), expected, "{:?}", rows(&v));
+        for row in v["symbols"].as_array().unwrap() {
+            assert_eq!(row["ambiguous"], true, "{row}");
+            assert_eq!(row["calls"][0]["ambiguous"], true, "{row}");
+        }
+    }
+}
+
+#[test]
+fn explicit_import_aliases_settle_only_js_callers() {
     let d = Dir::repo("named-alias");
     d.write("lib.js", "export function taskJs() {}\n");
     d.write("lib.py", "def taskPy(): pass\n");
@@ -1624,7 +1741,7 @@ fn explicit_import_aliases_add_only_uncertain_plain_calls() {
         assert_eq!(rows.len(), callers.len(), "{edges}");
         for (row, caller) in rows.iter().zip(callers) {
             assert_eq!(row["name"], *caller);
-            assert_eq!(row["ambiguous"], true);
+            assert_eq!(row["ambiguous"], name == "taskPy");
             assert_eq!(row["calls"][0]["line"], 2);
             let direct = known(&d.0, &["callees", caller]);
             assert_eq!(direct["symbols"].as_array().unwrap().len(), 1, "{direct}");

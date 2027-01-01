@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::{ControlFlow, Range};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use tree_sitter::{
@@ -59,6 +59,17 @@ pub struct File {
     pub calls: Vec<Call>,
     // Multiple imports under the same local name are not resolved.
     imports: HashMap<String, Option<String>>,
+    // None also counts a binding, so it prevents a later one from settling a call.
+    bindings: HashMap<String, Option<Binding>>,
+    // Top-level value definitions, with true for a direct named export.
+    top_level: HashMap<String, bool>,
+}
+
+/// The only binding of a plain call in a JavaScript or TypeScript file.
+#[derive(Debug)]
+pub enum Binding {
+    Local,
+    Import(Arc<str>),
 }
 
 impl File {
@@ -68,6 +79,191 @@ impl File {
             return None;
         }
         self.imports.get(&call.name)?.as_deref()
+    }
+
+    fn alias(&mut self, alias: &str, original: &str) {
+        if !alias.is_empty() && !original.is_empty() && alias != original {
+            self.imports
+                .entry(alias.to_owned())
+                .and_modify(|old| *old = None)
+                .or_insert_with(|| Some(original.to_owned()));
+        }
+    }
+
+    /// The calling file must have just one binding, even across unrelated scopes.
+    pub fn binding(&self, call: &Call) -> Option<&Binding> {
+        if call.receiver {
+            return None;
+        }
+        self.bindings.get(&call.name)?.as_ref()
+    }
+
+    /// A nested function or an object property can also have no owner.
+    pub fn import_target(&self, name: &str) -> bool {
+        self.top_level.contains_key(name)
+    }
+
+    fn bind(&mut self, name: &str, binding: Option<Binding>) {
+        self.bindings
+            .entry(name.to_owned())
+            .and_modify(|old| *old = None)
+            .or_insert(binding);
+    }
+
+    // Count every binding, but only use a top-level named value import as evidence.
+    fn js_import(&mut self, statement: Node, src: &str) {
+        let type_only = |n: Node| n.children(&mut n.walk()).any(|c| c.kind() == "type");
+        let value =
+            statement.parent().is_some_and(|p| p.kind() == "program") && !type_only(statement);
+        let source: Option<Arc<str>> = statement
+            .child_by_field_name("source")
+            .filter(|s| s.named_child_count() == 1)
+            .and_then(|s| s.named_child(0))
+            .filter(|s| s.kind() == "string_fragment")
+            .map(|s| src[s.byte_range()].into());
+        let mut left = vec![statement];
+        let mut walk = statement.walk();
+        while let Some(n) = left.pop() {
+            match n.kind() {
+                "import_statement"
+                | "import_clause"
+                | "named_imports"
+                | "namespace_import"
+                | "import_require_clause" => left.extend(n.named_children(&mut walk)),
+                "identifier" => self.bind(&src[n.byte_range()], None),
+                "import_specifier" => {
+                    let Some(name) = n.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let local = n.child_by_field_name("alias").unwrap_or(name);
+                    let alias = &src[local.byte_range()];
+                    let original = &src[name.byte_range()];
+                    let mut binding = None;
+                    if value && name.kind() == "identifier" && !type_only(n) {
+                        self.alias(alias, original);
+                        if original != "default" {
+                            binding = source.clone().map(Binding::Import);
+                        }
+                    }
+                    self.bind(alias, binding);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn js_bindings(&mut self, root: Node, src: &str, until: Instant) -> Result<(), Unread> {
+        let mut walk = root.walk();
+        let mut left = vec![root];
+        let mut patterns = Vec::new();
+        let mut forwards = false;
+        let mut uncertain = root.has_error();
+        while let Some(node) = left.pop() {
+            if late(until).is_break() {
+                return Err(Unread::Late);
+            }
+            if node.kind() == "import_statement" {
+                self.js_import(node, src);
+                continue;
+            }
+            left.extend(node.named_children(&mut walk));
+            let field = |name| node.child_by_field_name(name);
+            let target = match node.kind() {
+                "export_statement" if field("source").is_some() => {
+                    forwards = true;
+                    continue;
+                }
+                "export_specifier" if field("alias").is_some() => {
+                    forwards = true;
+                    continue;
+                }
+                "with_statement" => {
+                    uncertain = true;
+                    continue;
+                }
+                "import_alias" => node
+                    .named_children(&mut walk)
+                    .find(|n| n.kind() == "identifier"),
+                "function_declaration"
+                | "generator_function_declaration"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "enum_declaration"
+                | "variable_declarator"
+                | "class"
+                | "function_expression"
+                | "generator_function"
+                | "function_signature"
+                | "internal_module"
+                | "module"
+                | "interface_declaration"
+                | "type_alias_declaration" => field("name"),
+                "arrow_function" | "catch_clause" => field("parameter"),
+                "for_in_statement" => field("left"),
+                "formal_parameters" => Some(node),
+                _ => continue,
+            };
+            // Follow binding patterns, never the key in {key: local} or a default value.
+            patterns.extend(target);
+            while let Some(p) = patterns.pop() {
+                match p.kind() {
+                    "identifier" | "type_identifier" | "shorthand_property_identifier_pattern" => {
+                        let name = &src[p.byte_range()];
+                        self.bind(
+                            name,
+                            self.top_level.contains_key(name).then_some(Binding::Local),
+                        );
+                    }
+                    "required_parameter" | "optional_parameter" => patterns.extend(
+                        p.child_by_field_name("pattern")
+                            .or_else(|| p.child_by_field_name("name")),
+                    ),
+                    "pair_pattern" => patterns.extend(p.child_by_field_name("value")),
+                    "assignment_pattern" | "object_assignment_pattern" => {
+                        patterns.extend(p.child_by_field_name("left"))
+                    }
+                    "formal_parameters" | "array_pattern" | "object_pattern" | "rest_pattern" => {
+                        patterns.extend(p.named_children(&mut walk))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        uncertain |= self.bindings.keys().any(|s| s.contains('\\'));
+        if uncertain {
+            self.bindings.clear();
+        }
+        if uncertain || forwards {
+            // A private definition may share a name with a re-export. Only an
+            // intact direct export settles incoming calls in a partial tree.
+            self.top_level.retain(|_, direct| *direct);
+        }
+        Ok(())
+    }
+}
+
+/// Whether a top-level value definition is directly exported.
+fn js_top_level(mut node: Node) -> Option<bool> {
+    match node.kind() {
+        "variable_declarator" => node = node.parent()?,
+        "function_declaration"
+        | "generator_function_declaration"
+        | "class_declaration"
+        | "abstract_class_declaration"
+        | "enum_declaration"
+        | "lexical_declaration"
+        | "variable_declaration" => {}
+        _ => return None,
+    }
+    let parent = node.parent()?;
+    match parent.kind() {
+        "program" => Some(false),
+        "export_statement" if !parent.has_error() && parent.parent()?.kind() == "program" => Some(
+            !parent
+                .children(&mut parent.walk())
+                .any(|c| c.kind() == "default"),
+        ),
+        _ => None,
     }
 }
 
@@ -1517,7 +1713,8 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
     // (start of the name, definition)
     let mut defs: Vec<(usize, Def)> = Vec::new();
     let mut called: Vec<Found> = Vec::new();
-    let mut imports = HashMap::new();
+    let mut result = File::default();
+    let js = with_calls && lang.family() == Lang::Ts;
     let mut enums = HashMap::new();
     let mut bindings: Option<Bindings> = None;
     // Rust: the words in the rules of each macro that the file defines.
@@ -1593,18 +1790,11 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
         );
         while let Some(m) = matches.next() {
             let (mut name, mut def) = (Vec::new(), None);
-            let mut type_only = false;
             let (mut call, mut object) = (None, None);
             let (mut tokens, mut of, mut path) = (None, "", None);
             let (mut made, mut rule, mut raise) = (None, "", false);
             for c in m.captures() {
                 match names[c.index as usize] {
-                    "statement" => {
-                        type_only = c
-                            .node
-                            .children(&mut c.node.walk())
-                            .any(|t| t.kind() == "type");
-                    }
                     "binding" => {
                         let orig = if lang == Lang::Rust {
                             // A macro's tokens can be parsed as their own source file.
@@ -1617,13 +1807,6 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
                             }
                             c.node.child_by_field_name("path").and_then(type_name)
                         } else {
-                            if type_only
-                                || c.node
-                                    .children(&mut c.node.walk())
-                                    .any(|t| t.kind() == "type")
-                            {
-                                continue;
-                            }
                             c.node.child_by_field_name("name")
                         };
                         if let Some(orig) = orig
@@ -1636,12 +1819,7 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
                             if lang == Lang::Rust && (alias == "_" || original == "_") {
                                 continue;
                             }
-                            if !alias.is_empty() && !original.is_empty() && alias != original {
-                                imports
-                                    .entry(alias.to_owned())
-                                    .and_modify(|old| *old = None)
-                                    .or_insert_with(|| Some(original.to_owned()));
-                            }
+                            result.alias(alias, original);
                         }
                     }
                     "name" => name.push(c.node),
@@ -1744,6 +1922,14 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
             }
             // A name the parser put in to repair the text is empty.
             for n in name.into_iter().filter(|n| !n.byte_range().is_empty()) {
+                if js
+                    && !node.has_error()
+                    && let Some(direct) = js_top_level(node)
+                {
+                    result
+                        .top_level
+                        .insert(src[n.byte_range()].to_owned(), direct);
+                }
                 defs.push((
                     n.start_byte(),
                     Def {
@@ -1808,9 +1994,10 @@ pub fn read(lang: Lang, src: &str, with_calls: bool, until: Instant) -> Result<F
     if late(until).is_break() {
         return Err(Unread::Late);
     }
-    Ok(File {
-        defs,
-        calls,
-        imports,
-    })
+    if js {
+        result.js_bindings(file.root_node(), src, until)?;
+    }
+    result.defs = defs;
+    result.calls = calls;
+    Ok(result)
 }
