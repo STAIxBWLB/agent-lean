@@ -61,7 +61,7 @@ pub struct File {
     imports: HashMap<String, Option<String>>,
     // None also counts a binding, so it prevents a later one from settling a call.
     bindings: HashMap<String, Option<Binding>>,
-    // Top-level value definitions, with true for a direct named export.
+    // Top-level value definitions. Only named ES exports survive the binding pass.
     top_level: HashMap<String, bool>,
 }
 
@@ -98,7 +98,7 @@ impl File {
         self.bindings.get(&call.name)?.as_ref()
     }
 
-    /// A nested function or an object property can also have no owner.
+    /// Whether a named import can refer to this file's own top-level definition.
     pub fn import_target(&self, name: &str) -> bool {
         self.top_level.contains_key(name)
     }
@@ -112,9 +112,8 @@ impl File {
 
     // Count every binding, but only use a top-level named value import as evidence.
     fn js_import(&mut self, statement: Node, src: &str) {
-        let type_only = |n: Node| n.children(&mut n.walk()).any(|c| c.kind() == "type");
         let value =
-            statement.parent().is_some_and(|p| p.kind() == "program") && !type_only(statement);
+            statement.parent().is_some_and(|p| p.kind() == "program") && !js_type_only(statement);
         let source: Option<Arc<str>> = statement
             .child_by_field_name("source")
             .filter(|s| s.named_child_count() == 1)
@@ -139,7 +138,7 @@ impl File {
                     let alias = &src[local.byte_range()];
                     let original = &src[name.byte_range()];
                     let mut binding = None;
-                    if value && name.kind() == "identifier" && !type_only(n) {
+                    if value && name.kind() == "identifier" && !js_type_only(n) {
                         self.alias(alias, original);
                         if original != "default" {
                             binding = source.clone().map(Binding::Import);
@@ -156,7 +155,6 @@ impl File {
         let mut walk = root.walk();
         let mut left = vec![root];
         let mut patterns = Vec::new();
-        let mut forwards = false;
         let mut uncertain = root.has_error();
         while let Some(node) = left.pop() {
             if late(until).is_break() {
@@ -168,13 +166,23 @@ impl File {
             }
             left.extend(node.named_children(&mut walk));
             let field = |name| node.child_by_field_name(name);
+            let mut write = false;
             let target = match node.kind() {
-                "export_statement" if field("source").is_some() => {
-                    forwards = true;
-                    continue;
-                }
-                "export_specifier" if field("alias").is_some() => {
-                    forwards = true;
+                "export_specifier" => {
+                    // Only `export { name }` exposes a local value under its own name.
+                    if !root.has_error()
+                        && field("alias").is_none()
+                        && !js_type_only(node)
+                        && let Some(statement) = node.parent().and_then(|clause| clause.parent())
+                        && statement.kind() == "export_statement"
+                        && statement.parent() == Some(root)
+                        && statement.child_by_field_name("source").is_none()
+                        && !js_type_only(statement)
+                        && let Some(name) = field("name")
+                        && let Some(exported) = self.top_level.get_mut(&src[name.byte_range()])
+                    {
+                        *exported = true;
+                    }
                     continue;
                 }
                 "with_statement" => {
@@ -199,16 +207,31 @@ impl File {
                 | "interface_declaration"
                 | "type_alias_declaration" => field("name"),
                 "arrow_function" | "catch_clause" => field("parameter"),
-                "for_in_statement" => field("left"),
+                "assignment_expression"
+                | "augmented_assignment_expression"
+                | "for_in_statement" => {
+                    write = field("kind").is_none();
+                    field("left")
+                }
+                "update_expression" => {
+                    write = true;
+                    field("argument")
+                }
                 "formal_parameters" => Some(node),
                 _ => continue,
             };
             // Follow binding patterns, never the key in {key: local} or a default value.
             patterns.extend(target);
             while let Some(p) = patterns.pop() {
+                let p = if write { unwrapped(p, src) } else { p };
                 match p.kind() {
                     "identifier" | "type_identifier" | "shorthand_property_identifier_pattern" => {
                         let name = &src[p.byte_range()];
+                        // A write can replace the function a local call or an
+                        // importer sees. A property write does not rebind its object.
+                        if write {
+                            self.top_level.remove(name);
+                        }
                         self.bind(
                             name,
                             self.top_level.contains_key(name).then_some(Binding::Local),
@@ -233,13 +256,14 @@ impl File {
         if uncertain {
             self.bindings.clear();
         }
-        if uncertain || forwards {
-            // A private definition may share a name with a re-export. Only an
-            // intact direct export settles incoming calls in a partial tree.
-            self.top_level.retain(|_, direct| *direct);
-        }
+        // Local calls can use a private definition, incoming calls cannot.
+        self.top_level.retain(|_, exported| *exported);
         Ok(())
     }
+}
+
+fn js_type_only(node: Node) -> bool {
+    node.children(&mut node.walk()).any(|c| c.kind() == "type")
 }
 
 /// Whether a top-level value definition is directly exported.
@@ -1591,9 +1615,8 @@ fn qualifier(lang: Lang, root: Node, object: Node, src: &str) -> Option<String> 
     Some(text.to_owned())
 }
 
-/// Whether a call's receiver is the object itself, also in brackets, behind `*` or `&`, or under
-/// another type: `(this as any).f()`.
-fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
+/// Strip parentheses and type assertions around a receiver or assignment target.
+fn unwrapped<'a>(mut n: Node<'a>, src: &str) -> Node<'a> {
     loop {
         let mut children = n.walk();
         let mut inner = n.named_children(&mut children).filter(|c| !c.is_extra());
@@ -1612,6 +1635,13 @@ fn itself(lang: Lang, mut n: Node, src: &str) -> bool {
         let Some(next) = next else { break };
         n = next;
     }
+    n
+}
+
+/// Whether a call's receiver is the object itself, also in brackets, behind `*` or `&`, or under
+/// another type: `(this as any).f()`.
+fn itself(lang: Lang, n: Node, src: &str) -> bool {
+    let n = unwrapped(n, src);
     match (lang, &src[n.byte_range()]) {
         (Lang::Rust, name) => matches!(name, "self" | "Self"),
         (Lang::Python, name) => matches!(name, "self" | "cls"),

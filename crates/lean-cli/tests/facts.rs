@@ -1655,6 +1655,115 @@ fn js_callers_settle_plain_calls_against_the_selected_tree() {
         rows(&known(&d.0, &[&args[..], &["--rev", &rev]].concat())),
         confirmed
     );
+    d.write("src/a.js", "export function load() {}");
+    d.commit();
+    assert_eq!(
+        rows(&known(
+            &d.0,
+            &["callers", "load", "--in", "src/a.js", "--limit", "0"]
+        )),
+        [confirmed[1]]
+    );
+}
+
+#[test]
+fn js_callers_keep_reassigned_names_ambiguous() {
+    let d = Dir::repo("js-reassigned");
+    d.write("a.ts", "export function load() {}");
+    let cases = [
+        ("assign.js", "load = real"),
+        ("member.ts", "load = A.load"),
+        ("object.js", "({ load } = A)"),
+        ("nested.ts", "({ fn: [load] } = { fn: [real] })"),
+        ("array.js", "[load = real] = []"),
+        ("logical.ts", "load ||= real"),
+        ("parens.js", "(load) = real"),
+        ("loop.js", "for (load of [real]) {}"),
+        ("cast.ts", "(<any>load) = real"),
+        ("as.ts", "(load as any) = real"),
+    ];
+    for (file, assignment) in cases {
+        d.write(
+            file,
+            format!(
+                "import {{ load as real }} from './a'; import * as A from './a';\n\
+             let load = function () {{ return 0 }}; {assignment};\n\
+             export function f() {{ return load() }}"
+            ),
+        );
+    }
+    d.write("member.js", "function load() {} obj.load = other; load();");
+    d.commit();
+    let v = known(&d.0, &["callers", "load", "--in", "a.ts", "--calls"]);
+    assert_eq!(rows(&v).len(), cases.len(), "{v}");
+    for row in v["symbols"].as_array().unwrap() {
+        assert_eq!(row["name"], "f", "{row}");
+        assert_eq!(row["ambiguous"], true, "{row}");
+        assert_eq!(row["calls"][0]["ambiguous"], true, "{row}");
+    }
+    assert_eq!(
+        rows(&known(&d.0, &["callers", "load", "--limit", "0"])),
+        ["member.js:1 modscope <file-scope>"]
+    );
+}
+
+#[test]
+fn js_callers_require_a_named_value_export_from_the_target() {
+    let d = Dir::repo("js-exports");
+    d.write("a.ts", "export function load() {}");
+    d.write(
+        "mix.js",
+        "function load() { return 5 } const A = require('./a'); module.exports = { load: A.load };",
+    );
+    d.write("local.ts", "function load() {} export { load };");
+    d.write(
+        "inner.ts",
+        "function load() {} export namespace N { function load() {} export { load }; }",
+    );
+    d.write("alias.ts", "function load() {} export { load as other };");
+    d.write("default.ts", "export default function load() {}");
+    d.write("type.ts", "function load() {} export type { load };");
+    d.write("inline.ts", "function load() {} export { type load };");
+    d.write(
+        "changed.ts",
+        "import {load as real} from './a'; export let load = () => 0; load = real;",
+    );
+    for name in [
+        "mix", "local", "alias", "default", "type", "inline", "changed", "inner",
+    ] {
+        d.write(
+            &format!("use-{name}.ts"),
+            format!("import {{load}} from './{name}'; load();"),
+        );
+    }
+    d.commit();
+    let doubtful = [
+        "use-alias.ts:1 modscope <file-scope> ?",
+        "use-changed.ts:1 modscope <file-scope> ?",
+        "use-default.ts:1 modscope <file-scope> ?",
+        "use-inline.ts:1 modscope <file-scope> ?",
+        "use-inner.ts:1 modscope <file-scope> ?",
+        "use-mix.ts:1 modscope <file-scope> ?",
+        "use-type.ts:1 modscope <file-scope> ?",
+    ];
+    for args in [&[][..], &["--rev", "HEAD"]] {
+        for file in ["a.ts", "mix.js"] {
+            let v = known(
+                &d.0,
+                &[&["callers", "load", "--in", file][..], args].concat(),
+            );
+            assert_eq!(rows(&v), doubtful);
+        }
+        let v = known(
+            &d.0,
+            &[
+                &["callers", "load", "--in", "local.ts", "--limit", "0"][..],
+                args,
+            ]
+            .concat(),
+        );
+        assert_eq!(rows(&v), ["use-local.ts:1 modscope <file-scope>"]);
+    }
 }
 
 #[test]

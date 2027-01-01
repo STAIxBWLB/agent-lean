@@ -88,9 +88,13 @@ counts only written calls of that name.
 For JavaScript and TypeScript, `callers` can settle an otherwise ambiguous
 plain call when its spelling has exactly one binding in the calling file.
 A parameter, local variable, nested function or second import anywhere in
-that file can rule this out, even in a different scope. The binding must be
-the file's own top-level definition or a named value import (possibly
-renamed) from a relative path to a file with that top-level definition.
+that file can rule this out, even in a different scope. Assigning to the
+name, including by destructuring, also prevents settlement. The binding must
+be the file's own top-level definition or a named value import (possibly
+renamed) from a relative path. The target must export its top-level value
+directly by name or through a local `export { load }` for that name.
+CommonJS exports, private definitions and reassigned values do not establish
+an import target.
 A call to a selected definition has `ambiguous: false` and survives
 `--limit 0`. With `--in`, a call settled on a different file is left out.
 Without `--in`, any matching definition is selected. This rule does not
@@ -99,11 +103,13 @@ change which receiver calls match an owner or how `callees` works.
 Resolution uses the tracked paths in the selected tree, including for
 `--rev`. It tries the exact path, then JavaScript and TypeScript extensions,
 then `index` files. A missing `.js` path can name a `.ts` or `.tsx` file.
+When both `dual.js` and `dual.ts` exist, `./dual.js` selects `dual.js` even
+if the TypeScript compiler would select `dual.ts`.
 Multiple candidates at a step, missing paths and missing definitions leave
 the call ambiguous. The reader does not follow re-exports, package names,
 path mappings, default, namespace, dynamic or type-only imports. A parse
-error in the calling file prevents settlement. In a target with parse errors
-or re-exports, only an intact direct named export counts. These answers
+error in the calling file prevents settlement. In a target with parse
+errors, only an intact direct named export counts. These answers
 remain lower bounds.
 
 Rust trait method signatures count as methods even without a body. Signatures
