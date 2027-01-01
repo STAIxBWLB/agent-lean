@@ -431,9 +431,10 @@ at top level. Rust methods use the implementing type, including in
 Only one owner is matched. The reader recognizes explicit qualifiers and
 self calls. For a plain call through a top-level named import such as
 `use db::save as put`, `import { save as put }` or `from db import save as put`,
-the lookup keeps
-`put` and can also find `save`. These edges are ambiguous. It cannot infer
-variable types, follow re-exports or distinguish overloads by signature.
+the lookup keeps `put` and can also find `save`. Both matches are ambiguous
+unless JavaScript or TypeScript `callers` can identify the definition of
+`save` as described below. The reader cannot infer variable types, follow
+re-exports or distinguish overloads by signature.
 
 When `callers` or `callees` finds no definition, it returns `unknown` with
 `symbol-not-found` and `skipped` counts, even for a bare name. If
@@ -501,13 +502,18 @@ rows left out; the field is absent when nothing was. A row with `ambiguous: fals
 always stays. `--all` gives every row. `query.in` echoes the normalized
 file path when `--in` is set.
 
-Edges are found by name: there is no type information. A call is joined with the
-definitions of that name in its own language (TypeScript and JavaScript are one).
-`ambiguous` is false only when there is exactly one such definition and the call
-has no receiver (`f()`, not `x.f()`). `callees` gives a call without a receiver or
-on the object itself (`self.f()`, `this.f()`) to the definitions in the same file
-when there are any. An explicit named import may add an ambiguous match
-under its original name as described above.
+Edges match names within a language. TypeScript and JavaScript count as one.
+A receiver or multiple definitions normally make a call ambiguous.
+`callees` prefers same-file definitions for a plain call or a call on the
+object itself (`self.f()`, `this.f()`).
+
+In JavaScript and TypeScript, `callers` can identify a plain call even when
+several files define the name. The called name must have one binding and no
+reassignment anywhere in the calling file. A top-level definition in that
+file or a relative named import of an exported definition can settle the
+call. A match has `ambiguous: false` and survives `--limit 0`. With `--in`,
+a call settled on another file is left out. See the
+[caller rules](docs/contracts.md) for path and export limits.
 
 Only known answers to `callers`, `callees` and `pr-context --changed-lines`
 carry `floor = true`. Rows can be missing, so an empty list cannot prove absence.

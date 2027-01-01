@@ -77,13 +77,42 @@ called name has more than five ambiguous rows, `callees` omits all its
 ambiguous rows unless `--all` is set.
 
 For plain calls in Rust, JavaScript, TypeScript and Python the reader also tries
-the original name of an explicitly renamed top-level named import. Both
-the spelling in the call and that inferred name give ambiguous edges.
+the original name of an explicitly renamed top-level named import. The spelling
+at the call and the inferred name both give ambiguous edges unless the
+JavaScript and TypeScript caller rule below settles the original name.
 Rust includes grouped imports such as `use api::{save as put, load as get}`.
 Only file-level imports count. Globs, `self as`, `as _`, conflicting aliases
-and renames inside modules or functions give no inferred name.
-This does not resolve module paths, shadowing, default or namespace imports,
-or re-exports. A miss still counts only written calls of that name.
+and renames inside modules or functions give no inferred name. A miss still
+counts only written calls of that name.
+
+For JavaScript and TypeScript, `callers` can settle an otherwise ambiguous
+plain call when its spelling has exactly one binding in the calling file.
+A parameter, local variable, nested function or second import anywhere in
+that file can rule this out, even in a different scope. Assigning to the
+name, including by destructuring, also prevents settlement. The binding must
+be the file's own top-level definition or a named value import (possibly
+renamed) from a relative path. The target must export its top-level value
+directly by name or through a local `export { load }` for that name.
+CommonJS exports, private definitions and reassigned values do not establish
+an import target.
+A call to a selected definition has `ambiguous: false` and survives
+`--limit 0`. With `--in`, a call settled on a different file is left out.
+Without `--in`, any matching definition is selected. This rule does not
+change which receiver calls match an owner or how `callees` works.
+
+Resolution uses the tracked paths in the selected tree, including for
+`--rev`. It tries the exact path, then JavaScript and TypeScript extensions,
+then `index` files. If the directory contains a tracked `package.json`, the
+reader skips the `index` fallback and leaves the call ambiguous without
+reading the manifest. A missing `.js` path can name a `.ts` or `.tsx` file.
+When both `dual.js` and `dual.ts` exist, `./dual.js` selects `dual.js` even
+if the TypeScript compiler would select `dual.ts`.
+Multiple candidates at a step, missing paths and missing definitions leave
+the call ambiguous. The reader does not follow re-exports, package names,
+path mappings, default, namespace, dynamic or type-only imports. A parse
+error in the calling file prevents settlement. In a target with parse
+errors, only an intact direct named export counts. These answers
+remain lower bounds.
 
 Rust trait method signatures count as methods even without a body. Signatures
 in extern blocks do not. A trait and its implementation can both contribute
