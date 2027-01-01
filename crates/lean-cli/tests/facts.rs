@@ -1667,6 +1667,36 @@ fn js_callers_settle_plain_calls_against_the_selected_tree() {
 }
 
 #[test]
+fn js_callers_keep_directory_imports_ambiguous_with_a_package_manifest() {
+    let d = Dir::repo("js-package");
+    d.write("src/pk/real.ts", "export function load() {}");
+    d.write("src/pk/index.ts", "export function load() {}");
+    d.write("src/use.ts", "import { load } from './pk'; load();");
+    let before = d.commit();
+    d.write("src/pk/package.json", r#"{"main":"./real.ts"}"#);
+    d.commit();
+
+    for file in ["src/pk/real.ts", "src/pk/index.ts"] {
+        let args = ["callers", "load", "--in", file];
+        let disk = known(&d.0, &args);
+        assert_eq!(rows(&disk), ["src/use.ts:1 modscope <file-scope> ?"]);
+        assert_eq!(known(&d.0, &[&args[..], &["--rev", "HEAD"]].concat()), disk);
+    }
+    let old = known(
+        &d.0,
+        &[
+            "callers",
+            "load",
+            "--in",
+            "src/pk/index.ts",
+            "--rev",
+            &before,
+        ],
+    );
+    assert_eq!(rows(&old), ["src/use.ts:1 modscope <file-scope>"]);
+}
+
+#[test]
 fn js_callers_keep_reassigned_names_ambiguous() {
     let d = Dir::repo("js-reassigned");
     d.write("a.ts", "export function load() {}");

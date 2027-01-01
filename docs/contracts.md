@@ -102,7 +102,9 @@ change which receiver calls match an owner or how `callees` works.
 
 Resolution uses the tracked paths in the selected tree, including for
 `--rev`. It tries the exact path, then JavaScript and TypeScript extensions,
-then `index` files. A missing `.js` path can name a `.ts` or `.tsx` file.
+then `index` files. If the directory contains a tracked `package.json`, the
+reader skips the `index` fallback and leaves the call ambiguous without
+reading the manifest. A missing `.js` path can name a `.ts` or `.tsx` file.
 When both `dual.js` and `dual.ts` exist, `./dual.js` selects `dual.js` even
 if the TypeScript compiler would select `dual.ts`.
 Multiple candidates at a step, missing paths and missing definitions leave

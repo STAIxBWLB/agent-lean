@@ -1324,6 +1324,9 @@ fn relative_source<'a>(paths: &'a HashSet<String>, caller: &str, source: &str) -
             return Some(file);
         }
     }
+    if paths.contains(base.join("package.json").to_str()?) {
+        return None;
+    }
     candidates(base.join("index").to_str()?, &extensions)?
 }
 
